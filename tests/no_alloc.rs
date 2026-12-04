@@ -1,5 +1,6 @@
 //! The render path allocates nothing (oscairn/organ#2): note events and
-//! blocks with table wheels and sampled clicks run under a counting allocator.
+//! blocks with table wheels, sampled clicks and the transistor generator run
+//! under a counting allocator.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -44,7 +45,12 @@ fn render_allocates_nothing() {
     p.set(PERC_ENABLE, 1);
     let (mut l, mut r) = ([0.0f32; 128], [0.0f32; 128]);
     let before = ALLOCS.load(Ordering::Relaxed);
-    for b in 0..200u32 {
+    for b in 0..400u32 {
+        // The second half runs the transistor generator with its pitch vibrato.
+        if b == 200 {
+            p.set(oscairn_organ::params::GENERATOR, 1);
+            p.set(oscairn_organ::params::VIBRATO, 7);
+        }
         for k in 0..20u8 {
             if (b + k as u32) % 7 == 0 {
                 e.note_on(36 + k * 3, 1.0, k as u32 * 5);

@@ -66,6 +66,9 @@ struct Instance {
     processing: bool,
     /// Last value sent to the host in a parameter flush output.
     last_flushed: [u32; PARAM_COUNT],
+    /// Bit i set while parameter i was set by the host and the engine has not
+    /// applied it yet; the value is recorded as reported after the render.
+    host_params: u16,
     /// The note-on address (note_id, port, channel) per key, echoed in its NOTE_END.
     note_addr: [(i32, i16, i16); 128],
     /// Note-ons outside the organ's keys, answered with an immediate NOTE_END.
@@ -103,6 +106,47 @@ impl Instance {
             channel,
             key: key as i16,
             velocity: 0.0,
+        }
+    }
+
+    /// The value to report to the host for parameter `i`, or `None` when the
+    /// stored value is the one the host last set. Host events and a state load
+    /// record their values as reported, so the plugin reports nothing today;
+    /// the path is for a value the engine changes on its own. `last_flushed`
+    /// starts at the defaults, so the first block reports nothing.
+    fn take_param_change(&mut self, i: usize) -> Option<f64> {
+        let raw = self.params.get(i);
+        if raw == self.last_flushed[i] {
+            return None;
+        }
+        self.last_flushed[i] = raw;
+        Some(if i == crate::params::VOLUME as usize {
+            raw as f64 / crate::params::VOLUME_MAX as f64
+        } else {
+            raw as f64
+        })
+    }
+
+    /// A parameter value from the host: the engine applies it at its sample
+    /// offset. The value is recorded as reported once the engine has applied
+    /// it, so it is not echoed back.
+    fn host_param(&mut self, id: clap_id, value: f64, time: u32) {
+        if id < PARAM_COUNT as u32 {
+            self.host_params |= 1 << id;
+            self.engine.param(id, value, time);
+        }
+    }
+
+    /// Record the parameters the host set in this block as reported. The
+    /// engine applies its events during `render`, so by now the stored value
+    /// is the host's.
+    fn sync_host_params(&mut self) {
+        let mut bits = self.host_params;
+        self.host_params = 0;
+        while bits != 0 {
+            let i = bits.trailing_zeros() as usize;
+            bits &= bits - 1;
+            self.last_flushed[i] = self.params.get(i);
         }
     }
 }
@@ -165,6 +209,13 @@ unsafe extern "C" fn factory_create(
         return std::ptr::null();
     }
     let host = host as *mut clap_host;
+    let params = Params::new();
+    // The host's values are the starting point: the first block must not
+    // report every default as a change.
+    let mut last_flushed = [0u32; PARAM_COUNT];
+    for i in 0..PARAM_COUNT {
+        last_flushed[i] = params.get(i);
+    }
     let instance = Box::new(Instance {
         api: clap_plugin {
             desc: &DESCRIPTOR,
@@ -181,9 +232,10 @@ unsafe extern "C" fn factory_create(
             on_main_thread: Some(plugin_on_main_thread),
         },
         engine: Engine::new(),
-        params: Params::new(),
+        params,
         processing: false,
-        last_flushed: [0; PARAM_COUNT],
+        last_flushed,
+        host_params: 0,
         note_addr: [(-1, -1, -1); 128],
         unplayed: [(0, 0); 32],
         unplayed_count: 0,
@@ -264,7 +316,7 @@ unsafe extern "C" fn plugin_process(p: *const clap_plugin, process: *const clap_
                 }
             } else if ty == CLAP_EVENT_PARAM_VALUE {
                 let e = unsafe { &*(header as *const clap_event_param_value) };
-                inst.engine.param(e.param_id, e.value, time);
+                inst.host_param(e.param_id, e.value, time);
             } else if ty == CLAP_EVENT_MIDI {
                 let e = unsafe { &*(header as *const clap_event_midi) };
                 let status = e.data[0] & 0xF0;
@@ -296,21 +348,15 @@ unsafe extern "C" fn plugin_process(p: *const clap_plugin, process: *const clap_
     let left = unsafe { std::slice::from_raw_parts_mut(left, frames) };
     let right = unsafe { std::slice::from_raw_parts_mut(right, frames) };
     inst.engine.render(&inst.params, left, right);
+    inst.sync_host_params();
 
-    // Parameter flush output: every parameter that changed is sent to the host
-    // with its current value.
+    // Parameter flush output: a parameter whose stored value is not the one
+    // the host last set is reported once.
     if !proc.out_events.is_null() {
         let out_events = unsafe { &*proc.out_events };
         let try_push = out_events.try_push.unwrap();
         for i in 0..PARAM_COUNT {
-            let raw = inst.params.get(i);
-            if raw != inst.last_flushed[i] {
-                inst.last_flushed[i] = raw;
-                let value = if i == crate::params::VOLUME as usize {
-                    raw as f64 / crate::params::VOLUME_MAX as f64
-                } else {
-                    raw as f64
-                };
+            if let Some(value) = inst.take_param_change(i) {
                 let ev = clap_event_param_value {
                     header: clap_event_header {
                         size: std::mem::size_of::<clap_event_param_value>() as u32,
@@ -355,7 +401,10 @@ unsafe extern "C" fn plugin_process(p: *const clap_plugin, process: *const clap_
 
 fn set_param(inst: &mut Instance, id: clap_id, value: f64) {
     if id < PARAM_COUNT as u32 {
-        inst.params.set(id as usize, crate::params::clamp_raw(id as usize, value));
+        let raw = crate::params::clamp_raw(id as usize, value);
+        inst.params.set(id as usize, raw);
+        // The host set this value; do not echo it back.
+        inst.last_flushed[id as usize] = raw;
     }
 }
 
@@ -576,14 +625,7 @@ unsafe extern "C" fn params_flush(
     let out_events = unsafe { &*out };
     let try_push = out_events.try_push.unwrap();
     for i in 0..PARAM_COUNT {
-        let raw = inst.params.get(i);
-        if raw != inst.last_flushed[i] {
-            inst.last_flushed[i] = raw;
-            let value = if i == crate::params::VOLUME as usize {
-                raw as f64 / crate::params::VOLUME_MAX as f64
-            } else {
-                raw as f64
-            };
+        if let Some(value) = inst.take_param_change(i) {
             let ev = clap_event_param_value {
                 header: clap_event_header {
                     size: std::mem::size_of::<clap_event_param_value>() as u32,
@@ -774,6 +816,31 @@ mod tests {
         assert_eq!(inst.unplayed[..inst.unplayed_count], [(4, 10)]);
         let e = inst.note_end(9, 60);
         assert_eq!((e.note_id, e.port_index, e.channel, e.key, e.header.time), (77, 0, 5, 60, 9));
+        unsafe { plugin_destroy(p) };
+    }
+
+    #[test]
+    fn no_parameter_is_reported_before_the_host_sets_one() {
+        let host = std::ptr::null();
+        let p = unsafe { factory_create(&FACTORY, host, PLUGIN_ID.as_ptr()) };
+        let inst = Instance::from_raw(p);
+        // The first block reported every default, because `last_flushed`
+        // started at 0.
+        for i in 0..PARAM_COUNT {
+            assert!(inst.take_param_change(i).is_none(), "parameter {i} reported before the host set it");
+        }
+        // A host value is not echoed back: the engine applies it during the
+        // render, and the value is recorded as reported afterwards.
+        inst.host_param(crate::params::VOLUME as clap_id, 0.5, 0);
+        let mut l = [0.0f32; 64];
+        let mut r = [0.0f32; 64];
+        inst.engine.render(&inst.params, &mut l, &mut r);
+        inst.sync_host_params();
+        assert!(inst.take_param_change(crate::params::VOLUME).is_none(), "host value echoed");
+        // A value the plugin changed itself is reported once.
+        inst.params.set(0, 3);
+        assert_eq!(inst.take_param_change(0), Some(3.0));
+        assert!(inst.take_param_change(0).is_none());
         unsafe { plugin_destroy(p) };
     }
 }

@@ -105,6 +105,10 @@ pub struct Engine {
     /// The wheel each key's drawbar taps.
     tap: [[usize; TAPS]; KEYS],
     held: u64,
+    /// Bit k set while key k is held or its release or click is still sounding.
+    /// A key whose percussion is frozen above the cutoff is not in this set:
+    /// percussion only decays while the key is held or releasing.
+    sounding: u64,
     /// Release gain per key: 1.0 while held, decaying to 0 after note-off.
     release: [f32; KEYS],
     click: [f32; KEYS],
@@ -120,6 +124,8 @@ pub struct Engine {
     ended_count: usize,
     delay: [f32; DELAY_SIZE],
     delay_pos: usize,
+    /// Number of nonzero samples in `delay`.
+    delay_nonzero: u32,
     lfo_phase: u32,
     lfo_inc: u32,
     release_coef: f32,
@@ -139,6 +145,7 @@ impl Engine {
             wheel_val: [0.0; WHEEL_COUNT],
             tap: [[0; TAPS]; KEYS],
             held: 0,
+            sounding: 0,
             release: [0.0; KEYS],
             click: [0.0; KEYS],
             perc: [0.0; KEYS],
@@ -151,6 +158,7 @@ impl Engine {
             ended_count: 0,
             delay: [0.0; DELAY_SIZE],
             delay_pos: 0,
+            delay_nonzero: 0,
             lfo_phase: 0,
             lfo_inc: 0,
             release_coef: 0.0,
@@ -194,6 +202,7 @@ impl Engine {
         self.wheel_refs.fill(0);
         self.wheel_val.fill(0.0);
         self.held = 0;
+        self.sounding = 0;
         self.release.fill(0.0);
         self.click.fill(0.0);
         self.perc.fill(0.0);
@@ -204,6 +213,7 @@ impl Engine {
         self.ended_count = 0;
         self.delay.fill(0.0);
         self.delay_pos = 0;
+        self.delay_nonzero = 0;
         self.lfo_phase = 0;
     }
 
@@ -278,6 +288,7 @@ impl Engine {
                     self.add_ref(k);
                 }
                 self.held |= 1u64 << k;
+                self.sounding |= 1u64 << k;
                 self.release[k] = 1.0;
                 // A key click is the key's mechanical noise; with every drawbar
                 // at 0 there is no tone to click against, so stay silent.
@@ -308,9 +319,31 @@ impl Engine {
         }
     }
 
+    /// True when the engine has nothing left to output: no key held, no
+    /// release or click still sounding, an empty scanner delay line and no
+    /// event waiting. The host can let the plugin sleep.
+    pub fn is_silent(&self) -> bool {
+        self.held == 0
+            && self.sounding == 0
+            && self.delay_nonzero == 0
+            && self.event_head == self.event_count
+    }
+
     /// Render one block of `frames` stereo frames into `left` and `right`.
+    /// A silent engine writes silence and only advances the free-running
+    /// scanner, so the state is where it would have been had it rendered.
     pub fn render(&mut self, params: &Params, left: &mut [f32], right: &mut [f32]) {
         let frames = left.len().min(right.len());
+        if frames == 0 {
+            return;
+        }
+        if self.is_silent() {
+            left[..frames].fill(0.0);
+            right[..frames].fill(0.0);
+            self.lfo_phase = self.lfo_phase.wrapping_add(self.lfo_inc.wrapping_mul(frames as u32));
+            self.delay_pos = (self.delay_pos + frames) % DELAY_SIZE;
+            return;
+        }
         let volume = params.volume();
         let drawbars = params.drawbars();
         let mut gain = [0.0f32; TAPS];
@@ -338,6 +371,7 @@ impl Engine {
         let mut delay_pos = self.delay_pos;
         let mut rng = self.rng;
         let mut ended_count = 0usize;
+        let mut delay_nonzero = self.delay_nonzero;
 
         for s in 0..frames {
             while self.event_head < self.event_count && self.events[self.event_head].time <= s as u32 {
@@ -408,13 +442,20 @@ impl Engine {
                         self.release[k] = next;
                     }
                 }
+                if !held && self.release[k] == 0.0 && self.click[k] == 0.0 {
+                    self.sounding &= !(1u64 << k);
+                }
                 k += 1;
             }
 
             // Scanner: a delay line swept at the scanner rate.
             let lfo = self.table[(lfo_phase >> PHASE_SHIFT) as usize];
             lfo_phase = lfo_phase.wrapping_add(lfo_inc);
+            let old = self.delay[delay_pos];
             self.delay[delay_pos] = mix;
+            if mix != 0.0 || old != 0.0 {
+                delay_nonzero = delay_nonzero.wrapping_add((mix != 0.0) as u32).wrapping_sub((old != 0.0) as u32);
+            }
             let out = if vib_depth > 0.0 {
                 let d = DELAY_BASE + vib_depth * lfo;
                 let read = delay_pos as f32 - d;
@@ -442,6 +483,7 @@ impl Engine {
         self.delay_pos = delay_pos;
         self.rng = rng;
         self.ended_count = ended_count;
+        self.delay_nonzero = delay_nonzero;
         // Drop the events that were applied.
         if self.event_head == self.event_count {
             self.event_head = 0;

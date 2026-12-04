@@ -33,6 +33,24 @@ fn bench(keys: u8) -> f64 {
     elapsed.as_secs_f64() * 1e6 / blocks as f64
 }
 
+fn bench_idle() -> f64 {
+    let mut engine = Engine::new();
+    engine.activate(48000.0);
+    let params = Params::new();
+    let mut left = [0.0f32; 64];
+    let mut right = [0.0f32; 64];
+    for _ in 0..100 {
+        engine.render(&params, &mut left, &mut right);
+    }
+    let blocks = 2000;
+    let start = std::time::Instant::now();
+    for _ in 0..blocks {
+        engine.render(&params, &mut left, &mut right);
+    }
+    let elapsed = start.elapsed();
+    elapsed.as_secs_f64() * 1e6 / blocks as f64
+}
+
 #[test]
 fn bench_64_block() {
     let ten = bench(10);
@@ -46,4 +64,11 @@ fn bench_64_block_all_keys() {
     let all = bench(61);
     println!("bench_64_block_all_keys: {all:.2} us/block (2000 blocks, 61 keys, 9 drawbars)");
     assert!(all < 400.0, "too slow: {all} us/block");
+}
+
+#[test]
+fn bench_64_block_idle() {
+    let idle = bench_idle();
+    println!("bench_64_block_idle: {idle:.4} us/block (2000 blocks, no keys)");
+    assert!(idle < 400.0, "too slow: {idle} us/block");
 }

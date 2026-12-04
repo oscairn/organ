@@ -109,6 +109,51 @@ const CHORUS_MIX: [f32; 3] = [0.33, 0.5, 0.67];
 const MAX_EVENTS: usize = 256;
 const MAX_ENDED: usize = 32;
 
+/// The render-time view of the parameters: the per-drawbar tap gains, the
+/// output volume, the scanner mode, and the percussion decay and harmonic.
+///
+/// A parameter event is applied inside the sample loop, so this is recomputed
+/// at the event's sample offset; a change no longer waits for the next block.
+struct Derived {
+    gain: [f32; TAPS],
+    volume: f32,
+    vib_depth: f32,
+    chorus_mix: f32,
+    perc_coef: f32,
+    perc_harmonic: usize,
+}
+
+impl Derived {
+    fn new(params: &Params, perc_coef: [f32; 2]) -> Self {
+        let drawbars = params.drawbars();
+        let mut gain = [0.0f32; TAPS];
+        for d in 0..TAPS {
+            gain[d] = drawbars[d] as f32 * (TAP_AMP / 8.0);
+        }
+        let mode = params.get(VIBRATO).min(6) as usize;
+        let vib_depth = if mode >= 1 && mode <= 3 {
+            VIB_DEPTH[mode - 1]
+        } else if mode >= 4 {
+            VIB_DEPTH[mode - 4]
+        } else {
+            0.0
+        };
+        let chorus_mix = if mode >= 4 { CHORUS_MIX[mode - 4] } else { 0.0 };
+        Derived {
+            gain,
+            volume: params.volume(),
+            vib_depth,
+            chorus_mix,
+            perc_coef: if params.get(crate::params::PERC_DECAY) == 0 {
+                perc_coef[0]
+            } else {
+                perc_coef[1]
+            },
+            perc_harmonic: (params.get(crate::params::PERC_HARMONIC) != 0) as usize,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Event {
     NoteOn { key: u8, velocity: f64 },
@@ -352,10 +397,12 @@ impl Engine {
         self.held.count_ones()
     }
 
-    fn apply(&mut self, t: Timed, params: &Params) {
+    /// Apply one event. Returns true when the parameters changed, so the
+    /// caller can rebuild its render-time view of them.
+    fn apply(&mut self, t: Timed, params: &Params) -> bool {
         match t.ev {
             Event::NoteOn { key, velocity } => {
-                let Some(k) = Self::key_index(key) else { return };
+                let Some(k) = Self::key_index(key) else { return false };
                 let was_empty = self.held == 0;
                 let was_held = self.held & (1u64 << k) != 0;
                 self.held |= 1u64 << k;
@@ -383,7 +430,7 @@ impl Engine {
                 self.release[k] = 1.0;
             }
             Event::NoteOff { key } => {
-                let Some(k) = Self::key_index(key) else { return };
+                let Some(k) = Self::key_index(key) else { return false };
                 if self.held & (1u64 << k) != 0 {
                     self.held &= !(1u64 << k);
                     self.move_key(k, false);
@@ -395,7 +442,18 @@ impl Engine {
             }
             Event::Param { id, value } => {
                 params.set(id as usize, crate::params::clamp_raw(id as usize, value));
+                return true;
             }
+        }
+        false
+    }
+
+    /// Copy the render-time drawbar gains into the tap table, rebuilding the
+    /// held keys' wheel gains when they changed.
+    fn sync_drawbars(&mut self, d: &Derived) {
+        if d.gain != self.gain_drawbars {
+            self.gain_drawbars = d.gain;
+            self.gains_dirty = true;
         }
     }
 
@@ -456,43 +514,13 @@ impl Engine {
             self.delay_pos = (self.delay_pos + frames) % DELAY_SIZE;
             return;
         }
-        let volume = params.volume();
-        let drawbars = params.drawbars();
-        let mut gain = [0.0f32; TAPS];
-        for d in 0..TAPS {
-            gain[d] = drawbars[d] as f32 * (TAP_AMP / 8.0);
-        }
-        let mode = params.get(VIBRATO).min(6) as usize;
-        let vib_depth = if mode >= 1 && mode <= 3 {
-            VIB_DEPTH[mode - 1]
-        } else if mode >= 4 {
-            VIB_DEPTH[mode - 4]
-        } else {
-            0.0
-        };
-        let chorus_mix = if mode >= 4 { CHORUS_MIX[mode - 4] } else { 0.0 };
-        let perc_coef = if params.get(crate::params::PERC_DECAY) == 0 {
-            self.perc_coef[0]
-        } else {
-            self.perc_coef[1]
-        };
-        // The percussion's harmonic setting picks the 4' wheel (second) or the
-        // 2 2/3' wheel (third); it was read from the parameter table but never
-        // used.
-        let perc_harmonic = params.get(crate::params::PERC_HARMONIC) != 0;
+        let mut d = Derived::new(params, self.perc_coef);
+        // A drawbar move rebuilds the held keys' wheel gains.
+        self.sync_drawbars(&d);
         let lfo_inc = self.lfo_inc;
         let mut lfo_phase = self.lfo_phase;
         let mut delay_pos = self.delay_pos;
         let mut delay_quiet = self.delay_quiet;
-        // A drawbar move rebuilds the held keys' wheel gains.
-        let mut tap_gain = [0.0f32; TAPS];
-        for d in 0..TAPS {
-            tap_gain[d] = gain[d];
-        }
-        if tap_gain != self.gain_drawbars {
-            self.gain_drawbars = tap_gain;
-            self.gains_dirty = true;
-        }
         let mut ended_count = 0usize;
         let mut mix = [0.0f32; MAX_SEG];
         let mut pos = 0usize;
@@ -500,7 +528,10 @@ impl Engine {
             while self.event_head < self.event_count && self.events[self.event_head].time <= pos as u32 {
                 let t = self.events[self.event_head];
                 self.event_head += 1;
-                self.apply(t, params);
+                if self.apply(t, params) {
+                    d = Derived::new(params, self.perc_coef);
+                    self.sync_drawbars(&d);
+                }
             }
             // The segment runs to the next event, the block end or MAX_SEG.
             let mut end = frames.min(pos + MAX_SEG);
@@ -566,7 +597,7 @@ impl Engine {
                 }
             }
 
-            self.perc_pass(&perc_keys[..perc_n], perc_harmonic as usize, perc_coef, out);
+            self.perc_pass(&perc_keys[..perc_n], d.perc_harmonic, d.perc_coef, out);
 
             // Scanner: a delay line swept at the scanner rate, on the summed
             // signal once, as on the real organ.
@@ -575,17 +606,17 @@ impl Engine {
                 lfo_phase = lfo_phase.wrapping_add(lfo_inc);
                 self.delay[delay_pos] = m;
                 delay_quiet = if m == 0.0 { delay_quiet.saturating_add(1) } else { 0 };
-                let o = if vib_depth > 0.0 {
-                    let d = DELAY_BASE + vib_depth * lfo;
-                    let read = delay_pos as f32 - d;
+                let o = if d.vib_depth > 0.0 {
+                    let dly = DELAY_BASE + d.vib_depth * lfo;
+                    let read = delay_pos as f32 - dly;
                     let i0 = read.floor();
                     let frac = read - i0;
                     let i0 = i0 as isize as usize;
                     let a = self.delay[i0 & (DELAY_SIZE - 1)];
                     let b = self.delay[i0.wrapping_add(1) & (DELAY_SIZE - 1)];
                     let scanned = a + frac * (b - a);
-                    if chorus_mix > 0.0 {
-                        m * (1.0 - chorus_mix) + scanned * chorus_mix
+                    if d.chorus_mix > 0.0 {
+                        m * (1.0 - d.chorus_mix) + scanned * d.chorus_mix
                     } else {
                         scanned
                     }
@@ -593,7 +624,7 @@ impl Engine {
                     m
                 };
                 delay_pos = (delay_pos + 1) & (DELAY_SIZE - 1);
-                let o = o * OUT_SCALE * volume;
+                let o = o * OUT_SCALE * d.volume;
                 left[pos + i] = o;
                 right[pos + i] = o;
             }
@@ -1160,6 +1191,21 @@ mod tests {
         let l = render(&mut e, &p, 64);
         assert!(l[..32].iter().all(|&x| x == 0.0), "event applied before its offset");
         assert!(l[32..].iter().any(|&x| x.abs() > 1e-5), "event never applied");
+    }
+
+    #[test]
+    fn a_parameter_event_inside_a_block_takes_effect_at_its_offset() {
+        // The drawbars were read once per block, so a parameter event in the
+        // middle of a block only took effect at the next block.
+        let mut e = engine();
+        let p = only_drawbar(2);
+        e.note_on(60, 1.0, 0);
+        // Let the key click decay: it is added to the mix whatever the drawbars.
+        let _ = render(&mut e, &p, 16000);
+        e.param(2, 0.0, 32);
+        let l = render(&mut e, &p, 64);
+        assert!(l[..32].iter().any(|&x| x.abs() > 1e-5), "tone gone before the event");
+        assert!(l[32..].iter().all(|&x| x == 0.0), "drawbar change waited for the next block: {:?}", &l[32..]);
     }
 
     #[test]

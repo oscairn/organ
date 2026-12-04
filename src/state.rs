@@ -5,16 +5,20 @@
 //! independent of CPU architecture, so a state saved on one machine loads on
 //! another. Loading a state with a bad magic or an unknown version fails.
 //!
-//! Version 1 has the first sixteen parameters (no percussion source); it
-//! loads with the parameters it lacks at their defaults.
+//! Version 1 has the first sixteen parameters (no percussion source) and
+//! version 2 the first seventeen (no generator type); both load with the
+//! parameters they lack at their defaults, so an older state comes up as the
+//! tonewheel organ.
 
 use crate::params::{INFO, PARAM_COUNT};
 
 pub const MAGIC: [u8; 4] = *b"ORG1";
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 pub const STATE_SIZE: usize = 4 + 4 + 4 * PARAM_COUNT;
 /// Parameters in a version 1 state.
 const V1_PARAMS: usize = 16;
+/// Parameters in a version 2 state (no generator type).
+const V2_PARAMS: usize = 17;
 
 /// Serialize parameters into `out`. Returns the number of bytes written.
 pub fn save(params: &[u32; PARAM_COUNT], out: &mut [u8; STATE_SIZE]) {
@@ -34,6 +38,7 @@ pub fn load(bytes: &[u8]) -> Option<[u32; PARAM_COUNT]> {
     let version = u32::from_le_bytes(bytes[4..8].try_into().ok()?);
     let count = match version {
         1 => V1_PARAMS,
+        2 => V2_PARAMS,
         VERSION => PARAM_COUNT,
         _ => return None,
     };
@@ -76,6 +81,35 @@ mod tests {
         }
         assert_eq!(got[crate::params::PERC_SOURCE], INFO[crate::params::PERC_SOURCE].default);
         assert_eq!(load(&buf[..buf.len() - 1]), None);
+    }
+
+    #[test]
+    fn a_version_2_state_loads_with_the_generator_type_at_its_default() {
+        // A state saved before the generator type existed: seventeen values.
+        let mut buf = Vec::from(MAGIC);
+        buf.extend(2u32.to_le_bytes());
+        for i in 0..V2_PARAMS as u32 {
+            buf.extend((i + 1).to_le_bytes());
+        }
+        let got = load(&buf).expect("version 2 state rejected");
+        for i in 0..V2_PARAMS {
+            assert_eq!(got[i], i as u32 + 1);
+        }
+        // The generator type the state lacks is the default: tonewheel.
+        assert_eq!(got[crate::params::GENERATOR], INFO[crate::params::GENERATOR].default);
+        assert_eq!(got[crate::params::GENERATOR], 0);
+        assert_eq!(load(&buf[..buf.len() - 1]), None);
+    }
+
+    #[test]
+    fn a_state_round_trips_the_generator_type() {
+        let mut params = [0u32; PARAM_COUNT];
+        params[crate::params::GENERATOR] = 1;
+        let mut buf = [0u8; STATE_SIZE];
+        save(&params, &mut buf);
+        assert_eq!(load(&buf), Some(params));
+        // The version is the one the format writes.
+        assert_eq!(u32::from_le_bytes(buf[4..8].try_into().unwrap()), VERSION);
     }
 
     #[test]

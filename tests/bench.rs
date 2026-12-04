@@ -12,7 +12,7 @@ fn setup() -> (Engine, Params) {
     setup_voicing(&oscairn_organ::voicing::Voicing::default())
 }
 
-fn setup_voicing(voicing: &oscairn_organ::voicing::Voicing) -> (Engine, Params) {
+fn setup_voicing(voicing: &oscairn_organ::voicing::Voicing<'_>) -> (Engine, Params) {
     let mut engine = Engine::new();
     engine.activate(48000.0, voicing);
     let params = Params::new();
@@ -24,7 +24,7 @@ fn setup_voicing(voicing: &oscairn_organ::voicing::Voicing) -> (Engine, Params) 
 }
 
 /// A voicing with the lowest `n` wheels on a table (a sine cycle).
-fn low_wheels_on_tables(n: usize) -> oscairn_organ::voicing::Voicing {
+fn low_wheels_on_tables(n: usize) -> oscairn_organ::voicing::Voicing<'static> {
     let mut v = oscairn_organ::voicing::Voicing::default();
     let cycle: Vec<f32> = (0..256)
         .map(|i| (2.0 * std::f64::consts::PI * i as f64 / 256.0).sin() as f32)
@@ -36,11 +36,11 @@ fn low_wheels_on_tables(n: usize) -> oscairn_organ::voicing::Voicing {
 }
 
 /// A voicing with every wheel on a table (a sine cycle).
-fn all_wheels_on_tables() -> oscairn_organ::voicing::Voicing {
+fn all_wheels_on_tables() -> oscairn_organ::voicing::Voicing<'static> {
     low_wheels_on_tables(oscairn_organ::wheels::WHEEL_COUNT)
 }
 
-fn bench_voicing(keys: u8, frames: usize, voicing: &oscairn_organ::voicing::Voicing) -> f64 {
+fn bench_voicing(keys: u8, frames: usize, voicing: &oscairn_organ::voicing::Voicing<'_>) -> f64 {
     let (mut engine, params) = setup_voicing(voicing);
     let low = if keys > 36 { 36 } else { 60 };
     for key in low..low + keys {
@@ -108,6 +108,37 @@ fn bench_playing() -> f64 {
     })
 }
 
+/// The playing bench with a sampled click on every key.
+fn bench_playing_sampled() -> f64 {
+    let on: Vec<Vec<f32>> = (0..128).map(|_| vec![1.0; 64]).collect();
+    let off: Vec<Vec<f32>> = (0..128).map(|_| vec![1.0; 64]).collect();
+    let bank = oscairn_organ::voicing::MemoryClickBank { sample_rate: 48000.0, on, off };
+    let mut voicing = oscairn_organ::voicing::Voicing::default();
+    voicing.sample_click = 1.0;
+    voicing.clicks = Some(&bank);
+    let (mut engine, params) = setup_voicing(&voicing);
+    params.set(PERC_ENABLE, 1);
+    params.set(PERC_TRIGGER, 1);
+    params.set(VIBRATO, 6);
+    let mut left = [0.0f32; 128];
+    let mut right = [0.0f32; 128];
+    let mut block = 0usize;
+    let mut chord = 0u8;
+    time(|| {
+        if block % 48 == 0 {
+            for k in 0..10 {
+                engine.note_off(48 + chord * 3 + k * 2, 0);
+            }
+            chord = (chord + 1) % 4;
+            for k in 0..10 {
+                engine.note_on(48 + chord * 3 + k * 2, 1.0, (k * 7) as u32);
+            }
+        }
+        block += 1;
+        engine.render(&params, &mut left, &mut right);
+    })
+}
+
 fn bench_idle() -> f64 {
     let (mut engine, params) = setup();
     let mut left = [0.0f32; 128];
@@ -128,6 +159,7 @@ fn bench_blocks() {
         ("61 keys, 128, low 12 on tables", bench_voicing(61, 128, &low_wheels_on_tables(12))),
         ("10 keys, 128, all on tables", bench_voicing(10, 128, &all_wheels_on_tables())),
         ("61 keys, 128, all on tables", bench_voicing(61, 128, &all_wheels_on_tables())),
+        ("playing, 128, sampled clicks", bench_playing_sampled()),
     ];
     for (name, us) in r {
         println!("bench {name}: {us:.3} us/block");

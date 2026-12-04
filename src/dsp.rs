@@ -50,6 +50,8 @@ const MAX_SEG: usize = 128;
 /// Points in a band-limited wheel table. The table is read with linear
 /// interpolation; 256 points keep the error of a sine below 1.2e-4.
 const TABLE_POINTS: usize = 256;
+/// Sampled-click voices. A seventeenth click steals the oldest.
+const CLICK_VOICES: usize = 16;
 const TAP_AMP: f32 = 1.0 / TAPS as f32;
 
 /// Envelope and phase values below this are set to zero instead of being
@@ -164,6 +166,16 @@ struct Timed {
     ev: Event,
 }
 
+/// One sampled-click voice: a range of `Engine::click_data`, a play position
+/// and an age. `len == 0` is an idle voice.
+#[derive(Clone, Copy)]
+struct ClickVoice {
+    start: u32,
+    len: u32,
+    pos: u32,
+    age: u32,
+}
+
 pub struct Engine {
     table: [f32; TABLE_SIZE + 1],
     wheel_inc: [u32; WHEEL_COUNT],
@@ -231,6 +243,22 @@ pub struct Engine {
     /// whose power is the sum of their powers: a new click adds 1 to the
     /// power. One stream costs the same for one click or forty.
     click_amp: f32,
+    /// The level of the shared noise click.
+    noise_click: f32,
+    /// The level of the sampled clicks.
+    sample_click: f32,
+    /// The resampled clips, one arena; each voice plays a range of it.
+    click_data: Vec<f32>,
+    /// Per key and kind (0 = key-on, 1 = key-off): the clip's range in
+    /// `click_data`, or `None`.
+    click_clip: [[Option<(u32, u32)>; 2]; KEYS],
+    /// The sixteen sampled-click voices. A clip is a voice; the oldest is
+    /// stolen when a seventeenth starts.
+    click_voice: [ClickVoice; CLICK_VOICES],
+    /// The age counter for the voices.
+    click_age: u32,
+    /// True while any sampled-click voice is playing.
+    sampled_active: bool,
     perc: [f32; KEYS],
     perc_s: [f32; KEYS],
     perc_c: [f32; KEYS],
@@ -318,6 +346,13 @@ impl Engine {
             rng: [0x1234_5678, 0x9E37_79B9, 0x7F4A_7C15, 0x2545_F491],
             click_pow: [1.0; 4],
             click_coef4: 1.0,
+            noise_click: 1.0,
+            sample_click: 0.0,
+            click_data: Vec::new(),
+            click_clip: [[None; 2]; KEYS],
+            click_voice: [ClickVoice { start: 0, len: 0, pos: 0, age: 0 }; CLICK_VOICES],
+            click_age: 0,
+            sampled_active: false,
             sample_rate: 48000.0,
         }
     }
@@ -328,6 +363,9 @@ impl Engine {
     /// main thread before processing starts; `render` reads only the result.
     pub fn activate(&mut self, sample_rate: f64, voicing: &Voicing) {
         self.sample_rate = sample_rate;
+        self.noise_click = voicing.noise_click;
+        self.sample_click = voicing.sample_click;
+        self.resample_clicks(voicing);
         self.any_leakage = voicing.leakage.iter().any(|&l| l != 0.0);
         self.leak.fill(0.0);
         self.leak[..WHEEL_COUNT].copy_from_slice(&voicing.leakage);
@@ -377,6 +415,81 @@ impl Engine {
         self.reset();
     }
 
+    /// Resample every clip of `voicing.clicks` to `sample_rate` into
+    /// `click_data` and record each clip's range. Called from `activate`
+    /// only; `render` reads the result.
+    fn resample_clicks(&mut self, voicing: &Voicing) {
+        self.click_data.clear();
+        self.click_clip = [[None; 2]; KEYS];
+        self.click_voice = [ClickVoice { start: 0, len: 0, pos: 0, age: 0 }; CLICK_VOICES];
+        self.click_age = 0;
+        self.sampled_active = false;
+        let Some(bank) = voicing.clicks else { return };
+        let ratio = bank.sample_rate() / self.sample_rate;
+        for k in 0..KEYS {
+            for kind in 0..2 {
+                let clip = if kind == 0 { bank.key_on(KEY_BASE + k as u8) } else { bank.key_off(KEY_BASE + k as u8) };
+                let Some(clip) = clip else { continue };
+                if clip.is_empty() {
+                    continue;
+                }
+                let out_len = (clip.len() as f64 * self.sample_rate / bank.sample_rate()).round() as usize;
+                let start = self.click_data.len() as u32;
+                for i in 0..out_len {
+                    let src = i as f64 * ratio;
+                    let i0 = src.floor() as usize;
+                    let frac = (src - i0 as f64) as f32;
+                    let a = clip[i0.min(clip.len() - 1)];
+                    let b = clip[(i0 + 1).min(clip.len() - 1)];
+                    self.click_data.push(a + frac * (b - a));
+                }
+                self.click_clip[k][kind] = Some((start, out_len as u32));
+            }
+        }
+    }
+
+    /// Start the sampled click of key `k` (`kind` 0 = key-on, 1 = key-off) at
+    /// the current sample, stealing the oldest voice when all sixteen sound.
+    fn start_sampled(&mut self, k: usize, kind: usize) {
+        if self.sample_click == 0.0 {
+            return;
+        }
+        let Some((start, len)) = self.click_clip[k][kind] else { return };
+        let mut oldest = 0;
+        for i in 1..CLICK_VOICES {
+            if self.click_voice[i].age < self.click_voice[oldest].age {
+                oldest = i;
+            }
+        }
+        self.click_age = self.click_age.wrapping_add(1);
+        self.click_voice[oldest] = ClickVoice { start, len, pos: 0, age: self.click_age };
+        self.sampled_active = true;
+    }
+
+    /// Add the sampled clicks to `out`, one sample per voice and sample.
+    fn sampled_click_pass(&mut self, out: &mut [f32]) {
+        let n = out.len() as u32;
+        let level = self.sample_click;
+        let mut active = false;
+        for v in self.click_voice.iter_mut() {
+            if v.len == 0 {
+                continue;
+            }
+            let take = (v.len - v.pos).min(n);
+            let data = &self.click_data[v.start as usize..(v.start + v.len) as usize];
+            for i in 0..take as usize {
+                out[i] += data[v.pos as usize + i] * level;
+            }
+            v.pos += take;
+            if v.pos >= v.len {
+                v.len = 0;
+            } else {
+                active = true;
+            }
+        }
+        self.sampled_active = active;
+    }
+
     pub fn reset(&mut self) {
         // Every wheel starts at phase 0: s = 0, and c set so the next sample
         // is sin(w) (c0 = sin(w) / e). A wheel on a table starts its table at
@@ -404,6 +517,9 @@ impl Engine {
         self.sounding = 0;
         self.release.fill(0.0);
         self.click_amp = 0.0;
+        self.click_voice = [ClickVoice { start: 0, len: 0, pos: 0, age: 0 }; CLICK_VOICES];
+        self.click_age = 0;
+        self.sampled_active = false;
         self.perc.fill(0.0);
         self.perc_s.fill(0.0);
         self.perc_c.fill(0.0);
@@ -487,6 +603,7 @@ impl Engine {
                 // at 0 there is no tone to click against, so stay silent.
                 if params.drawbars().iter().any(|&d| d != 0) {
                     self.add_click();
+                    self.start_sampled(k, 0);
                 }
                 let perc_on = params.get(PERC_ENABLE) != 0;
                 let trigger_single = params.get(PERC_TRIGGER) == 0;
@@ -511,6 +628,7 @@ impl Engine {
                     // Key-off click: the key's mechanical noise as it opens.
                     if self.release[k] > 0.0 {
                         self.add_click();
+                        self.start_sampled(k, 1);
                     }
                     if self.sustain {
                         // The pedal holds the note: the release starts when it
@@ -581,9 +699,13 @@ impl Engine {
         self.click_amp = if next < SILENCE { 0.0 } else { next };
     }
 
-    /// A new key click: its power (1.0) adds to the clicks still sounding.
+    /// A new key click: its power adds to the clicks still sounding. The
+    /// voicing sets the noise click's level; 1.0 is today's click.
     fn add_click(&mut self) {
-        self.click_amp = (self.click_amp * self.click_amp + 1.0).sqrt();
+        let n = self.noise_click;
+        if n != 0.0 {
+            self.click_amp = (self.click_amp * self.click_amp + n * n).sqrt();
+        }
     }
 
     /// True when the engine has nothing left to output: no key held, no
@@ -593,6 +715,7 @@ impl Engine {
         self.held == 0
             && self.sounding == 0
             && self.click_amp == 0.0
+            && !self.sampled_active
             && self.delay_quiet >= DELAY_SIZE as u32
             && self.event_head == self.event_count
     }
@@ -711,6 +834,9 @@ impl Engine {
 
             if self.click_amp > 0.0 {
                 self.click_pass(out);
+            }
+            if self.sampled_active {
+                self.sampled_click_pass(out);
             }
 
             // Scanner: a delay line swept at the scanner rate, on the summed
@@ -1195,6 +1321,125 @@ mod tests {
         let mut e = Engine::new();
         e.activate(48000.0, &Voicing::default());
         e
+    }
+
+    use crate::voicing::{ClickBank, MemoryClickBank};
+
+    /// A bank with one clip per key and kind, at `rate`.
+    fn bank(rate: f64, on: f32, off: f32) -> MemoryClickBank {
+        let mut b = MemoryClickBank { sample_rate: rate, on: vec![Vec::new(); 128], off: vec![Vec::new(); 128] };
+        for k in 0..128 {
+            b.on[k] = vec![on; 64];
+            b.off[k] = vec![off; 64];
+        }
+        b
+    }
+
+    /// The engine's output with `voicing`, and the same engine with the
+    /// default voicing and the noise click muted: the difference is the
+    /// sampled click alone. Four blocks, so a clip of up to 512 samples is
+    /// measured whole.
+    fn click_diff(voicing: &Voicing, events: impl Fn(&mut Engine)) -> Vec<f32> {
+        let p = only_drawbar(2);
+        let mut a = engine();
+        a.activate(48000.0, voicing);
+        events(&mut a);
+        let mut b = engine();
+        b.activate(48000.0, &Voicing::default());
+        events(&mut b);
+        b.noise_click = 0.0;
+        b.click_amp = 0.0;
+        let mut out = Vec::new();
+        for _ in 0..4 {
+            let mut la = [0.0f32; 128];
+            let mut ra = [0.0f32; 128];
+            let mut lb = [0.0f32; 128];
+            let mut rb = [0.0f32; 128];
+            a.render(&p, &mut la, &mut ra);
+            b.render(&p, &mut lb, &mut rb);
+            out.extend(la.iter().zip(&lb).map(|(x, y)| x - y));
+        }
+        out
+    }
+
+    fn click_voicing(bank: &MemoryClickBank) -> Voicing<'_> {
+        let mut v = Voicing::default();
+        v.noise_click = 0.0;
+        v.sample_click = 1.0;
+        v.clicks = Some(bank);
+        v
+    }
+
+    #[test]
+    fn a_sampled_clip_starts_at_the_note_on_offset_to_the_sample() {
+        // The clip is a constant 1.0; the difference from the default engine
+        // is the clip alone, so it must be zero before the event's offset and
+        // the clip's value from it on.
+        let b = bank(48000.0, 1.0, 0.0);
+        let v = click_voicing(&b);
+        let d = click_diff(&v, |e| e.note_on(60, 1.0, 32));
+        assert!(d[..32].iter().all(|&x| x == 0.0), "click before its offset: {:?}", &d[..4]);
+        let tail = &d[32..];
+        assert!(tail[..64].iter().all(|&x| (x - 0.07).abs() < 1e-6), "click does not start at its offset: {:?}", &tail[..4]);
+    }
+
+    #[test]
+    fn a_key_off_clip_plays_on_note_off() {
+        let b = bank(48000.0, 0.0, 1.0);
+        let v = click_voicing(&b);
+        let d = click_diff(&v, |e| {
+            e.note_on(60, 1.0, 0);
+            e.note_off(60, 0);
+        });
+        // The note-on adds no clip (the on clip is empty), so the whole
+        // difference is the key-off clip.
+        assert!(d.iter().any(|&x| (x - 0.07).abs() < 1e-6), "no key-off clip: {:?}", &d[..8]);
+    }
+
+    #[test]
+    fn a_44100_clip_at_48000_plays_for_its_length_times_48000_44100() {
+        // 441 samples at 44.1 kHz is 480 at 48 kHz, within one sample.
+        let mut b = bank(44100.0, 1.0, 0.0);
+        for k in 0..128 {
+            b.on[k] = vec![1.0; 441];
+        }
+        let v = click_voicing(&b);
+        let d = click_diff(&v, |e| e.note_on(60, 1.0, 0));
+        let n = d[..480].iter().filter(|&&x| x != 0.0).count();
+        assert!(n.abs_diff(480) <= 1, "played {n} samples, not 480");
+    }
+
+    #[test]
+    fn a_seventeenth_click_steals_the_oldest_voice() {
+        // Seventeen clips of 1.0 at the same offset: the first is stolen, so
+        // the mix is the sum of the other sixteen.
+        let b = bank(48000.0, 1.0, 0.0);
+        let v = click_voicing(&b);
+        let d = click_diff(&v, |e| {
+            for k in 0..17 {
+                e.note_on(KEY_BASE as u8 + k as u8, 1.0, 0);
+            }
+        });
+        assert!((d[0] - 1.12).abs() < 1e-5, "seventeenth click did not steal the oldest: {}", d[0]);
+    }
+
+    #[test]
+    fn noise_click_off_and_no_clips_has_no_click_at_all() {
+        let mut v = Voicing::default();
+        v.noise_click = 0.0;
+        let mut e = engine();
+        e.activate(48000.0, &v);
+        let mut p = Params::new();
+        for d in 0..9 {
+            p.set(d, 8);
+        }
+        e.note_on(60, 1.0, 0);
+        let mut l = [0.0f32; 128];
+        let mut r = [0.0f32; 128];
+        e.render(&p, &mut l, &mut r);
+        assert_eq!(e.click_amp, 0.0, "noise click still sounds");
+        assert!(!e.sampled_active, "a sampled voice is playing");
+        assert!(l.iter().any(|&x| x != 0.0), "no tone");
     }
 
     /// A sine cycle as a single-cycle table input.

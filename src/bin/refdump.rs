@@ -5,7 +5,7 @@ use oscairn_organ::params::{Params, PERC_ENABLE, PERC_HARMONIC, PERC_TRIGGER, VI
 fn main() {
     let mut out: Vec<u32> = Vec::new();
     let mut e = Engine::new();
-    e.activate(48000.0);
+    e.activate(48000.0, &oscairn_organ::voicing::Voicing::default());
     let p = Params::new();
     for i in 0..9 { p.set(i, 8); }
     p.set(VOLUME, 1_000_000);

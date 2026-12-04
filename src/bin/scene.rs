@@ -7,7 +7,7 @@ fn main() {
     let a: Vec<String> = std::env::args().collect();
     let keys: Vec<u8> = a[2].split(',').map(|k| k.parse().unwrap()).collect();
     let mut e = Engine::new();
-    e.activate(48000.0);
+    e.activate(48000.0, &oscairn_organ::voicing::Voicing::default());
     let p = Params::new();
     for i in 0..9 { p.set(i, 8); }
     p.set(VOLUME, 1_000_000);

@@ -8,7 +8,7 @@
 use crate::params::PARAM_COUNT;
 
 pub const MAGIC: [u8; 4] = *b"ORG1";
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 pub const STATE_SIZE: usize = 4 + 4 + 4 * PARAM_COUNT;
 
 /// Serialize parameters into `out`. Returns the number of bytes written.
@@ -62,7 +62,7 @@ mod tests {
         buf[0] = b'X';
         assert_eq!(load(&buf), None);
         buf[0] = b'O';
-        buf[4] = 2;
+        buf[4] = (VERSION + 1) as u8;
         assert_eq!(load(&buf), None);
         assert_eq!(load(&buf[..STATE_SIZE - 1]), None);
     }

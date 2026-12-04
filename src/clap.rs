@@ -68,7 +68,7 @@ struct Instance {
     last_flushed: [u32; PARAM_COUNT],
     /// Bit i set while parameter i was set by the host and the engine has not
     /// applied it yet; the value is recorded as reported after the render.
-    host_params: u16,
+    host_params: u32,
     /// The note-on addresses (note_id, port, channel) a key is still holding,
     /// oldest first, and how many. A key struck again keeps both: the host
     /// matches NOTE_END by note id, so each note-on must be answered.
@@ -186,7 +186,7 @@ impl Instance {
     /// it, so it is not echoed back.
     fn host_param(&mut self, id: clap_id, value: f64, time: u32) {
         if id < PARAM_COUNT as u32 {
-            self.host_params |= 1 << id;
+            self.host_params |= 1u32 << id;
             self.engine.param(id, value, time);
         }
     }
@@ -569,12 +569,13 @@ unsafe extern "C" fn params_value_to_text(
     }
     let text = if id == crate::params::VOLUME as u32 {
         format!("{:.0}%", value * 100.0)
-    } else if id >= crate::params::PERC_ENABLE as u32 && id <= crate::params::PERC_TRIGGER as u32 {
+    } else if id >= crate::params::PERC_ENABLE as u32 && id <= crate::params::PERC_SOURCE as u32 {
         let names = [
             ["2nd", "3rd"],
             ["Fast", "Slow"],
             ["Soft", "Normal"],
             ["Single", "Multi"],
+            ["Wheel", "Oscillator"],
         ];
         let idx = (id - crate::params::PERC_ENABLE as u32 - 1) as usize;
         names[idx][(value.round() as usize).min(1)].to_string()
@@ -619,12 +620,13 @@ unsafe extern "C" fn params_text_to_value(
             Ok(p) => p.clamp(0.0, 100.0) / 100.0,
             Err(_) => return false,
         }
-    } else if id >= crate::params::PERC_ENABLE as u32 && id <= crate::params::PERC_TRIGGER as u32 {
+    } else if id >= crate::params::PERC_ENABLE as u32 && id <= crate::params::PERC_SOURCE as u32 {
         let names = [
             ["2nd", "3rd"],
             ["fast", "slow"],
             ["soft", "normal"],
             ["single", "multi"],
+            ["wheel", "oscillator"],
         ];
         let idx = (id - crate::params::PERC_ENABLE as u32 - 1) as usize;
         let lower = text.to_ascii_lowercase();
@@ -939,5 +941,20 @@ mod tests {
         inst.for_each_note_end(|ev| ends.push((ev.note_id, ev.key)));
         assert_eq!(ends, [(11, 10), (12, 10)]);
         unsafe { plugin_destroy(p) };
+    }
+
+    #[test]
+    fn percussion_source_text_round_trips() {
+        let id = crate::params::PERC_SOURCE as clap_id;
+        for (text, value) in [("Wheel", 0.0), ("Oscillator", 1.0)] {
+            let text = std::ffi::CString::new(text).unwrap();
+            let mut out = 0.0f64;
+            assert!(unsafe { params_text_to_value(std::ptr::null(), id, text.as_ptr(), &mut out) });
+            assert_eq!(out, value);
+            let mut buf = [0 as c_char; 32];
+            assert!(unsafe { params_value_to_text(std::ptr::null(), id, value, buf.as_mut_ptr(), buf.len() as u32) });
+            let got = unsafe { CStr::from_ptr(buf.as_ptr()) }.to_str().unwrap();
+            assert_eq!(got, text.to_str().unwrap());
+        }
     }
 }

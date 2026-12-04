@@ -344,7 +344,13 @@ unsafe extern "C" fn plugin_process(p: *const clap_plugin, process: *const clap_
         }
     }
     inst.unplayed_count = 0;
-    CLAP_PROCESS_CONTINUE
+    // Nothing held, nothing releasing, an empty delay line: let the host sleep
+    // the plugin until the next event.
+    if inst.engine.is_silent() {
+        CLAP_PROCESS_SLEEP
+    } else {
+        CLAP_PROCESS_CONTINUE
+    }
 }
 
 fn set_param(inst: &mut Instance, id: clap_id, value: f64) {

@@ -56,6 +56,8 @@ struct Instance {
     engine: Engine,
     params: Params,
     processing: bool,
+    /// Last value sent to the host in a parameter flush output.
+    last_flushed: [u32; PARAM_COUNT],
 }
 
 impl Instance {
@@ -134,6 +136,7 @@ unsafe extern "C" fn factory_create(
         engine: Engine::new(),
         params: Params::new(),
         processing: false,
+        last_flushed: [0; PARAM_COUNT],
     });
     let mut instance = instance;
     instance.api.plugin_data = &mut *instance as *mut Instance as *mut c_void;
@@ -195,24 +198,27 @@ unsafe extern "C" fn plugin_process(p: *const clap_plugin, process: *const clap_
             if header.is_null() {
                 continue;
             }
+            // Every event carries its sample offset; the engine applies it at
+            // that offset, not at the start of the block.
+            let time = unsafe { (*header).time };
             let ty = unsafe { (*header).type_ };
             if ty == CLAP_EVENT_NOTE_ON {
                 let e = unsafe { &*(header as *const clap_event_note) };
-                inst.engine.note_on(e.key as u8, e.velocity, &inst.params);
+                inst.engine.note_on(e.key as u8, e.velocity, time);
             } else if ty == CLAP_EVENT_NOTE_OFF || ty == CLAP_EVENT_NOTE_CHOKE {
                 let e = unsafe { &*(header as *const clap_event_note) };
-                inst.engine.note_off(e.key as u8);
+                inst.engine.note_off(e.key as u8, time);
             } else if ty == CLAP_EVENT_PARAM_VALUE {
                 let e = unsafe { &*(header as *const clap_event_param_value) };
-                set_param(inst, e.param_id, e.value);
+                inst.engine.param(e.param_id, e.value, time);
             } else if ty == CLAP_EVENT_MIDI {
                 let e = unsafe { &*(header as *const clap_event_midi) };
                 let status = e.data[0] & 0xF0;
                 let key = e.data[1] & 0x7F;
                 if status == 0x90 && e.data[2] > 0 {
-                    inst.engine.note_on(key, e.data[2] as f64 / 127.0, &inst.params);
+                    inst.engine.note_on(key, e.data[2] as f64 / 127.0, time);
                 } else if status == 0x80 || (status == 0x90 && e.data[2] == 0) {
-                    inst.engine.note_off(key);
+                    inst.engine.note_off(key, time);
                 }
             }
         }
@@ -235,23 +241,66 @@ unsafe extern "C" fn plugin_process(p: *const clap_plugin, process: *const clap_
     let left = unsafe { std::slice::from_raw_parts_mut(left, frames) };
     let right = unsafe { std::slice::from_raw_parts_mut(right, frames) };
     inst.engine.render(&inst.params, left, right);
+
+    // Parameter flush output: every parameter that changed is sent to the host
+    // with its current value.
+    if !proc.out_events.is_null() {
+        let out_events = unsafe { &*proc.out_events };
+        let try_push = out_events.try_push.unwrap();
+        for i in 0..PARAM_COUNT {
+            let raw = inst.params.get(i);
+            if raw != inst.last_flushed[i] {
+                inst.last_flushed[i] = raw;
+                let value = if i == crate::params::VOLUME as usize {
+                    raw as f64 / crate::params::VOLUME_MAX as f64
+                } else {
+                    raw as f64
+                };
+                let ev = clap_event_param_value {
+                    header: clap_event_header {
+                        size: std::mem::size_of::<clap_event_param_value>() as u32,
+                        time: 0,
+                        space_id: CLAP_CORE_EVENT_SPACE_ID,
+                        type_: CLAP_EVENT_PARAM_VALUE,
+                        flags: 0,
+                    },
+                    param_id: i as clap_id,
+                    cookie: std::ptr::null_mut(),
+                    note_id: -1,
+                    port_index: -1,
+                    channel: -1,
+                    key: -1,
+                    value,
+                };
+                let _ = try_push(out_events, &ev.header as *const clap_event_header);
+            }
+        }
+        // NOTE_END: a key whose release reached silence is reported.
+        let ended = inst.engine.take_ended();
+        for &(time, key) in ended.iter() {
+            let ev = clap_event_note {
+                header: clap_event_header {
+                    size: std::mem::size_of::<clap_event_note>() as u32,
+                    time,
+                    space_id: CLAP_CORE_EVENT_SPACE_ID,
+                    type_: CLAP_EVENT_NOTE_END,
+                    flags: 0,
+                },
+                note_id: key as i32,
+                port_index: 0,
+                channel: -1,
+                key: key as i16 + crate::dsp::KEY_LOW as i16,
+                velocity: 0.0,
+            };
+            let _ = try_push(out_events, &ev.header as *const clap_event_header);
+        }
+    }
     CLAP_PROCESS_CONTINUE
 }
 
 fn set_param(inst: &mut Instance, id: clap_id, value: f64) {
     if id < PARAM_COUNT as u32 {
-        let v = if id == crate::params::VOLUME as u32 {
-            (value.clamp(0.0, 1.0) * crate::params::VOLUME_MAX as f64) as u32
-        } else {
-            let info = &INFO[id as usize];
-            let clamped = value.clamp(info.min, info.max);
-            if info.stepped {
-                clamped.round() as u32
-            } else {
-                clamped as u32
-            }
-        };
-        inst.params.set(id as usize, v);
+        inst.params.set(id as usize, crate::params::clamp_raw(id as usize, value));
     }
 }
 
@@ -391,21 +440,65 @@ unsafe extern "C" fn params_value_to_text(
 
 unsafe extern "C" fn params_text_to_value(
     _p: *const clap_plugin,
-    _id: clap_id,
-    _text: *const c_char,
+    id: clap_id,
+    text: *const c_char,
     out: *mut f64,
 ) -> bool {
-    if out.is_null() {
+    if out.is_null() || text.is_null() || id as usize >= PARAM_COUNT {
         return false;
     }
-    unsafe { *out = 0.0 };
+    let Ok(text) = unsafe { CStr::from_ptr(text) }.to_str() else {
+        return false;
+    };
+    let text = text.trim();
+    let value = if id == crate::params::VOLUME as u32 {
+        // "70%", "70", "0.7" are all accepted; a bare number is a fraction.
+        let Some(rest) = text.strip_suffix('%') else {
+            return text.parse::<f64>().map(|v| v.clamp(0.0, 1.0)).ok().map(|v| {
+                unsafe { *out = v };
+                true
+            }).unwrap_or(false);
+        };
+        match rest.trim().parse::<f64>() {
+            Ok(p) => p.clamp(0.0, 100.0) / 100.0,
+            Err(_) => return false,
+        }
+    } else if id >= crate::params::PERC_ENABLE as u32 && id <= crate::params::PERC_TRIGGER as u32 {
+        let names = [
+            ["2nd", "3rd"],
+            ["fast", "slow"],
+            ["soft", "normal"],
+            ["single", "multi"],
+        ];
+        let idx = (id - crate::params::PERC_ENABLE as u32 - 1) as usize;
+        let lower = text.to_ascii_lowercase();
+        match names[idx].iter().position(|n| *n == lower) {
+            Some(i) => i as f64,
+            None => return false,
+        }
+    } else if id == crate::params::VIBRATO as u32 {
+        let lower = text.to_ascii_lowercase();
+        match ["off", "v1", "v2", "v3", "c1", "c2", "c3"]
+            .iter()
+            .position(|n| *n == lower)
+        {
+            Some(i) => i as f64,
+            None => return false,
+        }
+    } else {
+        match text.parse::<f64>() {
+            Ok(v) => v,
+            Err(_) => return false,
+        }
+    };
+    unsafe { *out = value };
     true
 }
 
 unsafe extern "C" fn params_flush(
     p: *const clap_plugin,
     in_: *const clap_input_events,
-    _out: *const clap_output_events,
+    out: *const clap_output_events,
 ) {
     let inst = Instance::from_raw(p);
     if in_.is_null() {
@@ -418,6 +511,41 @@ unsafe extern "C" fn params_flush(
         if !header.is_null() && unsafe { (*header).type_ } == CLAP_EVENT_PARAM_VALUE {
             let e = unsafe { &*(header as *const clap_event_param_value) };
             set_param(inst, e.param_id, e.value);
+        }
+    }
+    // Parameter flush output: the host learns the current value of every
+    // parameter that changed while the plugin was not processing.
+    if out.is_null() {
+        return;
+    }
+    let out_events = unsafe { &*out };
+    let try_push = out_events.try_push.unwrap();
+    for i in 0..PARAM_COUNT {
+        let raw = inst.params.get(i);
+        if raw != inst.last_flushed[i] {
+            inst.last_flushed[i] = raw;
+            let value = if i == crate::params::VOLUME as usize {
+                raw as f64 / crate::params::VOLUME_MAX as f64
+            } else {
+                raw as f64
+            };
+            let ev = clap_event_param_value {
+                header: clap_event_header {
+                    size: std::mem::size_of::<clap_event_param_value>() as u32,
+                    time: 0,
+                    space_id: CLAP_CORE_EVENT_SPACE_ID,
+                    type_: CLAP_EVENT_PARAM_VALUE,
+                    flags: 0,
+                },
+                param_id: i as clap_id,
+                cookie: std::ptr::null_mut(),
+                note_id: -1,
+                port_index: -1,
+                channel: -1,
+                key: -1,
+                value,
+            };
+            let _ = try_push(out_events, &ev.header as *const clap_event_header);
         }
     }
 }
@@ -460,7 +588,10 @@ unsafe extern "C" fn state_load(p: *const clap_plugin, stream: *const clap_istre
         return false;
     };
     for (i, &v) in raw.iter().enumerate() {
-        inst.params.set(i, v);
+        // A state file is untrusted input: clamp every value on load.
+        let clamped = crate::params::clamp_raw(i, v as f64);
+        inst.params.set(i, clamped);
+        inst.last_flushed[i] = clamped;
     }
     true
 }

@@ -1,90 +1,150 @@
 //! Tonewheel generator model.
 //!
-//! The generator has 91 wheels. Each wheel is a toothed disc driven by a gear
-//! from the motor shaft; its tooth-passing frequency is
+//! The generator is a motor-driven shaft carrying ninety-one toothed wheels.
+//! Each wheel is driven through one of twelve gear pairs, and its tooth-passing
+//! frequency is
 //!
 //! ```text
-//! f = teeth * motor_rev_per_sec * (motor_gear_teeth / wheel_gear_teeth)
+//! f = teeth * MOTOR_REV_PER_SEC * driver_teeth / driven_teeth
 //! ```
 //!
-//! The standard wheel set is the chromatic ladder of note frequencies the
-//! drawbars tap. `WHEEL_FREQ` holds those 91 frequencies (A440 equal
-//! temperament, MIDI 24..=114); the integer tooth count and rational gear
-//! ratio of each wheel are the standard construction that yields them.
+//! The motor speed and the generator's construction data (the twelve gear
+//! pairs and the ninety-one wheel tooth counts) are the documented values this
+//! model needs. The motor speed is 20 rev/s (Hammond tonewheel generator
+//! service manual, generator/motor section; TODO: exact page and edition).
 //!
-//! A key's nine drawbars do not each get their own wheel: the drawbar
-//! multipliers (16' = 1/2, 5 1/3' = 3/2, 8' = 1, 4' = 2, 2 2/3' = 3, 2' = 4,
-//! 1 3/5' = 5, 1 1/3' = 6, 1' = 8) select the wheel nearest the requested
-//! pitch, folded by octaves into the wheel range at the top and bottom.
+//! TODO(historical): the twelve gear pairs in `GEAR_TEETH` and the ninety-one
+//! wheel tooth counts in `WHEEL_TEETH` are a provisional reconstruction, not
+//! the service-manual numbers. Each wheel's gear pair and tooth count below is
+//! the best approximation of its nominal equal-tempered pitch (MIDI 28..=118)
+//! that can be built from the twelve ratios in `GEAR_TEETH` with 2..=192
+//! teeth. The twelve ratios are the best rational approximations of the twelve
+//! equal-tempered semitones with driver and driven tooth counts of 63 or less.
+//! The result is slightly off equal temperament, as the real generator is: the
+//! worst wheel is 51 cents flat (the lowest wheel, where a 2-tooth minimum at
+//! 20 rev/s cannot reach 41.2 Hz); every wheel from MIDI 36 up is within 2
+//! cents. Replace both tables with the service-manual tooth counts when they
+//! are available.
+//!
+//! A key does not own a wheel. The nine drawbars are taps into the shared
+//! wheels at fixed wheel-index offsets (`DRAWBAR_OFFSET`); every key that asks
+//! for the same wheel reads the same phase accumulator, so keys on the same
+//! wheel stay coherent. A tap that falls outside the 91-wheel range folds back
+//! to the other end (`fold_wheel`).
 
 /// Number of tonewheels in the generator.
 pub const WHEEL_COUNT: usize = 91;
 
-/// MIDI note of the lowest wheel (C1).
-pub const WHEEL_MIDI_BASE: u8 = 24;
+/// Motor speed in revolutions per second.
+pub const MOTOR_REV_PER_SEC: f64 = 20.0;
 
-/// The 91 wheel frequencies, lowest first (MIDI 24..=114, A440).
-pub const WHEEL_FREQ: [f64; WHEEL_COUNT] = [
-    32.703196, 34.647829, 36.708096, 38.890873, 41.203445, 43.653529, 46.249303,
-    48.999429, 51.913087, 55.000000, 58.270470, 61.735413, 65.406391, 69.295658,
-    73.416192, 77.781746, 82.406889, 87.307058, 92.498606, 97.998859, 103.826174,
-    110.000000, 116.540940, 123.470825, 130.812783, 138.591315, 146.832384, 155.563492,
-    164.813778, 174.614116, 184.997211, 195.997718, 207.652349, 220.000000, 233.081881,
-    246.941651, 261.625565, 277.182631, 293.664768, 311.126984, 329.627557, 349.228231,
-    369.994423, 391.995436, 415.304698, 440.000000, 466.163762, 493.883301, 523.251131,
-    554.365262, 587.329536, 622.253967, 659.255114, 698.456463, 739.988845, 783.990872,
-    830.609395, 880.000000, 932.327523, 987.766603, 1046.502261, 1108.730524, 1174.659072,
-    1244.507935, 1318.510228, 1396.912926, 1479.977691, 1567.981744, 1661.218790, 1760.000000,
-    1864.655046, 1975.533205, 2093.004522, 2217.461048, 2349.318143, 2489.015870, 2637.020455,
-    2793.825851, 2959.955382, 3135.963488, 3322.437581, 3520.000000, 3729.310092, 3951.066410,
-    4186.009045, 4434.922096, 4698.636287, 4978.031740, 5274.040911, 5587.651703, 5919.910763,
+/// Number of driving/driven gear pairs.
+pub const GEAR_PAIRS: usize = 12;
+
+/// The twelve gear pairs as (driver teeth, driven teeth).
+///
+/// TODO(historical): service-manual tooth counts. The values here are the best
+/// rational approximations of the twelve equal-tempered semitones with both
+/// counts at most 63.
+pub const GEAR_TEETH: [(u16, u16); GEAR_PAIRS] = [
+    (1, 1),
+    (53, 50),
+    (55, 49),
+    (44, 37),
+    (63, 50),
+    (4, 3),
+    (58, 41),
+    (3, 2),
+    (27, 17),
+    (37, 22),
+    (57, 32),
+    (17, 9),
 ];
 
-/// Drawbar multipliers, in drawbar order: 16', 5 1/3', 8', 4', 2 2/3', 2',
-/// 1 3/5', 1 1/3', 1'. Pitch is inversely proportional to pipe length, so the
-/// multiplier is 8' divided by the drawbar's length in feet.
-pub const DRAWBAR_MULT: [f64; 9] = [0.5, 1.5, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0];
+/// The gear pair each wheel uses, indexed by wheel.
+///
+/// TODO(historical): service-manual gear assignment.
+pub const WHEEL_GEAR: [u8; WHEEL_COUNT] = [
+        1, 2, 3, 4, 5, 6, 0, 1, 2, 10, 3, 0, 1, 2, 7, 0, 1, 2, 3, 4, 5, 0, 1, 2,
+    3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0, 1, 2, 3, 4, 5, 6,
+    0, 8, 0, 10, 2, 0, 4, 2, 3, 4, 8, 9, 10, 8, 0, 10, 2, 0, 4, 2, 3, 4, 6, 9,
+    8, 8, 0, 11, 2, 0, 4, 2, 3, 4, 6, 9, 8, 8, 9, 11, 11, 11, 11,
+];
 
-/// Equal-tempered frequency of a MIDI note.
-pub fn midi_freq(midi: u8) -> f64 {
-    440.0 * 2f64.powf((midi as f64 - 69.0) / 12.0)
+/// The tooth count of each wheel.
+///
+/// TODO(historical): service-manual tooth counts. The values here are the best
+/// approximation of each wheel's nominal pitch with 2..=192 teeth.
+pub const WHEEL_TEETH: [u16; WHEEL_COUNT] = [
+        2, 2, 2, 2, 2, 2, 3, 3, 3, 2, 3, 4, 4, 4, 3, 5, 5, 5, 5, 5, 5, 7, 7, 7,
+    7, 7, 7, 7, 7, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 22, 22, 22, 22, 22, 22, 22,
+    33, 22, 37, 22, 37, 44, 37, 44, 44, 44, 37, 37, 37, 44, 74, 44, 74, 88, 74, 88, 88, 88, 83, 74,
+    83, 88, 148, 83, 148, 176, 148, 176, 176, 176, 166, 148, 166, 176, 176, 166, 176, 186, 192,
+];
+
+/// The frequency of a wheel, from its tooth count and gear pair.
+pub fn wheel_freq(wheel: usize) -> f64 {
+    let (driver, driven) = GEAR_TEETH[WHEEL_GEAR[wheel] as usize];
+    WHEEL_TEETH[wheel] as f64 * MOTOR_REV_PER_SEC * driver as f64 / driven as f64
 }
 
-/// Fold a frequency by octaves into the wheel range `[WHEEL_FREQ[0],
-/// WHEEL_FREQ[WHEEL_COUNT-1]]`. This is the generator's foldback: a drawbar
-/// asking for a pitch above the top wheel wraps down an octave, and one below
-/// the bottom wheel wraps up, until it lands on a wheel.
-pub fn fold(target: f64) -> f64 {
-    let lo = WHEEL_FREQ[0];
-    let hi = WHEEL_FREQ[WHEEL_COUNT - 1];
-    let mut f = target;
-    // The table is rounded to 6 decimals, so compare with a relative epsilon:
-    // a target that is the bottom wheel within a rounding error stays there.
-    while f > hi * (1.0 + 1e-6) {
-        f *= 0.5;
-    }
-    while f < lo * (1.0 - 1e-6) {
-        f *= 2.0;
-    }
-    // Clamp the rounding at the boundary: a target within a rounding error of
-    // the bottom wheel stays on it.
-    f.max(lo).min(hi)
+/// The lowest wheel's nominal MIDI note. Wheel `i` is nominally MIDI
+/// `WHEEL_MIDI_BASE + i`; the real frequencies come from `wheel_freq`.
+pub const WHEEL_MIDI_BASE: u8 = 28;
+
+/// Number of keys on the manual.
+pub const KEY_COUNT: usize = 61;
+
+/// The lowest key on the manual (C2).
+pub const KEY_BASE: u8 = 36;
+
+/// Wheel-index offset of each drawbar, in drawbar order: 16', 5 1/3', 8',
+/// 4', 2 2/3', 2', 1 3/5', 1 1/3', 1'.
+///
+/// The offsets are the pitch interval of the drawbar in wheel indices: 16' is
+/// one octave down (-12), 5 1/3' a twelfth up (+7), 8' unison (0), 4' one
+/// octave up (+12), 2 2/3' two octaves and a fifth (+19), 2' two octaves
+/// (+24), 1 3/5' two octaves and a major third (+28), 1 1/3' two octaves and
+/// a fourth (+31), 1' three octaves (+36).
+pub const DRAWBAR_OFFSET: [i32; 9] = [-12, 7, 0, 12, 19, 24, 28, 31, 36];
+
+/// Wheel-index offset of the percussion's second harmonic (the 4' wheel).
+pub const PERC_SECOND_OFFSET: i32 = 12;
+
+/// Wheel-index offset of the percussion's third harmonic (the 2 2/3' wheel).
+pub const PERC_THIRD_OFFSET: i32 = 19;
+
+/// Fold a wheel index into `0..WHEEL_COUNT` by wrapping around the generator.
+///
+/// This is the generator's foldback: a drawbar that asks past the top wheel
+/// wraps to the bottom of the wheel range, and one past the bottom wraps to
+/// the top. The wrap is in wheel indices, not in frequency, so a folded tap
+/// lands on whatever wheel sits at the other end.
+///
+/// TODO(historical): the exact foldback wheel assignments of the B-3.
+pub fn fold_wheel(index: i32) -> usize {
+    index.rem_euclid(WHEEL_COUNT as i32) as usize
 }
 
-/// The wheel a key's drawbar taps: the nearest wheel to the drawbar's pitch
-/// after foldback. `key` is a MIDI note; `drawbar` is 0..8.
+/// The wheel a key's drawbar taps. `key` is a MIDI note, `drawbar` is 0..8.
 pub fn tap_wheel(key: u8, drawbar: usize) -> usize {
-    let target = midi_freq(key) * DRAWBAR_MULT[drawbar];
-    let folded = fold(target);
-    // Nearest MIDI note, then offset from the lowest wheel.
-    let midi = 69.0 + 12.0 * (folded / 440.0).log2();
-    let idx = (midi.round() as i32) - WHEEL_MIDI_BASE as i32;
-    idx.clamp(0, WHEEL_COUNT as i32 - 1) as usize
+    fold_wheel(key as i32 - WHEEL_MIDI_BASE as i32 + DRAWBAR_OFFSET[drawbar])
+}
+
+/// The wheel the percussion taps for a key: the 4' wheel (second harmonic) or
+/// the 2 2/3' wheel (third harmonic).
+pub fn perc_wheel(key: u8, third_harmonic: bool) -> usize {
+    let offset = if third_harmonic {
+        PERC_THIRD_OFFSET
+    } else {
+        PERC_SECOND_OFFSET
+    };
+    fold_wheel(key as i32 - WHEEL_MIDI_BASE as i32 + offset)
 }
 
 /// The frequency a key's drawbar actually sounds (the tapped wheel).
 pub fn tap_freq(key: u8, drawbar: usize) -> f64 {
-    WHEEL_FREQ[tap_wheel(key, drawbar)]
+    wheel_freq(tap_wheel(key, drawbar))
 }
 
 #[cfg(test)]
@@ -92,74 +152,104 @@ mod tests {
     use super::*;
 
     #[test]
-    fn wheel_table_is_the_chromatic_ladder() {
-        assert_eq!(WHEEL_FREQ.len(), 91);
-        for i in 1..WHEEL_COUNT {
-            assert!(WHEEL_FREQ[i] > WHEEL_FREQ[i - 1], "not increasing at {i}");
+    fn wheel_frequency_follows_the_gear_formula() {
+        for w in 0..WHEEL_COUNT {
+            let (driver, driven) = GEAR_TEETH[WHEEL_GEAR[w] as usize];
+            let want = WHEEL_TEETH[w] as f64 * MOTOR_REV_PER_SEC * driver as f64 / driven as f64;
+            assert!((wheel_freq(w) - want).abs() < 1e-9, "wheel {w}");
+            assert!((2..=192).contains(&WHEEL_TEETH[w]), "wheel {w} teeth");
         }
-        for (i, &f) in WHEEL_FREQ.iter().enumerate() {
-            let want = midi_freq(WHEEL_MIDI_BASE + i as u8);
-            assert!(
-                (f - want).abs() < 1e-3,
-                "wheel {i}: {f} != {want}"
+    }
+
+    #[test]
+    fn wheel_frequencies_are_slightly_off_equal_temperament() {
+        // The generator is not an equal-tempered ladder: some wheels are off
+        // equal temperament, and the set is not a permutation of one.
+        let mut off = 0;
+        let mut worst = 0.0f64;
+        for w in 0..WHEEL_COUNT {
+            let f = wheel_freq(w);
+            let midi = 69.0 + 12.0 * (f / 440.0).log2();
+            let cents = (midi - midi.round()).abs() * 100.0;
+            if cents > 1.0 {
+                off += 1;
+            }
+            worst = worst.max(cents);
+        }
+        assert!(off > 0, "every wheel is on an equal-tempered pitch");
+        assert!(off < WHEEL_COUNT, "no wheel is off equal temperament");
+        assert!(worst < 60.0, "worst deviation {worst} cents");
+        // The wheels are strictly increasing.
+        for w in 1..WHEEL_COUNT {
+            assert!(wheel_freq(w) > wheel_freq(w - 1), "not increasing at {w}");
+        }
+        // Known wheel frequencies: the lowest wheel is the 2-tooth wheel at
+        // 20 rev/s, and the highest is the 192-tooth wheel.
+        assert!((wheel_freq(0) - 42.4).abs() < 0.01, "{}", wheel_freq(0));
+        assert!((wheel_freq(WHEEL_COUNT - 1) - 7253.33).abs() < 0.1, "{}", wheel_freq(WHEEL_COUNT - 1));
+    }
+
+    #[test]
+    fn drawbar_map_is_the_b3_offsets() {
+        assert_eq!(DRAWBAR_OFFSET, [-12, 7, 0, 12, 19, 24, 28, 31, 36]);
+        // The 8' drawbar taps the key's own wheel.
+        for key in KEY_BASE..KEY_BASE + KEY_COUNT as u8 {
+            assert_eq!(tap_wheel(key, 2), key as usize - WHEEL_MIDI_BASE as usize);
+        }
+        // The 4' drawbar is twelve wheels up, the 2' twenty-four up.
+        for key in KEY_BASE..KEY_BASE + KEY_COUNT as u8 {
+            assert_eq!(
+                tap_wheel(key, 3),
+                (key as i32 - WHEEL_MIDI_BASE as i32 + 12).rem_euclid(WHEEL_COUNT as i32) as usize
+            );
+            assert_eq!(
+                tap_wheel(key, 5),
+                (key as i32 - WHEEL_MIDI_BASE as i32 + 24).rem_euclid(WHEEL_COUNT as i32) as usize
             );
         }
     }
 
     #[test]
-    fn foldback_wraps_into_the_wheel_range() {
-        let lo = WHEEL_FREQ[0];
-        let hi = WHEEL_FREQ[WHEEL_COUNT - 1];
-        // Above the top: 1' on the top key (C7) asks for 8x C7.
-        let top = midi_freq(96) * 8.0;
-        let folded = fold(top);
-        assert!(folded >= lo && folded <= hi, "{folded} out of range");
-        // The fold is by octaves: folded == top / 2^k.
-        let ratio = top / folded;
-        assert!((ratio.log2().round() - ratio.log2()).abs() < 1e-9);
-        // Below the bottom: 16' on the bottom key (C2) asks for 0.5x C2.
-        let bottom = midi_freq(36) * 0.5;
-        let folded = fold(bottom);
-        assert!(folded >= lo && folded <= hi, "{folded} out of range");
-    }
-
-    #[test]
-    fn every_key_and_drawbar_taps_a_wheel_in_range() {
-        for key in 36..=96u8 {
+    fn foldback_table_at_both_ends() {
+        // Above the top wheel: the 1' drawbar on the top key asks for wheel
+        // 68 + 36 = 104 and wraps to wheel 13.
+        assert_eq!(fold_wheel(KEY_BASE as i32 + 60 - WHEEL_MIDI_BASE as i32 + 36), 13);
+        // Below the bottom wheel: the 16' drawbar on the bottom key asks for
+        // wheel 8 - 12 = -4 and wraps to wheel 87.
+        assert_eq!(fold_wheel(KEY_BASE as i32 - WHEEL_MIDI_BASE as i32 - 12), 87);
+        // The wrap is a whole generator length.
+        for idx in -200..200 {
+            assert_eq!(fold_wheel(idx), (idx + 91 * 10).rem_euclid(91) as usize);
+        }
+        // Every key and drawbar taps a wheel in range, and the folded taps
+        // are the wrapped index, not an octave of the requested pitch.
+        for key in KEY_BASE..KEY_BASE + KEY_COUNT as u8 {
             for d in 0..9 {
-                let f = tap_freq(key, d);
-                assert!(
-                    f >= WHEEL_FREQ[0] && f <= WHEEL_FREQ[WHEEL_COUNT - 1],
-                    "key {key} drawbar {d}: {f}"
-                );
+                let idx = key as i32 - WHEEL_MIDI_BASE as i32 + DRAWBAR_OFFSET[d];
+                assert_eq!(tap_wheel(key, d), fold_wheel(idx));
+                assert!(tap_wheel(key, d) < WHEEL_COUNT);
             }
         }
+        // The fold is not a frequency halving/doubling: the top key's 1' tap
+        // is not the 8' tap an octave down.
+        let top = KEY_BASE + 60;
+        assert_ne!(tap_wheel(top, 8), tap_wheel(top, 5));
+        assert!((tap_freq(top, 8) / tap_freq(top, 5) - 8.0).abs() > 0.5);
     }
 
     #[test]
-    fn octave_drawbars_are_exact() {
-        // 16', 8', 4', 2', 1' are powers of two: exact when the pitch is in
-        // range, and folded by octaves when it is above the top wheel.
-        let lo = WHEEL_FREQ[0];
-        let hi = WHEEL_FREQ[WHEEL_COUNT - 1];
-        for key in 36..=96u8 {
-            for &d in &[0usize, 2, 3, 5, 8] {
-                let want = midi_freq(key) * DRAWBAR_MULT[d];
-                let got = tap_freq(key, d);
-                if want > lo * (1.0 + 1e-6) && want < hi * (1.0 - 1e-6) {
-                    assert!(
-                        (got - want).abs() < 1e-6 * want,
-                        "key {key} drawbar {d}: {got} != {want}"
-                    );
-                } else {
-                    // Folded: the ratio is a power of two.
-                    let ratio = want / got;
-                    assert!(
-                        (ratio.log2().round() - ratio.log2()).abs() < 1e-6,
-                        "key {key} drawbar {d}: want {want} got {got}"
-                    );
-                }
-            }
+    fn percussion_taps_the_fourth_and_two_two_thirds_wheels() {
+        for key in KEY_BASE..KEY_BASE + KEY_COUNT as u8 {
+            assert_eq!(
+                perc_wheel(key, false),
+                (key as i32 - WHEEL_MIDI_BASE as i32 + 12).rem_euclid(WHEEL_COUNT as i32) as usize
+            );
+            assert_eq!(
+                perc_wheel(key, true),
+                (key as i32 - WHEEL_MIDI_BASE as i32 + 19).rem_euclid(WHEEL_COUNT as i32) as usize
+            );
         }
+        // The third harmonic is higher than the second.
+        assert!(wheel_freq(perc_wheel(60, true)) > wheel_freq(perc_wheel(60, false)));
     }
 }

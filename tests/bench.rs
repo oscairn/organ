@@ -1,12 +1,11 @@
-//! Cost benchmark: 64-frame blocks at 48 kHz, 10 keys held, all drawbars out.
+//! Cost benchmark: 64-frame blocks at 48 kHz, all drawbars out.
 //!
 //! Run with `cargo test --release -- --nocapture bench_64_block`.
 
 use organ_ernie::dsp::Engine;
 use organ_ernie::params::{Params, VOLUME};
 
-#[test]
-fn bench_64_block() {
+fn bench(keys: u8) -> f64 {
     let mut engine = Engine::new();
     engine.activate(48000.0);
     let params = Params::new();
@@ -14,8 +13,8 @@ fn bench_64_block() {
         params.set(i, 8);
     }
     params.set(VOLUME, 1_000_000);
-    for key in 60..70u8 {
-        engine.note_on(key, 1.0, &params);
+    for key in 60..60 + keys {
+        engine.note_on(key, 1.0, 0);
     }
     let mut left = [0.0f32; 64];
     let mut right = [0.0f32; 64];
@@ -31,8 +30,20 @@ fn bench_64_block() {
         engine.render(&params, &mut left, &mut right);
     }
     let elapsed = start.elapsed();
-    let us_per_block = elapsed.as_secs_f64() * 1e6 / blocks as f64;
-    println!("bench_64_block: {us_per_block:.2} us/block ({blocks} blocks, 10 keys, 9 drawbars)");
+    elapsed.as_secs_f64() * 1e6 / blocks as f64
+}
+
+#[test]
+fn bench_64_block() {
+    let ten = bench(10);
+    println!("bench_64_block: {ten:.2} us/block (2000 blocks, 10 keys, 9 drawbars)");
     // A gross ceiling only; the number above is the result to compare.
-    assert!(us_per_block < 400.0, "too slow: {us_per_block} us/block");
+    assert!(ten < 400.0, "too slow: {ten} us/block");
+}
+
+#[test]
+fn bench_64_block_all_keys() {
+    let all = bench(61);
+    println!("bench_64_block_all_keys: {all:.2} us/block (2000 blocks, 61 keys, 9 drawbars)");
+    assert!(all < 400.0, "too slow: {all} us/block");
 }

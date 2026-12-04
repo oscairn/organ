@@ -1,50 +1,85 @@
 # organ-ernie
 
 A tonewheel organ engine written from scratch in Rust, and a CLAP instrument
-plugin (`org.oscairn.organ`) that plays it. The first slice: the generator, the
-key click, harmonic percussion and the vibrato/chorus scanner. The rotary
-speaker is **not** in this slice; the output stage is where it goes.
+plugin (`org.oscairn.organ`) that plays it. This is the second slice: the
+generator, the key click, harmonic percussion and the vibrato/chorus scanner
+are in place; the note release, the sample-accurate event path and the state
+and parameter plumbing are in place; the rotary speaker is **not** (the output
+stage is where it goes).
 
-The engine costs **3.7–4.2 µs per 64-frame block** at 48 kHz with 10 keys held
-and all drawbars out (see [Benchmark](#benchmark)), against setBfree's 400–690
-µs for one organ sound.
+The engine costs **5.4 µs per 64-frame block** at 48 kHz with 10 keys held and
+all drawbars out, **8.8 µs with all 61 keys held** (see
+[Benchmark](#benchmark)).
 
 ## What is done
 
-- **Tonewheel generator.** 91 wheels (`src/wheels.rs`) with the standard
-  drawbar multipliers (16', 5 1/3', 8', 4', 2 2/3', 2', 1 3/5', 1 1/3', 1').
-  Each key is nine wheel taps, not a voice: a key is held or not, and all 61
-  keys sound at once with no stealing. Foldback at the top and bottom of the
-  wheel range wraps a drawbar that asks past the range by octaves.
-- **Key click.** A short noise burst on each key-on.
-- **Percussion.** Second or third harmonic, fast or slow decay, soft or normal
-  level, single- or multi-trigger.
-- **Vibrato/chorus.** V1–V3 and C1–C3 (plus off) as a pitch modulation of
-  every tap; the chorus modes add a stereo amplitude spread.
+- **Tonewheel generator.** Not an equal-tempered table. The generator is a
+  20 rev/s motor, twelve driving/driven gear pairs and ninety-one toothed
+  wheels (2..192 teeth); a wheel's frequency is
+  `teeth * 20 * driver / driven`, which is slightly off equal temperament.
+  There is **one phase accumulator per wheel**, so keys that tap the same wheel
+  stay coherent; a key is nine taps into the shared wheels, not nine
+  oscillators. The drawbar-to-wheel map is the B-3 wheel-index offsets (16' =
+  -12, 5 1/3' = +7, 8' = 0, 4' = +12, 2 2/3' = +19, 2' = +24, 1 3/5' = +28,
+  1 1/3' = +31, 1' = +36) and a tap past either end of the wheel range folds
+  back to the other end in wheel indices.
+- **Key click.** A short noise burst on each key-on and each key-off.
+- **Percussion.** Second (4' wheel) or third (2 2/3' wheel) harmonic, fast or
+  slow decay, soft or normal level, single- or multi-trigger. While it sounds
+  it takes over the key's 1' drawbar.
+- **Vibrato/chorus.** A delay line swept at the scanner rate (6.9 Hz), V1-V3
+  depths, C1-C3 = the vibrato signal mixed with the dry signal.
+- **Note release.** A short release instead of a hard gate, a key-off click,
+  and a cutoff that stops every envelope at silence (no denormal tail).
+- **Events.** Note and parameter events are applied at their sample offset, not
+  at the start of the block.
 - **Parameters.** All sound-relevant settings are CLAP parameters: nine
-  drawbars (0–8 steps), percussion enable, harmonic, decay, level and trigger,
-  vibrato mode, and volume.
+  drawbars (0-8 steps), percussion enable, harmonic, decay, level and trigger,
+  vibrato mode, and volume. `text_to_value` parses the same text
+  `value_to_text` writes.
 - **State.** A versioned, fixed-size, little-endian byte format (`ORG1`,
   version 1, one `u32` per parameter), saved and loaded through `clap.state`.
+  Every value is clamped on load.
 - **Real-time safe.** `process` does no allocation, no locks and no file
-  access; the wavetable and per-tap phase increments are filled in `activate`.
+  access; the wavetable, the per-wheel phase increments and the tap table are
+  filled in `activate`.
 - **CLAP plugin.** `cdylib` exporting `clap_entry`, with the params, state,
-  audio-ports, note-ports, tail and render extensions. Stereo output, CLAP and
-  MIDI note input.
+  audio-ports, note-ports, tail and render extensions, parameter flush output
+  and `NOTE_END`. Stereo output, CLAP and MIDI note input.
 
-## What is not done
+## What is real, what is TODO, and why
 
-- **Rotary speaker.** No Doppler, no horn/drum, no acceleration. `Engine::render`
-  writes the dry mix to both channels; a rotary would sit between the engine
-  and the CLAP output buffers in `src/clap.rs` (`plugin_process`).
-- The wheel frequencies are the A440 equal-tempered ladder (MIDI 24..=114).
-  The historical generator's gear ratios are a published approximation of the
-  same notes; the exact integer tooth counts and fractions are not reproduced
-  here. Drawbar multipliers that are not octaves (5 1/3', 2 2/3', 1 3/5',
-  1 1/3') therefore tap the nearest wheel rather than a pure ratio.
-- No `oscairn.*` extensions (UI hints, memory, voice budget), no GUI, no
-  preset discovery.
-- No oversampling, no aliasing rejection beyond the wavetable's size.
+The architecture is real; the historical numbers behind it are not all in.
+
+- **Real:** the generator model (motor, gear pairs, tooth counts, per-wheel
+  phase, drawbar wheel-index offsets, foldback in wheel indices), the shared
+  wheel phase, the percussion wheel taps and 1' take-over, the swept-delay
+  scanner, the release and key-off click, the sample-offset event path, the
+  parameter and state plumbing.
+- **TODO(historical):** the twelve gear pairs (`GEAR_TEETH`) and the
+  ninety-one wheel tooth counts (`WHEEL_TEETH`) are a provisional
+  reconstruction, not the service-manual numbers. Each wheel's gear pair and
+  tooth count is the best approximation of its nominal equal-tempered pitch
+  (MIDI 28..=118) that can be built from the twelve ratios with 2..=192 teeth;
+  the twelve ratios are the best rational approximations of the twelve
+  equal-tempered semitones with both counts at most 63. The result is slightly
+  off equal temperament (worst wheel 51 cents flat, the lowest; every wheel
+  from MIDI 36 up is within 2 cents). The motor speed of 20 rev/s is from the
+  generator's specification (Hammond tonewheel generator service manual,
+  generator/motor section; exact page and edition not verified offline).
+- **TODO(historical):** the foldback wheel assignments are the wrap-around
+  rule, not the B-3's exact table.
+- **TODO(historical):** percussion decay times (0.9 s fast, 3.0 s slow) and
+  soft/normal levels (0.3/0.6) are placeholders, not service-manual values.
+- **TODO(historical):** the scanner rate (6.9 Hz), the V1-V3 sweep depths and
+  the C1-C3 mixes are placeholders.
+- **TODO(historical):** `src/voicing.rs` holds the per-wheel level, the
+  per-wheel leakage and the per-key taper as data tables, all uniform for now.
+  They are the replaceable voicing model.
+- **Not done:** the rotary speaker (no Doppler, no horn/drum, no
+  acceleration); no `oscairn.*` extensions (UI hints, memory, voice budget),
+  no GUI, no preset discovery; no oversampling, no aliasing rejection beyond
+  the wavetable's size.
 
 ## Build
 
@@ -65,27 +100,36 @@ The cdylib is `target/debug/liborgan_ernie.dylib` (macOS) or
 cargo test --offline
 ```
 
-14 unit tests: the wheel table is the chromatic ladder, foldback wraps into
-the wheel range, every key and drawbar taps a wheel in range, octave drawbars
-are exact, silence with no keys, a held key produces signal, percussion
-single/multi trigger, percussion harmonic selection, all 61 keys sound without
-stealing, a drawbar at zero is silent, foldback at both ends still sounds, and
-the state round trip plus its rejection of bad magic/version.
+24 unit tests: the wheel frequency formula and tooth range, the wheels are not
+an equal-tempered ladder, the drawbar offsets, the foldback table at both ends,
+the percussion wheel taps, the rendered frequency of a held key, two keys on
+one wheel staying coherent, the percussion take-over and trigger modes, the
+percussion decay, the release, the key-off click, the scanner rate and depth,
+the chorus mix, the sample-offset event path, the silence cutoff, all 61 keys
+without stealing, a zero drawbar, foldback at both ends, the state round trip
+and the state clamp.
 
 ## Benchmark
 
 ```sh
-cargo test --release --offline -- --nocapture bench_64_block
+cargo test --release --offline -- --nocapture bench
 ```
 
-Renders 64-frame blocks at 48 kHz with 10 keys held and all drawbars out,
-after a warm-up, and prints microseconds per block:
+Renders 64-frame blocks at 48 kHz with all drawbars out, after a warm-up, and
+prints microseconds per block:
 
 ```text
-bench_64_block: 3.79 us/block (2000 blocks, 10 keys, 9 drawbars)
+bench_64_block: 5.40 us/block (2000 blocks, 10 keys, 9 drawbars)
+bench_64_block_all_keys: 8.75 us/block (2000 blocks, 61 keys, 9 drawbars)
 ```
 
 Measured on the development Mac (Apple Silicon, Rust 1.95, release profile
-with LTO): **3.7–4.2 µs per block** across runs. setBfree's figure for one
-organ sound is 400–690 µs per block, about three quarters of it in its rotary;
-this slice is roughly two orders of magnitude below that, with no rotary.
+with LTO): **5.4-5.5 µs per 64-frame block with 10 keys held, 8.7-8.9 µs with
+all 61 keys held**. What the benchmark does **not** include: the rotary
+speaker, oversampling, the CLAP wrapper's event and flush work, and any host
+overhead; it measures `Engine::render` only, with the 8' drawbar at full and
+every other drawbar at full, and with the scanner off.
+
+setBfree's figure for one organ sound is 400-690 µs per block, about three
+quarters of it in its rotary; this slice is roughly two orders of magnitude
+below that, with no rotary.

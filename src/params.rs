@@ -110,4 +110,24 @@ impl Params {
         }
         out
     }
+
+}
+/// Convert a host value to the raw parameter word, clamped to the parameter's
+/// range and rounded for stepped parameters. Every path that writes a
+/// parameter (a live event, a flush, a state load) goes through this, so no
+/// value outside the documented range can reach the engine.
+pub fn clamp_raw(id: usize, value: f64) -> u32 {
+    if id >= PARAM_COUNT {
+        return 0;
+    }
+    if id == VOLUME {
+        return (value.clamp(0.0, 1.0) * VOLUME_MAX as f64) as u32;
+    }
+    let info = &INFO[id];
+    let clamped = value.clamp(info.min, info.max);
+    if info.stepped {
+        clamped.round() as u32
+    } else {
+        clamped as u32
+    }
 }

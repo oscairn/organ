@@ -28,17 +28,23 @@ use crate::dsp::Engine;
 use crate::params::{Params, INFO, PARAM_COUNT};
 use crate::state;
 
-const ID: &CStr = c"org.oscairn.organ";
+pub const PLUGIN_ID: &CStr = c"org.oscairn.organ";
+pub const PLUGIN_NAME: &CStr = c"Oscairn Organ";
+// The descriptor's version is the crate's (tools/release/version.py reads it there).
+const VERSION: &CStr = match CStr::from_bytes_with_nul(concat!(env!("CARGO_PKG_VERSION"), "\0").as_bytes()) {
+    Ok(v) => v,
+    Err(_) => panic!("crate version"),
+};
 
 static DESCRIPTOR: clap_plugin_descriptor = clap_plugin_descriptor {
     clap_version: CLAP_VERSION,
-    id: ID.as_ptr(),
-    name: c"Organ".as_ptr(),
+    id: PLUGIN_ID.as_ptr(),
+    name: PLUGIN_NAME.as_ptr(),
     vendor: c"Oscairn".as_ptr(),
     url: c"".as_ptr(),
     manual_url: c"".as_ptr(),
     support_url: c"".as_ptr(),
-    version: c"0.1.0".as_ptr(),
+    version: VERSION.as_ptr(),
     description: c"Tonewheel organ".as_ptr(),
     features: FEATURES.0.as_ptr(),
 };
@@ -155,7 +161,7 @@ unsafe extern "C" fn factory_create(
     host: *const clap_host,
     id: *const c_char,
 ) -> *const clap_plugin {
-    if id.is_null() || CStr::from_ptr(id) != ID {
+    if id.is_null() || CStr::from_ptr(id) != PLUGIN_ID {
         return std::ptr::null();
     }
     let host = host as *mut clap_host;
@@ -751,8 +757,8 @@ mod tests {
     #[test]
     fn instance_is_its_clap_plugin_and_note_end_echoes_the_note_on() {
         let host = std::ptr::null();
-        let p = unsafe { factory_create(&FACTORY, host, ID.as_ptr()) };
-        assert_eq!(unsafe { CStr::from_ptr((*(*p).desc).id) }, ID);
+        let p = unsafe { factory_create(&FACTORY, host, PLUGIN_ID.as_ptr()) };
+        assert_eq!(unsafe { CStr::from_ptr((*(*p).desc).id) }, PLUGIN_ID);
         let inst = Instance::from_raw(p);
         inst.note_on(60, 1.0, 3, (77, 0, 5));
         inst.note_on(10, 1.0, 4, (78, 0, 5)); // below the organ's keys

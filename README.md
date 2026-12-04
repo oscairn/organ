@@ -42,7 +42,9 @@ and [docs/performance.md](docs/performance.md).
   `value_to_text` writes.
 - **State.** A versioned, fixed-size, little-endian byte format (`ORG1`,
   version 2, one `u32` per parameter), saved and loaded through `clap.state`.
-  Every value is clamped on load.
+  A version 1 state (no percussion source) loads with the source at its
+  default. Every value is clamped on load. Parameter ids never move: the
+  percussion source, added later, is id 16.
 - **Real-time safe.** `process` does no allocation, no locks and no file
   access; the scanner's wavetable, the wheel and percussion oscillators and
   the tap table are filled in `activate`.

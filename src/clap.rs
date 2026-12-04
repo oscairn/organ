@@ -557,6 +557,20 @@ unsafe extern "C" fn params_get_value(
     true
 }
 
+/// The two value names of a two-way percussion switch. The percussion on/off
+/// switch (id 9) is not one of them: it shows as a number.
+fn choice_names(id: clap_id) -> Option<[&'static str; 2]> {
+    use crate::params::*;
+    Some(match id as usize {
+        PERC_HARMONIC => ["2nd", "3rd"],
+        PERC_DECAY => ["Fast", "Slow"],
+        PERC_LEVEL => ["Soft", "Normal"],
+        PERC_TRIGGER => ["Single", "Multi"],
+        PERC_SOURCE => ["Wheel", "Oscillator"],
+        _ => return None,
+    })
+}
+
 unsafe extern "C" fn params_value_to_text(
     _p: *const clap_plugin,
     id: clap_id,
@@ -569,16 +583,8 @@ unsafe extern "C" fn params_value_to_text(
     }
     let text = if id == crate::params::VOLUME as u32 {
         format!("{:.0}%", value * 100.0)
-    } else if id >= crate::params::PERC_ENABLE as u32 && id <= crate::params::PERC_SOURCE as u32 {
-        let names = [
-            ["2nd", "3rd"],
-            ["Fast", "Slow"],
-            ["Soft", "Normal"],
-            ["Single", "Multi"],
-            ["Wheel", "Oscillator"],
-        ];
-        let idx = (id - crate::params::PERC_ENABLE as u32 - 1) as usize;
-        names[idx][(value.round() as usize).min(1)].to_string()
+    } else if let Some(names) = choice_names(id) {
+        names[(value.round() as usize).min(1)].to_string()
     } else if id == crate::params::VIBRATO as u32 {
         ["Off", "V1", "V2", "V3", "C1", "C2", "C3"][(value.round() as usize).min(6)].to_string()
     } else {
@@ -620,17 +626,8 @@ unsafe extern "C" fn params_text_to_value(
             Ok(p) => p.clamp(0.0, 100.0) / 100.0,
             Err(_) => return false,
         }
-    } else if id >= crate::params::PERC_ENABLE as u32 && id <= crate::params::PERC_SOURCE as u32 {
-        let names = [
-            ["2nd", "3rd"],
-            ["fast", "slow"],
-            ["soft", "normal"],
-            ["single", "multi"],
-            ["wheel", "oscillator"],
-        ];
-        let idx = (id - crate::params::PERC_ENABLE as u32 - 1) as usize;
-        let lower = text.to_ascii_lowercase();
-        match names[idx].iter().position(|n| *n == lower) {
+    } else if let Some(names) = choice_names(id) {
+        match names.iter().position(|n| n.eq_ignore_ascii_case(text)) {
             Some(i) => i as f64,
             None => return false,
         }
@@ -731,11 +728,16 @@ unsafe extern "C" fn state_load(p: *const clap_plugin, stream: *const clap_istre
     let mut buf = [0u8; state::STATE_SIZE];
     let in_ = unsafe { &*stream };
     let read = in_.read.unwrap();
-    let got = unsafe { read(stream, buf.as_mut_ptr() as *mut c_void, buf.len() as u64) };
-    if got != buf.len() as i64 {
-        return false;
+    // An older state is shorter; a stream may also return less than asked.
+    let mut len = 0usize;
+    while len < buf.len() {
+        let got = unsafe { read(stream, buf[len..].as_mut_ptr() as *mut c_void, (buf.len() - len) as u64) };
+        if got <= 0 {
+            break;
+        }
+        len += got as usize;
     }
-    let Some(raw) = state::load(&buf) else {
+    let Some(raw) = state::load(&buf[..len]) else {
         return false;
     };
     for (i, &v) in raw.iter().enumerate() {
@@ -956,5 +958,11 @@ mod tests {
             let got = unsafe { CStr::from_ptr(buf.as_ptr()) }.to_str().unwrap();
             assert_eq!(got, text.to_str().unwrap());
         }
+        // The percussion on/off switch was inside the name table's range and
+        // indexed it at id - 10, which wrapped: a panic across the C boundary.
+        let mut buf = [0 as c_char; 32];
+        let on = crate::params::PERC_ENABLE as clap_id;
+        assert!(unsafe { params_value_to_text(std::ptr::null(), on, 1.0, buf.as_mut_ptr(), buf.len() as u32) });
+        assert_eq!(unsafe { CStr::from_ptr(buf.as_ptr()) }.to_str().unwrap(), "1");
     }
 }

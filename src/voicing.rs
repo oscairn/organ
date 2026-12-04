@@ -37,6 +37,12 @@ pub struct Filter {
     pub a2: f32,
 }
 
+impl From<Filter> for [f32; 5] {
+    fn from(f: Filter) -> [f32; 5] {
+        [f.b0, f.b1, f.b2, f.a1, f.a2]
+    }
+}
+
 impl Filter {
     /// The identity section: `y = x`.
     pub const fn bypass() -> Filter {

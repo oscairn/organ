@@ -71,8 +71,10 @@ struct Instance {
     host_params: u32,
     /// The note-on addresses (note_id, port, channel) a key is still holding,
     /// oldest first, and how many. A key struck again keeps both: the host
-    /// matches NOTE_END by note id, so each note-on must be answered.
-    note_pending: [[(i32, i16, i16); 4]; 128],
+    /// matches NOTE_END by note id, so each note-on must be answered. The
+    /// last field is the note-on's sample offset in this block (0 once the
+    /// block is over).
+    note_pending: [[(i32, i16, i16, u32); 4]; 128],
     note_pending_count: [u8; 128],
     /// Note-ons outside the organ's keys, answered with an immediate NOTE_END.
     unplayed: [(u32, u8); 32],
@@ -90,7 +92,7 @@ impl Instance {
             self.note_pending_count[key as usize] = pending.len() as u8 - 1;
         }
         let count = self.note_pending_count[key as usize] as usize;
-        pending[count] = addr;
+        pending[count] = (addr.0, addr.1, addr.2, time);
         self.note_pending_count[key as usize] = count as u8 + 1;
         let k = key.wrapping_sub(crate::dsp::KEY_LOW) as usize;
         if k >= crate::dsp::KEYS {
@@ -137,10 +139,20 @@ impl Instance {
             // The engine reports the key index; the pending note-ons are
             // indexed by MIDI key.
             let key = k + crate::dsp::KEY_LOW;
+            // A note-on after the silence in the same block started a new
+            // sound: it stays pending until that one ends.
             let count = self.note_pending_count[key as usize] as usize;
-            for _ in 0..count {
+            let before = self.note_pending[key as usize][..count].iter().filter(|a| a.3 <= time).count();
+            for _ in 0..before {
                 let addr = Self::pending_pop(&mut self.note_pending, &mut self.note_pending_count, key);
                 f(Self::note_end(addr, time, key));
+            }
+        }
+        // The next block's offsets start again at 0: every pending note-on
+        // is now before them.
+        for (pending, &count) in self.note_pending.iter_mut().zip(&self.note_pending_count) {
+            for a in &mut pending[..count as usize] {
+                a.3 = 0;
             }
         }
     }
@@ -149,7 +161,7 @@ impl Instance {
     /// `(-1, -1, -1)` when the key holds none (more than four note-ons of one
     /// key in a block: the oldest was dropped).
     fn pending_pop(
-        pending: &mut [[(i32, i16, i16); 4]; 128],
+        pending: &mut [[(i32, i16, i16, u32); 4]; 128],
         counts: &mut [u8; 128],
         key: u8,
     ) -> (i32, i16, i16) {
@@ -157,10 +169,10 @@ impl Instance {
         if count == 0 {
             return (-1, -1, -1);
         }
-        let addr = pending[key as usize][0];
+        let (id, port, channel, _) = pending[key as usize][0];
         pending[key as usize].copy_within(1..count, 0);
         counts[key as usize] = (count - 1) as u8;
-        addr
+        (id, port, channel)
     }
 
     /// The value to report to the host for parameter `i`, or `None` when the
@@ -290,7 +302,7 @@ unsafe extern "C" fn factory_create(
         processing: false,
         last_flushed,
         host_params: 0,
-        note_pending: [[(-1, -1, -1); 4]; 128],
+        note_pending: [[(-1, -1, -1, 0); 4]; 128],
         note_pending_count: [0; 128],
         unplayed: [(0, 0); 32],
         unplayed_count: 0,
@@ -925,6 +937,55 @@ mod tests {
         let mut again = Vec::new();
         inst.for_each_note_end(|ev| again.push((ev.note_id, ev.key)));
         assert!(again.is_empty(), "NOTE_END reported twice: {again:?}");
+        unsafe { plugin_destroy(p) };
+    }
+
+    #[test]
+    fn a_key_struck_again_after_its_release_ended_in_the_same_block_keeps_its_note_end() {
+        // The release reached silence early in a block and the key was struck
+        // again later in it: both note-ons were answered with the first
+        // sound's NOTE_END, so the new note was reported ended while it sounded.
+        let params = Params::new();
+        let mut l = [0.0f32; 64];
+        let mut r = [0.0f32; 64];
+        // A reference engine finds the 32-sample block in which the release ends.
+        let mut probe = Engine::new();
+        probe.activate(48000.0);
+        probe.note_on(60, 1.0, 0);
+        probe.note_off(60, 0);
+        let mut blocks = 0;
+        loop {
+            probe.render(&params, &mut l[..32], &mut r[..32]);
+            if !probe.take_ended().is_empty() {
+                break;
+            }
+            blocks += 1;
+        }
+        let host = std::ptr::null();
+        let p = unsafe { factory_create(&FACTORY, host, PLUGIN_ID.as_ptr()) };
+        let inst = Instance::from_raw(p);
+        inst.engine.activate(48000.0);
+        inst.note_on(60, 1.0, 0, (11, 0, 0));
+        inst.engine.note_off(60, 0);
+        let mut ends = Vec::new();
+        for _ in 0..blocks {
+            inst.engine.render(&params, &mut l[..32], &mut r[..32]);
+            inst.for_each_note_end(|ev| ends.push(ev.note_id));
+        }
+        assert!(ends.is_empty());
+        // The same 32 samples end the release; the key is struck at 32.
+        inst.note_on(60, 1.0, 32, (12, 0, 0));
+        inst.engine.render(&params, &mut l, &mut r);
+        inst.for_each_note_end(|ev| ends.push(ev.note_id));
+        assert_eq!(ends, [11], "the new note-on was ended with the old sound");
+        assert!(inst.engine.held_count() == 1);
+        // It is answered when its own sound ends.
+        inst.engine.note_off(60, 0);
+        for _ in 0..(48000 / 64) {
+            inst.engine.render(&params, &mut l, &mut r);
+            inst.for_each_note_end(|ev| ends.push(ev.note_id));
+        }
+        assert_eq!(ends, [11, 12]);
         unsafe { plugin_destroy(p) };
     }
 

@@ -245,6 +245,11 @@ impl Engine {
         &mut self.ended[..n]
     }
 
+    /// Entry `i` of the list `take_ended` returned last (the entries stay until the next render).
+    pub fn ended_at(&self, i: usize) -> (u32, u8) {
+        self.ended[i]
+    }
+
     pub fn held_count(&self) -> u32 {
         self.held.count_ones()
     }
@@ -268,7 +273,8 @@ impl Engine {
             Event::NoteOn { key, velocity } => {
                 let Some(k) = Self::key_index(key) else { return };
                 let was_empty = self.held == 0;
-                if self.held & (1u64 << k) == 0 {
+                // A releasing key still holds its wheel refs (dropped at silence).
+                if self.held & (1u64 << k) == 0 && self.release[k] == 0.0 {
                     self.add_ref(k);
                 }
                 self.held |= 1u64 << k;
@@ -638,6 +644,20 @@ mod tests {
         // only the tail must be exactly silent.
         assert!(rest[48000 - 100..].iter().all(|&x| x == 0.0), "tail still sounding");
         assert!(!e.take_ended().is_empty(), "no NOTE_END");
+    }
+
+    #[test]
+    fn repress_during_release_does_not_leak_wheel_refs() {
+        let mut e = engine();
+        let p = only_drawbar(2);
+        for _ in 0..300 {
+            e.note_on(60, 1.0, 0);
+            render(&mut e, &p, 64);
+            e.note_off(60, 0);
+            render(&mut e, &p, 64);
+        }
+        render(&mut e, &p, 48000);
+        assert!(e.wheel_refs.iter().all(|&r| r == 0), "wheel refs left after every key ended");
     }
 
     #[test]

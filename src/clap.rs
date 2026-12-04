@@ -51,6 +51,8 @@ static FEATURES: Features = Features([
     std::ptr::null(),
 ]);
 
+// repr(C): the host is handed a pointer to the Instance as a clap_plugin, so `api` must be at offset 0.
+#[repr(C)]
 struct Instance {
     api: clap_plugin,
     engine: Engine,
@@ -58,6 +60,45 @@ struct Instance {
     processing: bool,
     /// Last value sent to the host in a parameter flush output.
     last_flushed: [u32; PARAM_COUNT],
+    /// The note-on address (note_id, port, channel) per key, echoed in its NOTE_END.
+    note_addr: [(i32, i16, i16); 128],
+    /// Note-ons outside the organ's keys, answered with an immediate NOTE_END.
+    unplayed: [(u32, u8); 32],
+    unplayed_count: usize,
+}
+
+impl Instance {
+    fn note_on(&mut self, key: u8, velocity: f64, time: u32, addr: (i32, i16, i16)) {
+        let key = key & 0x7F;
+        self.note_addr[key as usize] = addr;
+        let k = key.wrapping_sub(crate::dsp::KEY_LOW) as usize;
+        if k >= crate::dsp::KEYS {
+            if self.unplayed_count < self.unplayed.len() {
+                self.unplayed[self.unplayed_count] = (time, key);
+                self.unplayed_count += 1;
+            }
+            return;
+        }
+        self.engine.note_on(key, velocity, time);
+    }
+
+    fn note_end(&self, time: u32, key: u8) -> clap_event_note {
+        let (note_id, port_index, channel) = self.note_addr[key as usize];
+        clap_event_note {
+            header: clap_event_header {
+                size: std::mem::size_of::<clap_event_note>() as u32,
+                time,
+                space_id: CLAP_CORE_EVENT_SPACE_ID,
+                type_: CLAP_EVENT_NOTE_END,
+                flags: 0,
+            },
+            note_id,
+            port_index,
+            channel,
+            key: key as i16,
+            velocity: 0.0,
+        }
+    }
 }
 
 impl Instance {
@@ -137,6 +178,9 @@ unsafe extern "C" fn factory_create(
         params: Params::new(),
         processing: false,
         last_flushed: [0; PARAM_COUNT],
+        note_addr: [(-1, -1, -1); 128],
+        unplayed: [(0, 0); 32],
+        unplayed_count: 0,
     });
     let mut instance = instance;
     instance.api.plugin_data = &mut *instance as *mut Instance as *mut c_void;
@@ -204,10 +248,14 @@ unsafe extern "C" fn plugin_process(p: *const clap_plugin, process: *const clap_
             let ty = unsafe { (*header).type_ };
             if ty == CLAP_EVENT_NOTE_ON {
                 let e = unsafe { &*(header as *const clap_event_note) };
-                inst.engine.note_on(e.key as u8, e.velocity, time);
+                if (0..128).contains(&e.key) {
+                    inst.note_on(e.key as u8, e.velocity, time, (e.note_id, e.port_index, e.channel));
+                }
             } else if ty == CLAP_EVENT_NOTE_OFF || ty == CLAP_EVENT_NOTE_CHOKE {
                 let e = unsafe { &*(header as *const clap_event_note) };
-                inst.engine.note_off(e.key as u8, time);
+                if (0..128).contains(&e.key) {
+                    inst.engine.note_off(e.key as u8, time);
+                }
             } else if ty == CLAP_EVENT_PARAM_VALUE {
                 let e = unsafe { &*(header as *const clap_event_param_value) };
                 inst.engine.param(e.param_id, e.value, time);
@@ -216,7 +264,8 @@ unsafe extern "C" fn plugin_process(p: *const clap_plugin, process: *const clap_
                 let status = e.data[0] & 0xF0;
                 let key = e.data[1] & 0x7F;
                 if status == 0x90 && e.data[2] > 0 {
-                    inst.engine.note_on(key, e.data[2] as f64 / 127.0, time);
+                    let addr = (-1, e.port_index as i16, (e.data[0] & 0x0F) as i16);
+                    inst.note_on(key, e.data[2] as f64 / 127.0, time, addr);
                 } else if status == 0x80 || (status == 0x90 && e.data[2] == 0) {
                     inst.engine.note_off(key, time);
                 }
@@ -276,25 +325,19 @@ unsafe extern "C" fn plugin_process(p: *const clap_plugin, process: *const clap_
             }
         }
         // NOTE_END: a key whose release reached silence is reported.
-        let ended = inst.engine.take_ended();
-        for &(time, key) in ended.iter() {
-            let ev = clap_event_note {
-                header: clap_event_header {
-                    size: std::mem::size_of::<clap_event_note>() as u32,
-                    time,
-                    space_id: CLAP_CORE_EVENT_SPACE_ID,
-                    type_: CLAP_EVENT_NOTE_END,
-                    flags: 0,
-                },
-                note_id: key as i32,
-                port_index: 0,
-                channel: -1,
-                key: key as i16 + crate::dsp::KEY_LOW as i16,
-                velocity: 0.0,
-            };
+        for i in 0..inst.unplayed_count {
+            let (time, key) = inst.unplayed[i];
+            let ev = inst.note_end(time, key);
+            let _ = try_push(out_events, &ev.header as *const clap_event_header);
+        }
+        let n = inst.engine.take_ended().len();
+        for i in 0..n {
+            let (time, k) = inst.engine.ended_at(i);
+            let ev = inst.note_end(time, k + crate::dsp::KEY_LOW);
             let _ = try_push(out_events, &ev.header as *const clap_event_header);
         }
     }
+    inst.unplayed_count = 0;
     CLAP_PROCESS_CONTINUE
 }
 
@@ -701,3 +744,21 @@ pub static clap_entry: clap_sys::entry::clap_plugin_entry = clap_sys::entry::cla
     deinit: Some(entry_deinit),
     get_factory: Some(entry_get_factory),
 };
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn instance_is_its_clap_plugin_and_note_end_echoes_the_note_on() {
+        let host = std::ptr::null();
+        let p = unsafe { factory_create(&FACTORY, host, ID.as_ptr()) };
+        assert_eq!(unsafe { CStr::from_ptr((*(*p).desc).id) }, ID);
+        let inst = Instance::from_raw(p);
+        inst.note_on(60, 1.0, 3, (77, 0, 5));
+        inst.note_on(10, 1.0, 4, (78, 0, 5)); // below the organ's keys
+        assert_eq!(inst.unplayed[..inst.unplayed_count], [(4, 10)]);
+        let e = inst.note_end(9, 60);
+        assert_eq!((e.note_id, e.port_index, e.channel, e.key, e.header.time), (77, 0, 5, 60, 9));
+        unsafe { plugin_destroy(p) };
+    }
+}

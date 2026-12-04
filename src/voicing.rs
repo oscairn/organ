@@ -97,19 +97,35 @@ impl Filter {
         Filter { b0: (alpha / a0) as f32, b1: 0.0, b2: (-alpha / a0) as f32, a1: a1 as f32, a2: a2 as f32 }
     }
 
+}
+
+/// A voicing filter's shape: its kind, frequency and quality. The voicing
+/// holds the shape; the engine turns it into coefficients for its sample rate
+/// at `activate`, so the cutoff is the same at every rate.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FilterShape {
+    Bypass,
+    Lowpass { hz: f64, q: f64 },
+    Highpass { hz: f64, q: f64 },
+    Bandpass { hz: f64, q: f64 },
+}
+
+impl FilterShape {
     /// A flute-like shape: a gentle lowpass, no resonance.
-    pub fn flute(sample_rate: f64) -> Filter {
-        Filter::lowpass(2200.0, 0.7, sample_rate)
-    }
-
+    pub const FLUTE: FilterShape = FilterShape::Lowpass { hz: 2200.0, q: 0.7 };
     /// A reed-like shape: a mid band, the formant of a reed pipe.
-    pub fn reed(sample_rate: f64) -> Filter {
-        Filter::bandpass(1400.0, 1.2, sample_rate)
-    }
-
+    pub const REED: FilterShape = FilterShape::Bandpass { hz: 1400.0, q: 1.2 };
     /// A strings-like shape: thin and bright, the low end cut away.
-    pub fn strings(sample_rate: f64) -> Filter {
-        Filter::highpass(180.0, 0.7, sample_rate)
+    pub const STRINGS: FilterShape = FilterShape::Highpass { hz: 180.0, q: 0.7 };
+
+    /// The section's coefficients at `sample_rate`.
+    pub fn at(self, sample_rate: f64) -> Filter {
+        match self {
+            FilterShape::Bypass => Filter::bypass(),
+            FilterShape::Lowpass { hz, q } => Filter::lowpass(hz, q, sample_rate),
+            FilterShape::Highpass { hz, q } => Filter::highpass(hz, q, sample_rate),
+            FilterShape::Bandpass { hz, q } => Filter::bandpass(hz, q, sample_rate),
+        }
     }
 }
 
@@ -127,7 +143,7 @@ pub struct ComboVoicing {
     /// Per-footage pulse width: 0.5 is a square, 0.25 a pulse.
     pub pulse: [f32; FOOTAGES],
     /// The filter the generator is routed through.
-    pub filter: Filter,
+    pub filter: FilterShape,
 }
 
 impl ComboVoicing {
@@ -138,7 +154,7 @@ impl ComboVoicing {
         ComboVoicing {
             level: [0.35, 1.0, 0.5, 0.25],
             pulse: [0.5, 0.25, 0.5, 0.25],
-            filter: Filter::flute(48000.0),
+            filter: FilterShape::FLUTE,
         }
     }
 
@@ -148,7 +164,7 @@ impl ComboVoicing {
         ComboVoicing {
             level: [0.8, 1.0, 0.9, 0.7],
             pulse: [0.5, 0.5, 0.5, 0.5],
-            filter: Filter::strings(48000.0),
+            filter: FilterShape::STRINGS,
         }
     }
 }
@@ -257,8 +273,25 @@ mod tests {
         // The filter is data: the same coefficients give the same section,
         // and the bypass is the identity.
         assert_eq!(Filter::bypass(), Filter { b0: 1.0, b1: 0.0, b2: 0.0, a1: 0.0, a2: 0.0 });
-        assert_eq!(Filter::flute(48000.0), Filter::flute(48000.0));
-        assert_ne!(Filter::flute(48000.0), Filter::reed(48000.0));
+        assert_eq!(FilterShape::FLUTE.at(48000.0), FilterShape::FLUTE.at(48000.0));
+        assert_ne!(FilterShape::FLUTE.at(48000.0), FilterShape::REED.at(48000.0));
+    }
+
+    #[test]
+    fn a_filter_shape_keeps_its_cutoff_at_every_sample_rate() {
+        // A lowpass of quality q has gain q at its cutoff.
+        let gain_at = |f: Filter, hz: f64, rate: f64| {
+            let w = 2.0 * std::f64::consts::PI * hz / rate;
+            let z1 = (w.cos(), -w.sin());
+            let z2 = ((2.0 * w).cos(), -(2.0 * w).sin());
+            let num = (f.b0 as f64 + f.b1 as f64 * z1.0 + f.b2 as f64 * z2.0, f.b1 as f64 * z1.1 + f.b2 as f64 * z2.1);
+            let den = (1.0 + f.a1 as f64 * z1.0 + f.a2 as f64 * z2.0, f.a1 as f64 * z1.1 + f.a2 as f64 * z2.1);
+            (num.0.hypot(num.1)) / (den.0.hypot(den.1))
+        };
+        for rate in [44100.0, 48000.0, 96000.0] {
+            let g = gain_at(FilterShape::FLUTE.at(rate), 2200.0, rate);
+            assert!((g - 0.7).abs() < 1e-3, "flute gain at its cutoff at {rate}: {g}");
+        }
     }
 
     #[test]

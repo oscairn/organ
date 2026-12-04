@@ -107,55 +107,41 @@ fn polyblep(t: f32, dt: f32) -> f32 {
 }
 
 /// One footage of the transistor generator: a square or pulse, band-limited
-/// by PolyBLEP, at the key's top oscillator divided by two for each octave
-/// below it.
+/// by PolyBLEP, at the key's 16' phase multiplied by two for each octave
+/// above it.
 ///
-/// The phase is the top oscillator's phase shifted right by `shift` bits: the
-/// divider is exact, so every footage of a key is phase-locked to every other
-/// one, and a footage's transitions fall on the top oscillator's.
+/// A divider chain's state is the higher bits of one counter, so a key keeps
+/// one 32-bit phase at its 16' pitch and each footage reads that phase shifted
+/// left by `shift` bits: every footage of a key is phase-locked to every other
+/// one, and the 16' falls on every edge of the footages above it.
 #[derive(Clone, Copy)]
 struct Footage {
     /// The tab level: 0.0 is the tab in (silent).
     level: f32,
-    /// The pulse width: 0.5 is a square.
-    width: f32,
     /// The falling edge's phase in the footage's own cycle, as a u32.
     edge: u32,
-    /// The phase shift from the top oscillator: 0 for 2', 1 for 4', and so on.
+    /// The octaves above the 16': 0 for 16', 1 for 8', 2 for 4', 3 for 2'.
     shift: u32,
 }
 
 impl Footage {
     /// The footage `f` (0 = 16', 1 = 8', 2 = 4', 3 = 2') of a voicing.
-    ///
-    /// The top oscillator is the 2' footage, so the 2' tab has shift 0, the
-    /// 4' tab shift 1, the 8' tab shift 2 and the 16' tab shift 3.
     fn from_voicing(voicing: &ComboVoicing, f: usize) -> Footage {
-        let level = voicing.level[f];
         let width = voicing.pulse[f].clamp(0.01, 0.99);
-        Footage {
-            level,
-            width,
-            edge: (width * 4294967296.0) as u32,
-            shift: (FOOTAGES - 1 - f) as u32,
-        }
+        Footage { level: voicing.level[f], edge: (width * 4294967296.0) as u32, shift: f as u32 }
     }
 
-    /// This footage's contribution for a key whose top oscillator phase is
-    /// `ph` after the step and whose step was `inc`.
+    /// This footage's contribution for a key whose 16' phase is `ph` after
+    /// the step and whose step was `inc`: the naive pulse plus a PolyBLEP
+    /// residual at the rising edge (phase 0) and minus one at the falling edge.
     #[inline(always)]
     fn sample(self, ph: u32, inc: u32) -> f32 {
-        let p = ph >> self.shift;
-        let dt = inc >> self.shift;
-        let mut s = if p < self.edge { 1.0 } else { -1.0 };
-        if p < dt {
-            s -= polyblep(p as f32 * PHASE_SCALE, dt as f32 * PHASE_SCALE);
-        }
-        let down = p.wrapping_sub(self.edge);
-        if down < dt {
-            s += polyblep(down as f32 * PHASE_SCALE, dt as f32 * PHASE_SCALE);
-        }
-        s * self.level
+        let p = ph << self.shift;
+        let dt = (inc << self.shift) as f32 * PHASE_SCALE;
+        let naive = if p < self.edge { 1.0 } else { -1.0 };
+        let rise = polyblep(p as f32 * PHASE_SCALE, dt);
+        let fall = polyblep(p.wrapping_sub(self.edge) as f32 * PHASE_SCALE, dt);
+        (naive + rise - fall) * self.level
     }
 }
 
@@ -288,13 +274,12 @@ struct ClickVoice {
     age: u32,
 }
 
-/// The transistor generator's per-key state: the top oscillator's phase and
-/// phase step, and the key's level (its release times the voicing's taper).
+/// The transistor generator's per-key state: the 16' phase and phase step, and the key's level (its release times the voicing's taper).
 #[derive(Clone, Copy)]
 struct ComboKey {
-    /// The top (2') oscillator's phase.
+    /// The 16' phase; each footage reads it one bit further left per octave.
     phase: u32,
-    /// The top oscillator's phase step per sample.
+    /// The 16' phase step per sample.
     inc: u32,
     /// The key's level: release times the voicing's key taper.
     level: f32,
@@ -429,7 +414,7 @@ impl Engine {
         Engine {
             generator: Generator::Tonewheel,
             combo: [ComboKey { phase: 0, inc: 0, level: 0.0 }; KEYS],
-            footage: [Footage { level: 0.0, width: 0.5, edge: 0, shift: 0 }; FOOTAGES],
+            footage: [Footage { level: 0.0, edge: 0, shift: 0 }; FOOTAGES],
             combo_filt: Filter::bypass().into(),
             combo_fz: [0.0; 4],
             combo_vib: 0.0,
@@ -545,12 +530,11 @@ impl Engine {
         for f in 0..FOOTAGES {
             self.footage[f] = Footage::from_voicing(&voicing.combo, f);
         }
-        self.combo_filt = voicing.combo.filter.into();
+        self.combo_filt = voicing.combo.filter.at(sample_rate).into();
         self.combo_vib = 0.006;
         for k in 0..KEYS {
-            // The top oscillator is the key's 2' footage: two octaves above
-            // the key's pitch.
-            let hz = 440.0 * 2f64.powf((KEY_BASE + k as u8) as f64 - 69.0) / 12.0 * 2.0;
+            // The key's phase runs at its 16' pitch, an octave below the key.
+            let hz = 440.0 * 2f64.powf(((KEY_BASE + k as u8) as f64 - 69.0) / 12.0) * 0.5;
             self.combo[k].inc = ((hz / sample_rate) * 4294967296.0) as u32;
         }
         self.lfo_inc = ((SCANNER_HZ / sample_rate) * 4294967296.0) as u32;
@@ -923,6 +907,7 @@ impl Engine {
         let mut acc = [0.0f32; MAX_SEG];
         let acc = &mut acc[..n];
         let vib = self.combo_vib;
+        let rc = self.release_coef;
         let (b0, b1, b2, a1, a2) = (self.combo_filt[0], self.combo_filt[1], self.combo_filt[2], self.combo_filt[3], self.combo_filt[4]);
         let (mut x1, mut x2, mut y1, mut y2) = (self.combo_fz[0], self.combo_fz[1], self.combo_fz[2], self.combo_fz[3]);
         // The pitch vibrato reads the same free-running LFO as the scanner; it
@@ -958,6 +943,10 @@ impl Engine {
                     }
                 }
                 mix += v * level;
+                // A released key fades with the shared release, per sample.
+                if self.held & (1u64 << k) == 0 {
+                    self.combo[k].level = level * rc;
+                }
             }
             // The voicing filter, Direct Form I.
             let y = b0 * mix + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
@@ -1090,6 +1079,7 @@ impl Engine {
                     let (taps, x) = self.key_taps(k, r1);
                     pool(&mut self.gain_rel, &mut self.rel_refs, &taps, &x, false);
                     self.release[k] = 0.0;
+                    self.combo[k].level = 0.0;
                     self.sounding &= !(1u64 << k);
                     if ended_count < MAX_ENDED {
                         self.ended[ended_count] = ((end - 1) as u32, k as u8);
@@ -1268,8 +1258,6 @@ impl Engine {
     fn move_key(&mut self, k: usize, on: bool) {
         if on {
             self.combo[k].level = self.key_taper[k];
-        } else {
-            self.combo[k].level = 0.0;
         }
         if self.gains_dirty {
             return;
@@ -1619,7 +1607,7 @@ mod tests {
         e
     }
 
-    use crate::voicing::{ClickBank, MemoryClickBank};
+    use crate::voicing::{ClickBank, FilterShape, MemoryClickBank};
 
     /// A bank with one clip per key and kind, at `rate`.
     fn bank(rate: f64, on: f32, off: f32) -> MemoryClickBank {
@@ -2407,6 +2395,186 @@ mod tests {
             crate::params::clamp_raw(crate::params::VOLUME, loaded[crate::params::VOLUME] as f64),
             crate::params::VOLUME_MAX
         );
-        assert_eq!(crate::params::clamp_raw(crate::params::VIBRATO, loaded[crate::params::VIBRATO] as f64), 6);
+        assert_eq!(crate::params::clamp_raw(crate::params::VIBRATO, loaded[crate::params::VIBRATO] as f64), crate::params::VIBRATO_MODES);
+    }
+
+    /// A transistor-generator voicing: the given tab levels, square pulses
+    /// and the given filter.
+    fn combo_voicing(levels: [f32; FOOTAGES], filter: FilterShape) -> Voicing<'static> {
+        let mut v = Voicing::default();
+        v.combo.level = levels;
+        v.combo.pulse = [0.5; FOOTAGES];
+        v.combo.filter = filter;
+        v
+    }
+
+    /// A transistor-generator engine with the given tabs and filter, and the
+    /// generator type parameter set to transistor.
+    fn transistor(levels: [f32; FOOTAGES], filter: FilterShape) -> (Engine, Params) {
+        let mut e = Engine::new();
+        e.activate(48000.0, &combo_voicing(levels, filter));
+        let mut p = Params::new();
+        p.set(crate::params::GENERATOR, 1);
+        (e, p)
+    }
+
+    /// `energy_at` through a Hann window: a square's strong partials leak
+    /// below -60 dB within a few bins instead of a hundred.
+    fn hann_energy_at(x: &[f32], f: f64) -> f64 {
+        let n = x.len() as f64;
+        let w: Vec<f32> = x
+            .iter()
+            .enumerate()
+            .map(|(i, &v)| v * (0.5 - 0.5 * (2.0 * std::f64::consts::PI * i as f64 / n).cos()) as f32)
+            .collect();
+        energy_at(&w, f)
+    }
+
+    /// The sample indices where `x` rises through zero.
+    fn rising_edges(x: &[f32]) -> Vec<usize> {
+        x.windows(2)
+            .enumerate()
+            .filter(|(_, w)| w[0] <= 0.0 && w[1] > 0.0)
+            .map(|(i, _)| i + 1)
+            .collect()
+    }
+
+    #[test]
+    fn the_generator_type_parameter_selects_the_transistor_generator() {
+        // The default is the tonewheel generator: the 8' drawbar sounds the
+        // wheel it taps, not the key's equal-tempered pitch.
+        let mut e = engine();
+        let p = only_drawbar(2);
+        e.note_on(60, 1.0, 0);
+        let tone = render(&mut e, &p, 8192);
+        let wheel = crate::wheels::tap_freq(60, 2);
+        assert!(energy_at(&tone, wheel) > energy_at(&tone, 2.0 * wheel), "the tonewheel generator has no 8' fundamental");
+
+        // The transistor generator sounds the key's 2' footage, two octaves
+        // above the key's pitch, and nothing at the wheel.
+        let (mut t, tp) = transistor([0.0, 0.0, 0.0, 1.0], FilterShape::Bypass);
+        t.note_on(60, 1.0, 0);
+        let transistor = render(&mut t, &tp, 8192);
+        let et = 440.0 * 2f64.powf((60.0 - 69.0) / 12.0);
+        let at2 = hann_energy_at(&transistor, 4.0 * et);
+        assert!(rms(&transistor) > 1e-4, "the transistor generator is silent");
+        assert!(at2 > hann_energy_at(&transistor, et), "no 2' footage at {et}");
+        assert!(hann_energy_at(&transistor, wheel) < 1e-6 * at2, "tonewheel energy in the transistor generator");
+
+        // Switching back to the tonewheel generator gives the tonewheel sound
+        // again: the wheels kept their phase while the transistor ran.
+        let back = render(&mut t, &p, 8192);
+        assert!(energy_at(&back, wheel) > energy_at(&back, 2.0 * wheel), "the tonewheel generator did not come back");
+        assert!(energy_at(&back, wheel) > 1e-6 * at2, "the tonewheel generator is silent after the switch");
+    }
+
+    #[test]
+    fn the_transistor_octaves_are_phase_locked() {
+        // The 4' tab alone and the 8' tab alone: every 8' rising edge is a
+        // 4' rising edge, and the 4' has twice as many. The two footages are
+        // the same oscillator divided by two, so they cannot drift.
+        let (mut e4, p4) = transistor([0.0, 0.0, 1.0, 0.0], FilterShape::Bypass);
+        e4.note_on(60, 1.0, 0);
+        let x4 = render(&mut e4, &p4, 8192);
+        let (mut e8, p8) = transistor([0.0, 1.0, 0.0, 0.0], FilterShape::Bypass);
+        e8.note_on(60, 1.0, 0);
+        let x8 = render(&mut e8, &p8, 8192);
+        let e4 = rising_edges(&x4);
+        let e8 = rising_edges(&x8);
+        assert!(e8.len() >= 4, "too few 8' edges: {}", e8.len());
+        // The render may end between a 4' edge and the 8' edge after it.
+        assert!(e4.len().abs_diff(2 * e8.len()) <= 1, "the 4' is not twice the 8': {} vs {}", e4.len(), e8.len());
+        for &i in &e8 {
+            let near = e4.iter().any(|&j| j.abs_diff(i) <= 1);
+            assert!(near, "an 8' edge at {i} is not a 4' edge");
+        }
+    }
+
+    #[test]
+    fn a_high_note_aliases_below_the_threshold() {
+        // Key 96 with every tab out. The 4' footage is at 4186 Hz; its 7th
+        // harmonic at 29.3 kHz is above the 24 kHz Nyquist and folds back to
+        // 18.7 kHz.
+        let (mut t, p) = transistor([1.0; FOOTAGES], FilterShape::Bypass);
+        t.note_on(96, 1.0, 0);
+        let x = render(&mut t, &p, 8192);
+        let f = 2.0 * 440.0 * 2f64.powf((96.0 - 69.0) / 12.0);
+        let alias = 48000.0 - 7.0 * f;
+        let at1 = hann_energy_at(&x, f);
+        let at_alias = hann_energy_at(&x, alias);
+        assert!(at1 > 0.0, "no fundamental at {f}");
+        // Measured: the PolyBLEP pulse puts it at 1.24e-3 (-29 dB) of the
+        // fundamental, the uncorrected one at 2.05e-2 (-17 dB).
+        assert!(at_alias < 2e-3 * at1, "alias at {alias} is {} of the fundamental {}", at_alias / at1, at1);
+    }
+
+    #[test]
+    fn the_footage_tabs_pick_the_footages() {
+        // The 8' tab alone sounds the key's pitch; adding the 2' tab adds
+        // energy at four times the pitch; every tab in is silence.
+        let (mut e, p) = transistor([0.0, 1.0, 0.0, 0.0], FilterShape::Bypass);
+        e.note_on(60, 1.0, 0);
+        let one = render(&mut e, &p, 8192);
+        let et = 440.0 * 2f64.powf((60.0 - 69.0) / 12.0);
+        assert!(hann_energy_at(&one, et) > 0.0, "no 8' tab");
+        assert!(hann_energy_at(&one, 4.0 * et) < 1e-6 * hann_energy_at(&one, et), "the 2' sounds with its tab in");
+
+        let (mut e, p) = transistor([0.0, 1.0, 0.0, 1.0], FilterShape::Bypass);
+        e.note_on(60, 1.0, 0);
+        let two = render(&mut e, &p, 8192);
+        assert!(hann_energy_at(&two, 4.0 * et) > 1e-3 * hann_energy_at(&two, et), "the 2' tab adds nothing at 4x");
+
+        let (mut e, p) = transistor([0.0; FOOTAGES], FilterShape::Bypass);
+        e.note_on(60, 1.0, 0);
+        let none = render(&mut e, &p, 8192);
+        assert!(none.iter().all(|&x| x == 0.0), "a tab-in generator is not silent");
+    }
+
+    #[test]
+    fn a_released_transistor_key_fades_with_the_release() {
+        let (mut t, p) = transistor([0.0, 1.0, 0.0, 0.0], FilterShape::Bypass);
+        t.note_on(60, 1.0, 0);
+        let held = render(&mut t, &p, 1024);
+        t.note_off(60, 0);
+        let rel = render(&mut t, &p, 4096);
+        let peak = |x: &[f32]| x.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        let h = peak(&held[512..]);
+        // A 30 ms time constant: e^-0.7 after 1024 samples, e^-2.7 by 3840.
+        let first = peak(&rel[..256]);
+        let later = peak(&rel[1024..1280]);
+        assert!(first > 0.5 * h, "the release cut the key: {first} of {h}");
+        assert!(later < 0.8 * first && later > 0.0, "the release does not fade: {later} after {first}");
+        assert!(peak(&rel[3840..]) < 0.1 * h, "the key does not fade out");
+    }
+
+    #[test]
+    fn the_pitch_vibrato_type_is_the_transistors_and_leaves_the_scanner_dry() {
+        // Mode 7 is the pitch vibrato. The tonewheel generator has no pitch
+        // vibrato, so mode 7 leaves its render unchanged; the transistor
+        // generator's phase step moves with the LFO, so its render changes.
+        let mut e = engine();
+        let p = only_drawbar(2);
+        e.note_on(60, 1.0, 0);
+        let dry = render(&mut e, &p, 8192);
+        // A second engine, so the first render's state does not carry over.
+        let mut e2 = engine();
+        e2.note_on(60, 1.0, 0);
+        let mut vib = Params::new();
+        for i in 0..9 {
+            vib.set(i, 0);
+        }
+        vib.set(2, 8);
+        vib.set(crate::params::VIBRATO, 7);
+        let scanned = render(&mut e2, &vib, 8192);
+        assert_eq!(dry, scanned, "mode 7 changed the tonewheel generator");
+
+        let (mut t, tp) = transistor([0.0, 1.0, 0.0, 0.0], FilterShape::Bypass);
+        t.note_on(60, 1.0, 0);
+        let plain = render(&mut t, &tp, 8192);
+        let mut tp7 = Params::new();
+        tp7.set(crate::params::GENERATOR, 1);
+        tp7.set(crate::params::VIBRATO, 7);
+        let modulated = render(&mut t, &tp7, 8192);
+        assert_ne!(plain, modulated, "mode 7 did not modulate the transistor generator");
     }
 }

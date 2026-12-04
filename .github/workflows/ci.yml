@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-arm64, os: ubuntu-24.04-arm }
+          - { name: linux-x86_64, os: ubuntu-24.04 }
+          - { name: macos-arm64, os: macos-15 }
+          - { name: windows-x86_64, os: windows-2022 }
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    env:
+      CARGO_TERM_COLOR: always
+    # bash everywhere: PowerShell would let a failing first command of a step pass
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test (with the benchmark, release profile)
+        run: cargo test --locked --release -- --nocapture
+      - name: The plugin builds and loads (its entry, factory, one instance)
+        run: |
+          set -euo pipefail
+          cargo build --locked --release
+          for lib in target/release/liboscairn_organ.so target/release/liboscairn_organ.dylib target/release/oscairn_organ.dll; do
+            if [ -f "$lib" ]; then break; fi
+          done
+          python3 tools/load-plugin.py "$lib" || python tools/load-plugin.py "$lib"

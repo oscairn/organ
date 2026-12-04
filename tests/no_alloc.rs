@@ -1,0 +1,59 @@
+//! The render path allocates nothing (oscairn/organ#2): note events and
+//! blocks with table wheels and sampled clicks run under a counting allocator.
+
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use oscairn_organ::dsp::Engine;
+use oscairn_organ::params::{Params, PERC_ENABLE, VOLUME};
+use oscairn_organ::voicing::{MemoryClickBank, Voicing, Wave};
+
+struct Counting;
+static ALLOCS: AtomicUsize = AtomicUsize::new(0);
+
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+        ALLOCS.fetch_add(1, Ordering::Relaxed);
+        System.alloc(l)
+    }
+    unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+        System.dealloc(p, l)
+    }
+}
+
+#[global_allocator]
+static A: Counting = Counting;
+
+#[test]
+fn render_allocates_nothing() {
+    let bank = MemoryClickBank { sample_rate: 44100.0, on: vec![vec![0.5; 300]; 128], off: vec![vec![-0.5; 200]; 128] };
+    let mut v = Voicing::default();
+    for w in 0..12 {
+        v.wave[w] = Wave::Cycle((0..64).map(|i| if i < 32 { 1.0 } else { -1.0 }).collect());
+    }
+    v.leakage[20] = 0.1;
+    v.sample_click = 1.0;
+    v.clicks = Some(&bank);
+    let mut e = Box::new(Engine::new());
+    e.activate(48000.0, &v);
+    let p = Params::new();
+    for d in 0..9 {
+        p.set(d, 8);
+    }
+    p.set(VOLUME, 1_000_000);
+    p.set(PERC_ENABLE, 1);
+    let (mut l, mut r) = ([0.0f32; 128], [0.0f32; 128]);
+    let before = ALLOCS.load(Ordering::Relaxed);
+    for b in 0..200u32 {
+        for k in 0..20u8 {
+            if (b + k as u32) % 7 == 0 {
+                e.note_on(36 + k * 3, 1.0, k as u32 * 5);
+            }
+            if (b + k as u32) % 11 == 0 {
+                e.note_off(36 + k * 3, k as u32 * 3);
+            }
+        }
+        e.render(&p, &mut l, &mut r);
+    }
+    assert_eq!(ALLOCS.load(Ordering::Relaxed) - before, 0, "render or a note event allocated");
+}

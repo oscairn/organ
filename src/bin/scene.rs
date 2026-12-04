@@ -1,3 +1,6 @@
+//! Render one held chord from a fresh engine (all wheels at phase 0), all
+//! drawbars out, 2000 blocks of 64: `scene <out.bin> 60,64,67`. Two engines
+//! started this way can be compared sample by sample (oscairn/organ#1).
 use oscairn_organ::dsp::Engine;
 use oscairn_organ::params::{Params, VOLUME};
 fn main() {

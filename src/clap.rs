@@ -69,8 +69,11 @@ struct Instance {
     /// Bit i set while parameter i was set by the host and the engine has not
     /// applied it yet; the value is recorded as reported after the render.
     host_params: u16,
-    /// The note-on address (note_id, port, channel) per key, echoed in its NOTE_END.
-    note_addr: [(i32, i16, i16); 128],
+    /// The note-on addresses (note_id, port, channel) a key is still holding,
+    /// oldest first, and how many. A key struck again keeps both: the host
+    /// matches NOTE_END by note id, so each note-on must be answered.
+    note_pending: [[(i32, i16, i16); 4]; 128],
+    note_pending_count: [u8; 128],
     /// Note-ons outside the organ's keys, answered with an immediate NOTE_END.
     unplayed: [(u32, u8); 32],
     unplayed_count: usize,
@@ -79,7 +82,16 @@ struct Instance {
 impl Instance {
     fn note_on(&mut self, key: u8, velocity: f64, time: u32, addr: (i32, i16, i16)) {
         let key = key & 0x7F;
-        self.note_addr[key as usize] = addr;
+        let pending = &mut self.note_pending[key as usize];
+        let count = self.note_pending_count[key as usize] as usize;
+        if count == pending.len() {
+            // A fifth note-on on one key drops the oldest address.
+            pending.copy_within(1.., 0);
+            self.note_pending_count[key as usize] = pending.len() as u8 - 1;
+        }
+        let count = self.note_pending_count[key as usize] as usize;
+        pending[count] = addr;
+        self.note_pending_count[key as usize] = count as u8 + 1;
         let k = key.wrapping_sub(crate::dsp::KEY_LOW) as usize;
         if k >= crate::dsp::KEYS {
             if self.unplayed_count < self.unplayed.len() {
@@ -91,8 +103,8 @@ impl Instance {
         self.engine.note_on(key, velocity, time);
     }
 
-    fn note_end(&self, time: u32, key: u8) -> clap_event_note {
-        let (note_id, port_index, channel) = self.note_addr[key as usize];
+    fn note_end(addr: (i32, i16, i16), time: u32, key: u8) -> clap_event_note {
+        let (note_id, port_index, channel) = addr;
         clap_event_note {
             header: clap_event_header {
                 size: std::mem::size_of::<clap_event_note>() as u32,
@@ -107,6 +119,48 @@ impl Instance {
             key: key as i16,
             velocity: 0.0,
         }
+    }
+
+    /// Report every key whose release reached silence, and every note-on
+    /// outside the organ's keys, as NOTE_END events. A key struck more than
+    /// once gets one NOTE_END per note-on, oldest first.
+    fn for_each_note_end(&mut self, mut f: impl FnMut(clap_event_note)) {
+        for i in 0..self.unplayed_count {
+            let (time, key) = self.unplayed[i];
+            let addr = Self::pending_pop(&mut self.note_pending, &mut self.note_pending_count, key);
+            f(Self::note_end(addr, time, key));
+        }
+        self.unplayed_count = 0;
+        let ended = self.engine.take_ended();
+        for i in 0..ended.len() {
+            let (time, k) = ended[i];
+            // The engine reports the key index; the pending note-ons are
+            // indexed by MIDI key.
+            let key = k + crate::dsp::KEY_LOW;
+            let count = self.note_pending_count[key as usize] as usize;
+            for _ in 0..count {
+                let addr = Self::pending_pop(&mut self.note_pending, &mut self.note_pending_count, key);
+                f(Self::note_end(addr, time, key));
+            }
+        }
+    }
+
+    /// Remove and return the oldest note-on address a key is still holding.
+    /// `(-1, -1, -1)` when the key holds none (more than four note-ons of one
+    /// key in a block: the oldest was dropped).
+    fn pending_pop(
+        pending: &mut [[(i32, i16, i16); 4]; 128],
+        counts: &mut [u8; 128],
+        key: u8,
+    ) -> (i32, i16, i16) {
+        let count = counts[key as usize] as usize;
+        if count == 0 {
+            return (-1, -1, -1);
+        }
+        let addr = pending[key as usize][0];
+        pending[key as usize].copy_within(1..count, 0);
+        counts[key as usize] = (count - 1) as u8;
+        addr
     }
 
     /// The value to report to the host for parameter `i`, or `None` when the
@@ -236,7 +290,8 @@ unsafe extern "C" fn factory_create(
         processing: false,
         last_flushed,
         host_params: 0,
-        note_addr: [(-1, -1, -1); 128],
+        note_pending: [[(-1, -1, -1); 4]; 128],
+        note_pending_count: [0; 128],
         unplayed: [(0, 0); 32],
         unplayed_count: 0,
     });
@@ -376,20 +431,12 @@ unsafe extern "C" fn plugin_process(p: *const clap_plugin, process: *const clap_
                 let _ = try_push(out_events, &ev.header as *const clap_event_header);
             }
         }
-        // NOTE_END: a key whose release reached silence is reported.
-        for i in 0..inst.unplayed_count {
-            let (time, key) = inst.unplayed[i];
-            let ev = inst.note_end(time, key);
+        // NOTE_END: every note-on that has ended is reported, including each
+        // note-on of a key that was struck more than once.
+        inst.for_each_note_end(|ev| {
             let _ = try_push(out_events, &ev.header as *const clap_event_header);
-        }
-        let n = inst.engine.take_ended().len();
-        for i in 0..n {
-            let (time, k) = inst.engine.ended_at(i);
-            let ev = inst.note_end(time, k + crate::dsp::KEY_LOW);
-            let _ = try_push(out_events, &ev.header as *const clap_event_header);
-        }
+        });
     }
-    inst.unplayed_count = 0;
     // Nothing held, nothing releasing, an empty delay line: let the host sleep
     // the plugin until the next event.
     if inst.engine.is_silent() {
@@ -814,7 +861,7 @@ mod tests {
         inst.note_on(60, 1.0, 3, (77, 0, 5));
         inst.note_on(10, 1.0, 4, (78, 0, 5)); // below the organ's keys
         assert_eq!(inst.unplayed[..inst.unplayed_count], [(4, 10)]);
-        let e = inst.note_end(9, 60);
+        let e = Instance::note_end((77, 0, 5), 9, 60);
         assert_eq!((e.note_id, e.port_index, e.channel, e.key, e.header.time), (77, 0, 5, 60, 9));
         unsafe { plugin_destroy(p) };
     }
@@ -841,6 +888,51 @@ mod tests {
         inst.params.set(0, 3);
         assert_eq!(inst.take_param_change(0), Some(3.0));
         assert!(inst.take_param_change(0).is_none());
+        unsafe { plugin_destroy(p) };
+    }
+
+    #[test]
+    fn a_key_struck_twice_gets_one_note_end_per_note_on() {
+        // The first note-on's id was overwritten by the second, so only one
+        // NOTE_END was ever sent.
+        let host = std::ptr::null();
+        let p = unsafe { factory_create(&FACTORY, host, PLUGIN_ID.as_ptr()) };
+        let inst = Instance::from_raw(p);
+        inst.note_on(60, 1.0, 0, (11, 0, 0));
+        inst.note_on(60, 1.0, 0, (12, 0, 0));
+        inst.engine.note_off(60, 0);
+        let params = Params::new();
+        let mut l = [0.0f32; 64];
+        let mut r = [0.0f32; 64];
+        // The release is 30 ms to the 1e-6 cutoff, 0.41 s; 1 s is enough.
+        // The ended list is drained every block, as `process` does.
+        let mut ends = Vec::new();
+        for _ in 0..(48000 / 64) {
+            inst.engine.render(&params, &mut l, &mut r);
+            inst.for_each_note_end(|ev| ends.push((ev.note_id, ev.key)));
+        }
+        assert_eq!(ends, [(11, 60), (12, 60)]);
+        // The second pass reports nothing: every note-on was answered once.
+        let mut again = Vec::new();
+        inst.for_each_note_end(|ev| again.push((ev.note_id, ev.key)));
+        assert!(again.is_empty(), "NOTE_END reported twice: {again:?}");
+        unsafe { plugin_destroy(p) };
+    }
+
+    #[test]
+    fn a_key_outside_the_organ_struck_twice_gets_one_note_end_per_note_on() {
+        // Every note-on outside the organ's keys is answered at once, but the
+        // address was read from the same slot for all of them: the first
+        // note-on was ended twice and the second never.
+        let host = std::ptr::null();
+        let p = unsafe { factory_create(&FACTORY, host, PLUGIN_ID.as_ptr()) };
+        let inst = Instance::from_raw(p);
+        inst.note_on(10, 1.0, 0, (11, 0, 0));
+        inst.note_on(10, 1.0, 0, (12, 0, 0));
+        assert_eq!(inst.unplayed[..inst.unplayed_count], [(0, 10), (0, 10)]);
+        let mut ends = Vec::new();
+        inst.for_each_note_end(|ev| ends.push((ev.note_id, ev.key)));
+        assert_eq!(ends, [(11, 10), (12, 10)]);
         unsafe { plugin_destroy(p) };
     }
 }

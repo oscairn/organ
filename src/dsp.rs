@@ -394,24 +394,38 @@ impl Engine {
             }
 
             // Only the wheels a held or releasing key holds a reference on.
-            let mut words = self.active_wheels;
-            while words != [0, 0] {
-                for wi in 0..2 {
-                    let mut bits = words[wi];
-                    while bits != 0 {
-                        let w = wi * 64 + bits.trailing_zeros() as usize;
-                        bits &= bits - 1;
-                        self.phase[w] = self.phase[w].wrapping_add(self.wheel_inc[w]);
-                        let p = self.phase[w];
-                        let ti = (p >> PHASE_SHIFT) as usize;
-                        let fr = ((p >> FRAC_SHIFT) & 0xFFFF) as f32 * FRAC_SCALE;
-                        let main = self.table[ti] + fr * (self.table[ti + 1] - self.table[ti]);
-                        let q = (p.wrapping_add(QUAD_PHASE) >> PHASE_SHIFT) as usize;
-                        self.wheel_val[w] = (main + LEAKAGE[w] * self.table[q]) * WHEEL_LEVEL[w];
-                    }
+            // Two fixed words, not a slice: the compiler unrolls this into
+            // straight-line code and can place the independent wheel loads
+            // side by side.
+            let w0 = self.active_wheels[0];
+            let w1 = self.active_wheels[1];
+            if w0 != 0 {
+                let mut bits = w0;
+                while bits != 0 {
+                    let w = bits.trailing_zeros() as usize;
+                    bits &= bits - 1;
+                    self.phase[w] = self.phase[w].wrapping_add(self.wheel_inc[w]);
+                    let p = self.phase[w];
+                    let ti = (p >> PHASE_SHIFT) as usize;
+                    let fr = ((p >> FRAC_SHIFT) & 0xFFFF) as f32 * FRAC_SCALE;
+                    let main = self.table[ti] + fr * (self.table[ti + 1] - self.table[ti]);
+                    let q = (p.wrapping_add(QUAD_PHASE) >> PHASE_SHIFT) as usize;
+                    self.wheel_val[w] = (main + LEAKAGE[w] * self.table[q]) * WHEEL_LEVEL[w];
                 }
-                words[0] = 0;
-                words[1] = 0;
+            }
+            if w1 != 0 {
+                let mut bits = w1;
+                while bits != 0 {
+                    let w = 64 + bits.trailing_zeros() as usize;
+                    bits &= bits - 1;
+                    self.phase[w] = self.phase[w].wrapping_add(self.wheel_inc[w]);
+                    let p = self.phase[w];
+                    let ti = (p >> PHASE_SHIFT) as usize;
+                    let fr = ((p >> FRAC_SHIFT) & 0xFFFF) as f32 * FRAC_SCALE;
+                    let main = self.table[ti] + fr * (self.table[ti + 1] - self.table[ti]);
+                    let q = (p.wrapping_add(QUAD_PHASE) >> PHASE_SHIFT) as usize;
+                    self.wheel_val[w] = (main + LEAKAGE[w] * self.table[q]) * WHEEL_LEVEL[w];
+                }
             }
 
             let mut mix = 0.0f32;

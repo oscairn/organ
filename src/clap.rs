@@ -381,6 +381,11 @@ unsafe extern "C" fn plugin_process(p: *const clap_plugin, process: *const clap_
                     inst.note_on(key, e.data[2] as f64 / 127.0, time, addr);
                 } else if status == 0x80 || (status == 0x90 && e.data[2] == 0) {
                     inst.engine.note_off(key, time);
+                } else if status == 0xB0 && e.data[1] == 64 {
+                    // Sustain pedal. Other MIDI CCs are not handled:
+                    // TODO(historical): no CC for volume, rotary or the
+                    // percussion; the organ has no other MIDI control.
+                    inst.engine.sustain(e.data[2] >= 64, time);
                 }
             }
         }

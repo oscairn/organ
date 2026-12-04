@@ -6,7 +6,7 @@
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
-pub const PARAM_COUNT: usize = 16;
+pub const PARAM_COUNT: usize = 17;
 
 pub const DRAWBAR_BASE: usize = 0;
 pub const PERC_ENABLE: usize = 9;
@@ -14,8 +14,9 @@ pub const PERC_HARMONIC: usize = 10; // 0 = 2nd, 1 = 3rd
 pub const PERC_DECAY: usize = 11; // 0 = fast, 1 = slow
 pub const PERC_LEVEL: usize = 12; // 0 = soft, 1 = normal
 pub const PERC_TRIGGER: usize = 13; // 0 = single, 1 = multi
-pub const VIBRATO: usize = 14;
-pub const VOLUME: usize = 15;
+pub const PERC_SOURCE: usize = 14; // 0 = the wheel, 1 = a separate oscillator
+pub const VIBRATO: usize = 15;
+pub const VOLUME: usize = 16;
 
 pub const VOLUME_MAX: u32 = 1_000_000;
 pub const VIBRATO_MODES: u32 = 6; // V1-V3, C1-C3 (0 = off)
@@ -66,6 +67,7 @@ pub const INFO: [ParamInfo; PARAM_COUNT] = [
     ParamInfo { id: PERC_DECAY as u32, name: "Percussion Decay", min: 0.0, max: 1.0, default: 0, stepped: true },
     ParamInfo { id: PERC_LEVEL as u32, name: "Percussion Level", min: 0.0, max: 1.0, default: 0, stepped: true },
     ParamInfo { id: PERC_TRIGGER as u32, name: "Percussion Trigger", min: 0.0, max: 1.0, default: 0, stepped: true },
+    ParamInfo { id: PERC_SOURCE as u32, name: "Percussion Source", min: 0.0, max: 1.0, default: 0, stepped: true },
     ParamInfo { id: VIBRATO as u32, name: "Vibrato/Chorus", min: 0.0, max: VIBRATO_MODES as f64, default: 0, stepped: true },
     ParamInfo { id: VOLUME as u32, name: "Volume", min: 0.0, max: 1.0, default: 700_000, stepped: false },
 ];

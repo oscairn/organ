@@ -110,7 +110,8 @@ const MAX_EVENTS: usize = 256;
 const MAX_ENDED: usize = 32;
 
 /// The render-time view of the parameters: the per-drawbar tap gains, the
-/// output volume, the scanner mode, and the percussion decay and harmonic.
+/// output volume, the scanner mode, and the percussion decay, harmonic and
+/// source.
 ///
 /// A parameter event is applied inside the sample loop, so this is recomputed
 /// at the event's sample offset; a change no longer waits for the next block.
@@ -121,6 +122,7 @@ struct Derived {
     chorus_mix: f32,
     perc_coef: f32,
     perc_harmonic: usize,
+    perc_from_wheel: bool,
 }
 
 impl Derived {
@@ -150,6 +152,7 @@ impl Derived {
                 perc_coef[1]
             },
             perc_harmonic: (params.get(crate::params::PERC_HARMONIC) != 0) as usize,
+            perc_from_wheel: params.get(crate::params::PERC_SOURCE) != 1,
         }
     }
 }
@@ -188,6 +191,12 @@ pub struct Engine {
     /// or sixty-one.
     gain_rel: [f32; NW],
     rel_refs: [u8; NW],
+    /// Sum of the percussion levels per wheel while the percussion comes from
+    /// the wheel: the percussion is then that wheel's gain, in phase with it.
+    gain_perc: [f32; NW],
+    /// True while `gain_perc` holds a nonzero level (so it must be cleared
+    /// when the source changes to the oscillator).
+    perc_gain_active: bool,
     /// The drawbar gains `gain_held` was built with.
     gain_drawbars: [f32; TAPS],
     /// The wheel each key's drawbar taps.
@@ -210,7 +219,6 @@ pub struct Engine {
     /// power. One stream costs the same for one click or forty.
     click_amp: f32,
     perc: [f32; KEYS],
-    /// Percussion oscillators (magic circle), restarted on each trigger.
     perc_s: [f32; KEYS],
     perc_c: [f32; KEYS],
     /// Per key and harmonic: the circle coefficient and the restart value of c.
@@ -254,6 +262,8 @@ impl Engine {
             held_refs: [0; NW],
             gain_rel: [0.0; NW],
             rel_refs: [0; NW],
+            gain_perc: [0.0; NW],
+            perc_gain_active: false,
             gain_drawbars: [0.0; TAPS],
             tap: [[0; TAPS]; KEYS],
             held: 0,
@@ -340,6 +350,7 @@ impl Engine {
             self.osc_c[w] = if e > 0.0 { (om.sin() / e) as f32 } else { 0.0 };
         }
         self.gain_held.fill(0.0);
+        self.gain_perc.fill(0.0);
         self.gains_dirty = true;
         self.held = 0;
         self.sustain = false;
@@ -584,35 +595,55 @@ impl Engine {
                 self.build_gains();
             }
 
+            // The percussion from the wheel is that wheel's gain, so its
+            // level is summed per wheel and the wheel pass plays it in phase
+            // with the wheel. It is rebuilt every segment while it sounds.
+            let mut perc_active = false;
+            if d.perc_from_wheel {
+                perc_active = self.build_perc_gain(d.perc_harmonic, d.perc_coef.powi(n as i32));
+            } else if self.perc_gain_active {
+                self.gain_perc.fill(0.0);
+            }
+            self.perc_gain_active = perc_active;
             // The releasing sum ramps from its level now to its level at the
             // segment's end; a key whose release reaches silence leaves it and
             // the sounding set.
             let decay = self.release_coef.powi(n as i32);
             let releasing = self.rel_refs.iter().any(|&r| r != 0);
             let out = &mut mix[..n];
-            if releasing {
-                self.wheel_pass::<true>(decay, out);
-                for g in self.gain_rel.iter_mut() {
-                    *g *= decay;
+            if releasing || perc_active {
+                let perc_ramp = if perc_active {
+                    (d.perc_coef * self.release_coef).powi(n as i32)
+                } else {
+                    1.0
+                };
+                self.wheel_pass::<true>(decay, perc_ramp, out);
+                if releasing {
+                    for g in self.gain_rel.iter_mut() {
+                        *g *= decay;
+                    }
                 }
             } else {
-                self.wheel_pass::<false>(1.0, out);
+                self.wheel_pass::<false>(1.0, 1.0, out);
             }
             // Percussion: per key, only while it sounds. It runs before the
             // release update below, so the key's release it multiplies is the
-            // level at the segment's start, as the releasing sum's is.
-            let mut perc_keys = [0usize; KEYS];
-            let mut perc_n = 0usize;
-            let mut kbits = self.sounding;
-            while kbits != 0 {
-                let k = kbits.trailing_zeros() as usize;
-                kbits &= kbits - 1;
-                if self.perc[k] > 0.0 {
-                    perc_keys[perc_n] = k;
-                    perc_n += 1;
+            // level at the segment's start, as the releasing sum's is. From
+            // the wheel it has already been added to the wheel pass.
+            if !d.perc_from_wheel {
+                let mut perc_keys = [0usize; KEYS];
+                let mut perc_n = 0usize;
+                let mut kbits = self.sounding;
+                while kbits != 0 {
+                    let k = kbits.trailing_zeros() as usize;
+                    kbits &= kbits - 1;
+                    if self.perc[k] > 0.0 {
+                        perc_keys[perc_n] = k;
+                        perc_n += 1;
+                    }
                 }
+                self.perc_pass(&perc_keys[..perc_n], d.perc_harmonic, d.perc_coef, self.release_coef, out);
             }
-            self.perc_pass(&perc_keys[..perc_n], d.perc_harmonic, d.perc_coef, self.release_coef, out);
             let mut kbits = self.sounding & !self.held;
             while kbits != 0 {
                 let k = kbits.trailing_zeros() as usize;
@@ -682,6 +713,36 @@ impl Engine {
             self.event_head = 0;
             self.event_count = 0;
         }
+    }
+
+    /// Sum the percussion level of every sounding key onto its wheel, so the
+    /// wheel pass plays it in phase with the wheel, and decay the stored level
+    /// by `decay` (the percussion's own coefficient over the segment). Returns
+    /// true when any key's percussion is above the cutoff. The 1' take-over is
+    /// unchanged: while a key's percussion sounds, its 1' drawbar is out of the
+    /// held and releasing sums.
+    fn build_perc_gain(&mut self, harmonic: usize, decay: f32) -> bool {
+        self.gain_perc.fill(0.0);
+        let mut active = false;
+        let mut kbits = self.sounding;
+        while kbits != 0 {
+            let k = kbits.trailing_zeros() as usize;
+            kbits &= kbits - 1;
+            if self.perc[k] > 0.0 {
+                active = true;
+                let w = perc_wheel(k as u8 + KEY_BASE, harmonic != 0);
+                self.gain_perc[w] += self.perc[k] * self.release[k];
+                let next = self.perc[k] * decay;
+                if next < SILENCE {
+                    self.perc[k] = 0.0;
+                    // The 1' drawbar comes back.
+                    self.gains_dirty = true;
+                } else {
+                    self.perc[k] = next;
+                }
+            }
+        }
+        active
     }
 
     /// Percussion: each key's own oscillator (it restarts at phase 0 on its
@@ -794,17 +855,19 @@ impl Engine {
     }
 
     /// Advance every wheel `out.len()` samples and write `sum(wheel * gain)`
-    /// into `out`. With `RAMP` the gain moves linearly from `g0` toward `g1`
-    /// (it reaches `g1` at the sample after the segment).
+    /// into `out`. With `RAMP` the gains move linearly from their level now to
+    /// their level at the segment's end (`decay` for the releasing sum,
+    /// `perc_decay` for the percussion from the wheel).
     ///
     /// The loops run over fixed `[f32; 4]` lanes so the compiler emits NEON
     /// (or SSE) without intrinsics; sixteen wheels stay in registers for the
     /// whole segment.
-    fn wheel_pass<const RAMP: bool>(&mut self, decay: f32, out: &mut [f32]) {
+    fn wheel_pass<const RAMP: bool>(&mut self, decay: f32, perc_decay: f32, out: &mut [f32]) {
         let n = out.len();
-        // The releasing sum's step per sample, as a fraction of its level.
+        // The sums' steps per sample, as fractions of their levels.
         let step = F4::splat((decay - 1.0) / n as f32);
-        let (h, r) = (&self.gain_held, &self.gain_rel);
+        let perc_step = F4::splat((perc_decay - 1.0) / n as f32);
+        let (h, r, pc) = (&self.gain_held, &self.gain_rel, &self.gain_perc);
         let mut acc = [[0.0f32; 4]; MAX_SEG];
         let acc = &mut acc[..n];
         let quad = |a: &[f32; NW], i: usize| F4::load(a[i..i + 4].try_into().unwrap());
@@ -815,7 +878,7 @@ impl Engine {
         for b in (0..NW).step_by(GROUP) {
             // A group no key taps stands still (the old engine stopped unused
             // wheels too); the worst case, every group, is unchanged.
-            if h[b..b + GROUP].iter().chain(&r[b..b + GROUP]).all(|&g| g == 0.0) {
+            if h[b..b + GROUP].iter().chain(&r[b..b + GROUP]).chain(&pc[b..b + GROUP]).all(|&g| g == 0.0) {
                 continue;
             }
             let mut s = [F4::splat(0.0); 4];
@@ -829,8 +892,8 @@ impl Engine {
                 s[g] = quad(&self.osc_s, w);
                 c[g] = quad(&self.osc_c, w);
                 e[g] = quad(&self.osc_e, w);
-                k[g] = quad(h, w) + quad(r, w);
-                dk[g] = quad(r, w) * step;
+                k[g] = quad(h, w) + quad(r, w) + quad(pc, w);
+                dk[g] = quad(r, w) * step + quad(pc, w) * perc_step;
                 lk[g] = quad(&leak, w);
             }
             let mut step = |a: &mut [f32; 4]| {
@@ -1284,6 +1347,39 @@ mod tests {
         let l = render(&mut e, &p, 64);
         assert!(l[..32].iter().any(|&x| x.abs() > 1e-5), "tone gone before the event");
         assert!(l[32..].iter().all(|&x| x == 0.0), "drawbar change waited for the next block: {:?}", &l[32..]);
+    }
+
+    #[test]
+    fn percussion_source_defaults_to_the_wheel_and_switches_to_the_oscillator() {
+        // The owner's choice: the percussion comes from the wheel (in phase
+        // with it) unless the sound asks for the separate oscillator.
+        assert_eq!(crate::params::INFO[crate::params::PERC_SOURCE].default, 0);
+        assert_eq!(Params::new().get(crate::params::PERC_SOURCE), 0);
+        // With the 4' drawbar out and the second harmonic, the wheel source
+        // adds the percussion to the key's own 4' tap, in phase: the level at
+        // the wheel is the sum. The oscillator is a separate phase, so its sum
+        // is at most the same and below it unless the phases line up.
+        let run = |source: u32| {
+            let mut e = engine();
+            let mut p = Params::new();
+            for i in 0..9 {
+                p.set(i, 0);
+            }
+            p.set(3, 8);
+            p.set(PERC_ENABLE, 1);
+            p.set(PERC_TRIGGER, 1);
+            p.set(crate::params::PERC_SOURCE, source);
+            e.note_on(60, 1.0, 0);
+            render(&mut e, &p, 4096)
+        };
+        let wheel = run(0);
+        let osc = run(1);
+        let f = crate::wheels::wheel_freq(crate::wheels::perc_wheel(60, false));
+        let at_wheel = energy_at(&wheel, f).sqrt();
+        let at_osc = energy_at(&osc, f).sqrt();
+        assert!(at_wheel > at_osc, "wheel source is not in phase with the wheel: {at_wheel} vs {at_osc}");
+        // The two sources are different sounds.
+        assert!(wheel.iter().zip(osc.iter()).any(|(a, b)| (a - b).abs() > 1e-6));
     }
 
     #[test]

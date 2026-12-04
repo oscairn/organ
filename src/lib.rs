@@ -7,6 +7,7 @@
 pub mod clap;
 pub mod dsp;
 pub mod params;
+mod simd;
 pub mod state;
 pub mod voicing;
 pub mod wheels;

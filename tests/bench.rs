@@ -2,8 +2,8 @@
 //!
 //! Run with `cargo test --release -- --nocapture bench_64_block`.
 
-use organ_ernie::dsp::Engine;
-use organ_ernie::params::{Params, VOLUME};
+use oscairn_organ::dsp::Engine;
+use oscairn_organ::params::{Params, VOLUME};
 
 fn bench(keys: u8) -> f64 {
     let mut engine = Engine::new();

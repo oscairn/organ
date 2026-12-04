@@ -1,4 +1,4 @@
-# organ-ernie
+# Oscairn Organ
 
 A tonewheel organ engine written from scratch in Rust, and a CLAP instrument
 plugin (`org.oscairn.organ`) that plays it. This is the second slice: the
@@ -91,8 +91,10 @@ cargo build --offline
 cargo build --release --offline
 ```
 
-The cdylib is `target/debug/liborgan_ernie.dylib` (macOS) or
-`target/release/liborgan_ernie.dylib`.
+The cdylib is `target/release/liboscairn_organ.dylib` (macOS) or
+`target/release/liboscairn_organ.so` (Linux); rename it to `.clap`. The
+release package for every Oscairn platform is built by
+`.github/workflows/release.yml` (see `tools/release/`).
 
 ## Test
 
@@ -100,14 +102,17 @@ The cdylib is `target/debug/liborgan_ernie.dylib` (macOS) or
 cargo test --offline
 ```
 
-24 unit tests: the wheel frequency formula and tooth range, the wheels are not
+26 tests: the wheel frequency formula and tooth range, the wheels are not
 an equal-tempered ladder, the drawbar offsets, the foldback table at both ends,
 the percussion wheel taps, the rendered frequency of a held key, two keys on
 one wheel staying coherent, the percussion take-over and trigger modes, the
 percussion decay, the release, the key-off click, the scanner rate and depth,
 the chorus mix, the sample-offset event path, the silence cutoff, all 61 keys
 without stealing, a zero drawbar, foldback at both ends, the state round trip
-and the state clamp.
+the state clamp, a key pressed again during its release (no leaked wheel
+references), and the CLAP layer (the instance is its `clap_plugin`; NOTE_END
+carries the note-on's id, port and channel; keys outside the organ's range
+end at once).
 
 ## Benchmark
 
@@ -133,3 +138,8 @@ every other drawbar at full, and with the scanner off.
 setBfree's figure for one organ sound is 400-690 µs per block, about three
 quarters of it in its rotary; this slice is roughly two orders of magnitude
 below that, with no rotary.
+
+## License
+
+GNU Affero General Public License v3.0 or later (`AGPL-3.0-or-later`); see
+[LICENSE](LICENSE). `clap-sys` is MIT or Apache-2.0.

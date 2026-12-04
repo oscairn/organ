@@ -420,19 +420,19 @@ impl Engine {
                 let k = kbits.trailing_zeros() as usize;
                 kbits &= kbits - 1;
                 let held = self.held & (1u64 << k) != 0;
-                let rel = if held { 1.0 } else { self.release[k] };
-                if held || rel > 0.0 {
-                    let mut tap_sum = 0.0f32;
-                    let mut d = 0;
-                    while d < TAPS {
-                        // Percussion takes over the 1' drawbar while it sounds.
-                        if !(d == 8 && self.perc[k] > 0.0) {
-                            tap_sum += self.wheel_val[self.tap[k][d]] * gain[d];
-                        }
-                        d += 1;
-                    }
-                    mix += tap_sum * KEY_TAPER[k] * rel;
-                    let c = self.click[k];
+                let rel = self.release[k];
+                let g8 = if self.perc[k] > 0.0 { 0.0 } else { gain[8] };
+                let tap_sum = self.wheel_val[self.tap[k][0]] * gain[0]
+                    + self.wheel_val[self.tap[k][1]] * gain[1]
+                    + self.wheel_val[self.tap[k][2]] * gain[2]
+                    + self.wheel_val[self.tap[k][3]] * gain[3]
+                    + self.wheel_val[self.tap[k][4]] * gain[4]
+                    + self.wheel_val[self.tap[k][5]] * gain[5]
+                    + self.wheel_val[self.tap[k][6]] * gain[6]
+                    + self.wheel_val[self.tap[k][7]] * gain[7]
+                    + self.wheel_val[self.tap[k][8]] * g8;
+                mix += tap_sum * KEY_TAPER[k] * rel;
+                let c = self.click[k];
                     if c > 0.0 {
                         rng ^= rng << 13;
                         rng ^= rng >> 7;
@@ -452,7 +452,6 @@ impl Engine {
                         let next = p * perc_coef;
                         self.perc[k] = if next < SILENCE { 0.0 } else { next };
                     }
-                }
                 if !held && rel > 0.0 {
                     let next = rel * release_coef;
                     if next < SILENCE {

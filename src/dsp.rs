@@ -644,7 +644,6 @@ impl Engine {
                 }
             };
             for_each_unrolled(acc, &mut step);
-            drop(step);
             let (s, c) = (s.map(F4::to_array), c.map(F4::to_array));
             let (s, c) = (s.as_flattened(), c.as_flattened());
             for (i, &k) in group.iter().enumerate() {
@@ -772,7 +771,6 @@ impl Engine {
                 }
             };
             for_each_unrolled(acc, &mut step);
-            drop(step);
             for g in 0..4 {
                 let w = b + g * 4;
                 s[g].store((&mut self.osc_s[w..w + 4]).try_into().unwrap());

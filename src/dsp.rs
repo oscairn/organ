@@ -134,6 +134,14 @@ pub struct Engine {
     /// Sum of the held keys' tap gains per wheel; rebuilt when `gains_dirty`.
     gain_held: [f32; NW],
     gains_dirty: bool,
+    /// Number of held keys tapping each wheel.
+    held_refs: [u8; NW],
+    /// Sum of the releasing keys' tap gains per wheel, each at its release
+    /// level. Every release decays with the same coefficient, so the sum
+    /// decays as one vector: a segment costs the same for one releasing key
+    /// or sixty-one.
+    gain_rel: [f32; NW],
+    rel_refs: [u8; NW],
     /// The drawbar gains `gain_held` was built with.
     gain_drawbars: [f32; TAPS],
     /// The wheel each key's drawbar taps.
@@ -192,6 +200,9 @@ impl Engine {
             osc_e: [0.0; NW],
             gain_held: [0.0; NW],
             gains_dirty: true,
+            held_refs: [0; NW],
+            gain_rel: [0.0; NW],
+            rel_refs: [0; NW],
             gain_drawbars: [0.0; TAPS],
             tap: [[0; TAPS]; KEYS],
             held: 0,
@@ -346,10 +357,9 @@ impl Engine {
             Event::NoteOn { key, velocity } => {
                 let Some(k) = Self::key_index(key) else { return };
                 let was_empty = self.held == 0;
+                let was_held = self.held & (1u64 << k) != 0;
                 self.held |= 1u64 << k;
-                self.gains_dirty = true;
                 self.sounding |= 1u64 << k;
-                self.release[k] = 1.0;
                 // A key click is the key's mechanical noise; with every drawbar
                 // at 0 there is no tone to click against, so stay silent.
                 if params.drawbars().iter().any(|&d| d != 0) {
@@ -363,12 +373,20 @@ impl Engine {
                     self.perc_s[k] = 0.0;
                     self.perc_c[k] = self.perc_c0[k][(params.get(crate::params::PERC_HARMONIC) != 0) as usize];
                 }
+                if was_held {
+                    // A re-press may start percussion and change the 1' tap.
+                    self.gains_dirty = true;
+                } else {
+                    // Reads the release level the key leaves the releasing sum at.
+                    self.move_key(k, true);
+                }
+                self.release[k] = 1.0;
             }
             Event::NoteOff { key } => {
                 let Some(k) = Self::key_index(key) else { return };
                 if self.held & (1u64 << k) != 0 {
                     self.held &= !(1u64 << k);
-                    self.gains_dirty = true;
+                    self.move_key(k, false);
                     // Key-off click: the key's mechanical noise as it opens.
                     if self.release[k] > 0.0 {
                         self.add_click();
@@ -491,40 +509,41 @@ impl Engine {
             }
             let n = end - pos;
             if self.gains_dirty {
-                self.build_held_gains(&gain);
+                self.build_gains();
             }
 
-            // Releasing keys: their gain at the segment's start and end.
-            let releasing = self.sounding & !self.held;
-            let mut ramped = false;
-            let mut g0 = self.gain_held;
-            let mut g1 = self.gain_held;
-            let mut kbits = releasing;
+            // The releasing sum ramps from its level now to its level at the
+            // segment's end; a key whose release reaches silence leaves it.
+            let decay = self.release_coef.powi(n as i32);
+            let releasing = self.rel_refs.iter().any(|&r| r != 0);
+            let out = &mut mix[..n];
+            if releasing {
+                self.wheel_pass::<true>(decay, out);
+                for g in self.gain_rel.iter_mut() {
+                    *g *= decay;
+                }
+            } else {
+                self.wheel_pass::<false>(1.0, out);
+            }
+            let mut kbits = self.sounding & !self.held;
             while kbits != 0 {
                 let k = kbits.trailing_zeros() as usize;
                 kbits &= kbits - 1;
-                let r0 = self.release[k];
-                if r0 == 0.0 {
+                if self.release[k] == 0.0 {
                     continue;
                 }
-                let mut r1 = r0 * self.release_coef.powi(n as i32);
+                let r1 = self.release[k] * decay;
                 if r1 < SILENCE {
-                    r1 = 0.0;
+                    let (taps, x) = self.key_taps(k, r1);
+                    pool(&mut self.gain_rel, &mut self.rel_refs, &taps, &x, false);
+                    self.release[k] = 0.0;
                     if ended_count < MAX_ENDED {
                         self.ended[ended_count] = ((end - 1) as u32, k as u8);
                         ended_count += 1;
                     }
+                } else {
+                    self.release[k] = r1;
                 }
-                self.release[k] = r1;
-                self.add_key(&mut g0, k, &gain, r0);
-                self.add_key(&mut g1, k, &gain, r1);
-                ramped = true;
-            }
-            let out = &mut mix[..n];
-            if ramped {
-                self.wheel_pass::<true>(&g0, &g1, out);
-            } else {
-                self.wheel_pass::<false>(&g0, &g0, out);
             }
 
             if self.click_amp > 0.0 {
@@ -593,19 +612,6 @@ impl Engine {
         }
     }
 
-    /// Add key `k`'s taps, scaled by `level`, into the wheel gains `g`.
-    #[inline]
-    fn add_key(&self, g: &mut [f32; NW], k: usize, gain: &[f32; TAPS], level: f32) {
-        // While the percussion sounds it takes over the key's 1' drawbar.
-        let g8 = if self.perc[k] > 0.0 { 0.0 } else { gain[8] };
-        let level = level * KEY_TAPER[k];
-        for d in 0..TAPS {
-            let w = self.tap[k][d];
-            let gd = if d == 8 { g8 } else { gain[d] };
-            g[w] += gd * level * WHEEL_LEVEL[w];
-        }
-    }
-
     /// Percussion: each key's own oscillator (it restarts at phase 0 on its
     /// trigger, so it is not the wheel), sixteen keys at a time in SIMD lanes,
     /// magic circle like the wheels.
@@ -661,16 +667,56 @@ impl Engine {
         }
     }
 
-    /// Rebuild the held keys' wheel gains.
-    fn build_held_gains(&mut self, gain: &[f32; TAPS]) {
-        let mut g = [0.0f32; NW];
-        let mut kbits = self.held;
+    /// Key `k`'s nine wheels and its gain on each at `level`.
+    fn key_taps(&self, k: usize, level: f32) -> ([usize; TAPS], [f32; TAPS]) {
+        // While the percussion sounds it takes over the key's 1' drawbar.
+        let g8 = if self.perc[k] > 0.0 { 0.0 } else { self.gain_drawbars[8] };
+        let level = level * KEY_TAPER[k];
+        let mut x = [0.0f32; TAPS];
+        for d in 0..TAPS {
+            let gd = if d == 8 { g8 } else { self.gain_drawbars[d] };
+            x[d] = gd * level * WHEEL_LEVEL[self.tap[k][d]];
+        }
+        (self.tap[k], x)
+    }
+
+    /// Move key `k` into the held sum (`on`, from the releasing sum if it was
+    /// releasing) or from the held sum into the releasing sum at level 1.
+    /// Events change the sums in place: a block with sixty-one note events at
+    /// sixty-one offsets renders sixty-one segments.
+    fn move_key(&mut self, k: usize, on: bool) {
+        if self.gains_dirty {
+            return;
+        }
+        let (taps, x) = self.key_taps(k, 1.0);
+        if on {
+            if self.release[k] > 0.0 {
+                let (_, xr) = self.key_taps(k, self.release[k]);
+                pool(&mut self.gain_rel, &mut self.rel_refs, &taps, &xr, false);
+            }
+            pool(&mut self.gain_held, &mut self.held_refs, &taps, &x, true);
+        } else {
+            pool(&mut self.gain_held, &mut self.held_refs, &taps, &x, false);
+            pool(&mut self.gain_rel, &mut self.rel_refs, &taps, &x, true);
+        }
+    }
+
+    /// Rebuild both sums (a drawbar or a percussion take-over changed).
+    fn build_gains(&mut self) {
+        let (mut h, mut hr, mut r, mut rr) = ([0.0f32; NW], [0u8; NW], [0.0f32; NW], [0u8; NW]);
+        let mut kbits = self.sounding | self.held;
         while kbits != 0 {
             let k = kbits.trailing_zeros() as usize;
             kbits &= kbits - 1;
-            self.add_key(&mut g, k, gain, self.release[k]);
+            if self.held & (1u64 << k) != 0 {
+                let (taps, x) = self.key_taps(k, 1.0);
+                pool(&mut h, &mut hr, &taps, &x, true);
+            } else if self.release[k] > 0.0 {
+                let (taps, x) = self.key_taps(k, self.release[k]);
+                pool(&mut r, &mut rr, &taps, &x, true);
+            }
         }
-        self.gain_held = g;
+        (self.gain_held, self.held_refs, self.gain_rel, self.rel_refs) = (h, hr, r, rr);
         self.gains_dirty = false;
     }
 
@@ -681,9 +727,11 @@ impl Engine {
     /// The loops run over fixed `[f32; 4]` lanes so the compiler emits NEON
     /// (or SSE) without intrinsics; sixteen wheels stay in registers for the
     /// whole segment.
-    fn wheel_pass<const RAMP: bool>(&mut self, g0: &[f32; NW], g1: &[f32; NW], out: &mut [f32]) {
+    fn wheel_pass<const RAMP: bool>(&mut self, decay: f32, out: &mut [f32]) {
         let n = out.len();
-        let inv_n = F4::splat(1.0 / n as f32);
+        // The releasing sum's step per sample, as a fraction of its level.
+        let step = F4::splat((decay - 1.0) / n as f32);
+        let (h, r) = (&self.gain_held, &self.gain_rel);
         let mut acc = [[0.0f32; 4]; MAX_SEG];
         let acc = &mut acc[..n];
         let quad = |a: &[f32; NW], i: usize| F4::load(a[i..i + 4].try_into().unwrap());
@@ -694,7 +742,7 @@ impl Engine {
         for b in (0..NW).step_by(GROUP) {
             // A group no key taps stands still (the old engine stopped unused
             // wheels too); the worst case, every group, is unchanged.
-            if g0[b..b + GROUP].iter().chain(&g1[b..b + GROUP]).all(|&g| g == 0.0) {
+            if h[b..b + GROUP].iter().chain(&r[b..b + GROUP]).all(|&g| g == 0.0) {
                 continue;
             }
             let mut s = [F4::splat(0.0); 4];
@@ -708,8 +756,8 @@ impl Engine {
                 s[g] = quad(&self.osc_s, w);
                 c[g] = quad(&self.osc_c, w);
                 e[g] = quad(&self.osc_e, w);
-                k[g] = quad(g0, w);
-                dk[g] = (quad(g1, w) - k[g]) * inv_n;
+                k[g] = quad(h, w) + quad(r, w);
+                dk[g] = quad(r, w) * step;
                 lk[g] = quad(&leak, w);
             }
             let mut step = |a: &mut [f32; 4]| {
@@ -774,6 +822,23 @@ fn for_each_unrolled(acc: &mut [[f32; 4]], f: &mut impl FnMut(&mut [f32; 4])) {
     }
     for a in quads.into_remainder() {
         f(a);
+    }
+}
+
+/// Add a key's taps `x` on wheels `taps` into the gain sum `g` and count them
+/// in `refs` (`on`), or take them out. A wheel no key in the sum taps goes
+/// back to exactly zero, so float residue cannot build up and its group can
+/// stand still.
+fn pool(g: &mut [f32; NW], refs: &mut [u8; NW], taps: &[usize; TAPS], x: &[f32; TAPS], on: bool) {
+    for d in 0..TAPS {
+        let w = taps[d];
+        if on {
+            g[w] += x[d];
+            refs[w] += 1;
+        } else {
+            refs[w] -= 1;
+            g[w] = if refs[w] == 0 { 0.0 } else { g[w] - x[d] };
+        }
     }
 }
 

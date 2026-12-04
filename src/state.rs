@@ -4,12 +4,17 @@
 //! little-endian `u32` per parameter. The format is fixed-size and
 //! independent of CPU architecture, so a state saved on one machine loads on
 //! another. Loading a state with a bad magic or an unknown version fails.
+//!
+//! Version 1 has the first sixteen parameters (no percussion source); it
+//! loads with the parameters it lacks at their defaults.
 
-use crate::params::PARAM_COUNT;
+use crate::params::{INFO, PARAM_COUNT};
 
 pub const MAGIC: [u8; 4] = *b"ORG1";
 pub const VERSION: u32 = 2;
 pub const STATE_SIZE: usize = 4 + 4 + 4 * PARAM_COUNT;
+/// Parameters in a version 1 state.
+const V1_PARAMS: usize = 16;
 
 /// Serialize parameters into `out`. Returns the number of bytes written.
 pub fn save(params: &[u32; PARAM_COUNT], out: &mut [u8; STATE_SIZE]) {
@@ -23,18 +28,20 @@ pub fn save(params: &[u32; PARAM_COUNT], out: &mut [u8; STATE_SIZE]) {
 /// Parse parameters from `bytes`. `None` if the magic or version is wrong, or
 /// the slice is too short.
 pub fn load(bytes: &[u8]) -> Option<[u32; PARAM_COUNT]> {
-    if bytes.len() < STATE_SIZE {
-        return None;
-    }
-    if bytes[0..4] != MAGIC {
+    if bytes.len() < 8 || bytes[0..4] != MAGIC {
         return None;
     }
     let version = u32::from_le_bytes(bytes[4..8].try_into().ok()?);
-    if version != VERSION {
+    let count = match version {
+        1 => V1_PARAMS,
+        VERSION => PARAM_COUNT,
+        _ => return None,
+    };
+    if bytes.len() < 8 + 4 * count {
         return None;
     }
-    let mut out = [0u32; PARAM_COUNT];
-    for (i, slot) in out.iter_mut().enumerate() {
+    let mut out = INFO.map(|info| info.default);
+    for (i, slot) in out.iter_mut().take(count).enumerate() {
         *slot = u32::from_le_bytes(bytes[8 + 4 * i..12 + 4 * i].try_into().ok()?);
     }
     Some(out)
@@ -53,6 +60,22 @@ mod tests {
         let mut buf = [0u8; STATE_SIZE];
         save(&params, &mut buf);
         assert_eq!(load(&buf), Some(params));
+    }
+
+    #[test]
+    fn a_version_1_state_loads_with_the_percussion_source_at_its_default() {
+        // A state saved before the percussion source existed: sixteen values.
+        let mut buf = Vec::from(MAGIC);
+        buf.extend(1u32.to_le_bytes());
+        for i in 0..V1_PARAMS as u32 {
+            buf.extend((i + 1).to_le_bytes());
+        }
+        let got = load(&buf).expect("version 1 state rejected");
+        for i in 0..V1_PARAMS {
+            assert_eq!(got[i], i as u32 + 1);
+        }
+        assert_eq!(got[crate::params::PERC_SOURCE], INFO[crate::params::PERC_SOURCE].default);
+        assert_eq!(load(&buf[..buf.len() - 1]), None);
     }
 
     #[test]

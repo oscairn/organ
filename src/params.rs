@@ -14,9 +14,11 @@ pub const PERC_HARMONIC: usize = 10; // 0 = 2nd, 1 = 3rd
 pub const PERC_DECAY: usize = 11; // 0 = fast, 1 = slow
 pub const PERC_LEVEL: usize = 12; // 0 = soft, 1 = normal
 pub const PERC_TRIGGER: usize = 13; // 0 = single, 1 = multi
-pub const PERC_SOURCE: usize = 14; // 0 = the wheel, 1 = a separate oscillator
-pub const VIBRATO: usize = 15;
-pub const VOLUME: usize = 16;
+pub const VIBRATO: usize = 14;
+pub const VOLUME: usize = 15;
+// Added after the first sixteen: a parameter's id is its index and must not
+// move, or host automation and saved states point at the wrong parameter.
+pub const PERC_SOURCE: usize = 16; // 0 = the wheel, 1 = a separate oscillator
 
 pub const VOLUME_MAX: u32 = 1_000_000;
 pub const VIBRATO_MODES: u32 = 6; // V1-V3, C1-C3 (0 = off)
@@ -67,9 +69,9 @@ pub const INFO: [ParamInfo; PARAM_COUNT] = [
     ParamInfo { id: PERC_DECAY as u32, name: "Percussion Decay", min: 0.0, max: 1.0, default: 0, stepped: true },
     ParamInfo { id: PERC_LEVEL as u32, name: "Percussion Level", min: 0.0, max: 1.0, default: 0, stepped: true },
     ParamInfo { id: PERC_TRIGGER as u32, name: "Percussion Trigger", min: 0.0, max: 1.0, default: 0, stepped: true },
-    ParamInfo { id: PERC_SOURCE as u32, name: "Percussion Source", min: 0.0, max: 1.0, default: 0, stepped: true },
     ParamInfo { id: VIBRATO as u32, name: "Vibrato/Chorus", min: 0.0, max: VIBRATO_MODES as f64, default: 0, stepped: true },
     ParamInfo { id: VOLUME as u32, name: "Volume", min: 0.0, max: 1.0, default: 700_000, stepped: false },
+    ParamInfo { id: PERC_SOURCE as u32, name: "Percussion Source", min: 0.0, max: 1.0, default: 0, stepped: true },
 ];
 
 /// The live parameter block. Written by the main thread, read by the audio
@@ -131,5 +133,22 @@ pub fn clamp_raw(id: usize, value: f64) -> u32 {
         clamped.round() as u32
     } else {
         clamped as u32
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parameter_ids_do_not_move() {
+        // The percussion source was inserted at 14, moving vibrato and volume
+        // to new ids: host automation and saved states then set the wrong
+        // parameter. The first sixteen ids are fixed.
+        for (i, info) in INFO.iter().enumerate() {
+            assert_eq!(info.id as usize, i);
+        }
+        assert_eq!(INFO[14].name, "Vibrato/Chorus");
+        assert_eq!(INFO[15].name, "Volume");
+        assert_eq!(INFO[PERC_SOURCE].name, "Percussion Source");
     }
 }

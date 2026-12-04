@@ -27,7 +27,9 @@ and [docs/performance.md](docs/performance.md).
 - **Key click.** A short noise burst on each key-on and each key-off.
 - **Percussion.** Second (4' wheel) or third (2 2/3' wheel) harmonic, fast or
   slow decay, soft or normal level, single- or multi-trigger. While it sounds
-  it takes over the key's 1' drawbar.
+  it takes over the key's 1' drawbar, and it follows the key's release. A
+  sound picks the source: the wheel (in phase with it, the default) or a
+  separate oscillator restarting at phase 0.
 - **Vibrato/chorus.** A delay line swept at the scanner rate (6.9 Hz), V1-V3
   depths, C1-C3 = the vibrato signal mixed with the dry signal.
 - **Note release.** A short release instead of a hard gate, a key-off click,
@@ -35,11 +37,11 @@ and [docs/performance.md](docs/performance.md).
 - **Events.** Note and parameter events are applied at their sample offset, not
   at the start of the block.
 - **Parameters.** All sound-relevant settings are CLAP parameters: nine
-  drawbars (0-8 steps), percussion enable, harmonic, decay, level and trigger,
-  vibrato mode, and volume. `text_to_value` parses the same text
+  drawbars (0-8 steps), percussion enable, harmonic, decay, level, trigger and
+  source, vibrato mode, and volume. `text_to_value` parses the same text
   `value_to_text` writes.
 - **State.** A versioned, fixed-size, little-endian byte format (`ORG1`,
-  version 1, one `u32` per parameter), saved and loaded through `clap.state`.
+  version 2, one `u32` per parameter), saved and loaded through `clap.state`.
   Every value is clamped on load.
 - **Real-time safe.** `process` does no allocation, no locks and no file
   access; the scanner's wavetable, the wheel and percussion oscillators and
@@ -167,6 +169,7 @@ unit (128 frames, 10 keys, all drawbars), Leslie off: 205 µs (with Leslie
 | 2. one gain per wheel, magic circle oscillators, 16 wheels per pass | 2.10 | 2.11 | 7.73 | 0.010 | 19.7 | 20.1 | 125 | 0.108 |
 | 3. explicit NEON/SSE lanes, four samples per loop trip, percussion in lanes, one click noise stream, untapped wheel groups stand still | 1.54 | 2.22 | 2.92 | 0.011 | 12.2 | 17.0 | 37.7 | 0.109 |
 | 4. note events update the gain sums in place; the releasing keys' sum decays as one vector | 1.53 | 2.19 | 2.83 | 0.011 | 12.3 | 16.8 | 35.2 | 0.115 |
+| 5. the fixes of `opt-fixes`: percussion follows the release and comes from the wheel by default | 1.49 | 2.14 | 2.04 | 0.012 | not measured | not measured | not measured | not measured |
 
 Step 1 shows that the per-wheel gain alone makes the cost independent of the
 number of keys but leaves the table oscillator as the bottleneck. Step 2 is

@@ -331,7 +331,7 @@ unsafe extern "C" fn plugin_activate(
     _max: u32,
 ) -> bool {
     let inst = Instance::from_raw(p);
-    inst.engine.activate(sample_rate);
+    inst.engine.activate(sample_rate, &crate::voicing::Voicing::default());
     true
 }
 
@@ -950,7 +950,7 @@ mod tests {
         let mut r = [0.0f32; 64];
         // A reference engine finds the 32-sample block in which the release ends.
         let mut probe = Engine::new();
-        probe.activate(48000.0);
+        probe.activate(48000.0, &crate::voicing::Voicing::default());
         probe.note_on(60, 1.0, 0);
         probe.note_off(60, 0);
         let mut blocks = 0;
@@ -964,7 +964,7 @@ mod tests {
         let host = std::ptr::null();
         let p = unsafe { factory_create(&FACTORY, host, PLUGIN_ID.as_ptr()) };
         let inst = Instance::from_raw(p);
-        inst.engine.activate(48000.0);
+        inst.engine.activate(48000.0, &crate::voicing::Voicing::default());
         inst.note_on(60, 1.0, 0, (11, 0, 0));
         inst.engine.note_off(60, 0);
         let mut ends = Vec::new();

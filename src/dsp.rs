@@ -29,7 +29,7 @@
 
 use crate::simd::F4;
 use crate::params::{Params, PERC_ENABLE, PERC_LEVEL, PERC_TRIGGER, VIBRATO};
-use crate::voicing::{KEY_TAPER, LEAKAGE, WHEEL_LEVEL};
+use crate::voicing::{Voicing, Wave};
 use crate::wheels::{perc_wheel, tap_wheel, wheel_freq, KEY_BASE, KEY_COUNT, WHEEL_COUNT};
 
 pub const KEYS: usize = KEY_COUNT;
@@ -47,17 +47,9 @@ const GROUP: usize = 16;
 /// Longest segment rendered with one gain ramp. A release (30 ms) drawn as
 /// straight lines over 128 samples is within 0.1% of the exponential.
 const MAX_SEG: usize = 128;
-/// True when any wheel leaks its quadrature signal; LEAKAGE is all zero for
-/// now and then the pass skips the cosine term.
-const ANY_LEAKAGE: bool = {
-    let mut any = false;
-    let mut w = 0;
-    while w < WHEEL_COUNT {
-        any |= LEAKAGE[w] != 0.0;
-        w += 1;
-    }
-    any
-};
+/// Points in a band-limited wheel table. The table is read with linear
+/// interpolation; 256 points keep the error of a sine below 1.2e-4.
+const TABLE_POINTS: usize = 256;
 const TAP_AMP: f32 = 1.0 / TAPS as f32;
 
 /// Envelope and phase values below this are set to zero instead of being
@@ -176,10 +168,28 @@ pub struct Engine {
     table: [f32; TABLE_SIZE + 1],
     wheel_inc: [u32; WHEEL_COUNT],
     /// Wheel oscillators (magic circle): the sine, its companion and the
-    /// coefficient 2 sin(w/2).
+    /// coefficient 2 sin(w/2). A wheel on a table leaves these at zero.
     osc_s: [f32; NW],
     osc_c: [f32; NW],
     osc_e: [f32; NW],
+    /// The band-limited single-cycle table of each wheel on a table, and its
+    /// phase. A table wheel keeps the wheel's phase increment.
+    tab: [[f32; TABLE_POINTS + 1]; WHEEL_COUNT],
+    /// The mean of each table wheel's cycle, added to its gain per sample.
+    tab_mean: [f32; WHEEL_COUNT],
+    tab_phase: [u32; WHEEL_COUNT],
+    /// True for a wheel whose waveform is a table.
+    is_table: [bool; WHEEL_COUNT],
+    /// True when any wheel is on a table.
+    any_table: bool,
+    /// True when any wheel leaks its quadrature signal.
+    any_leakage: bool,
+    /// Per-wheel leakage, quadrature.
+    leak: [f32; NW],
+    /// Per-wheel output level.
+    wheel_level: [f32; NW],
+    /// Per-key taper.
+    key_taper: [f32; KEYS],
     /// Sum of the held keys' tap gains per wheel; rebuilt when `gains_dirty`.
     gain_held: [f32; NW],
     gains_dirty: bool,
@@ -260,6 +270,15 @@ impl Engine {
             osc_s: [0.0; NW],
             osc_c: [0.0; NW],
             osc_e: [0.0; NW],
+            tab: [[0.0; TABLE_POINTS + 1]; WHEEL_COUNT],
+            tab_mean: [0.0; WHEEL_COUNT],
+            tab_phase: [0; WHEEL_COUNT],
+            is_table: [false; WHEEL_COUNT],
+            any_table: false,
+            any_leakage: false,
+            leak: [0.0; NW],
+            wheel_level: [0.0; NW],
+            key_taper: [1.0; KEYS],
             gain_held: [0.0; NW],
             gains_dirty: true,
             held_refs: [0; NW],
@@ -303,16 +322,33 @@ impl Engine {
         }
     }
 
-    /// Prepare for a sample rate. Fills the wavetable, the per-wheel phase
-    /// increments, the tap table and the envelope coefficients. Called on the
-    /// main thread before processing starts.
-    pub fn activate(&mut self, sample_rate: f64) {
+    /// Prepare for a sample rate and a voicing. Fills the wavetable, the
+    /// per-wheel phase increments, the tap table, the band-limited tables of
+    /// the wheels on a table and the envelope coefficients. Called on the
+    /// main thread before processing starts; `render` reads only the result.
+    pub fn activate(&mut self, sample_rate: f64, voicing: &Voicing) {
         self.sample_rate = sample_rate;
+        self.any_leakage = voicing.leakage.iter().any(|&l| l != 0.0);
+        self.leak.fill(0.0);
+        self.leak[..WHEEL_COUNT].copy_from_slice(&voicing.leakage);
+        self.wheel_level.fill(0.0);
+        self.wheel_level[..WHEEL_COUNT].copy_from_slice(&voicing.wheel_level);
+        self.key_taper.copy_from_slice(&voicing.key_taper);
+        let mut any_table = false;
+        for w in 0..WHEEL_COUNT {
+            self.is_table[w] = !matches!(voicing.wave[w], Wave::Sine);
+            any_table |= self.is_table[w];
+        }
+        self.any_table = any_table;
         for i in 0..=TABLE_SIZE {
             self.table[i] = (2.0 * std::f64::consts::PI * i as f64 / TABLE_SIZE as f64).sin() as f32;
         }
+        self.tab_mean.fill(0.0);
         for w in 0..WHEEL_COUNT {
             self.wheel_inc[w] = ((wheel_freq(w) / sample_rate) * 4294967296.0) as u32;
+            if let Wave::Cycle(cycle) = &voicing.wave[w] {
+                self.tab_mean[w] = band_limit(cycle, wheel_freq(w), sample_rate, &mut self.tab[w]);
+            }
         }
         for k in 0..KEYS {
             let key = KEY_BASE + k as u8;
@@ -343,11 +379,16 @@ impl Engine {
 
     pub fn reset(&mut self) {
         // Every wheel starts at phase 0: s = 0, and c set so the next sample
-        // is sin(w) (c0 = sin(w) / e).
+        // is sin(w) (c0 = sin(w) / e). A wheel on a table starts its table at
+        // phase 0 and leaves the circle at zero.
         self.osc_s.fill(0.0);
         self.osc_c.fill(0.0);
         self.osc_e.fill(0.0);
+        self.tab_phase.fill(0);
         for w in 0..WHEEL_COUNT {
+            if self.is_table[w] {
+                continue;
+            }
             let om = 2.0 * std::f64::consts::PI * self.wheel_inc[w] as f64 / 4294967296.0;
             let e = 2.0 * (om / 2.0).sin();
             self.osc_e[w] = e as f32;
@@ -812,11 +853,11 @@ impl Engine {
     fn key_taps(&self, k: usize, level: f32) -> ([usize; TAPS], [f32; TAPS]) {
         // While the percussion sounds it takes over the key's 1' drawbar.
         let g8 = if self.perc[k] > 0.0 { 0.0 } else { self.gain_drawbars[8] };
-        let level = level * KEY_TAPER[k];
+        let level = level * self.key_taper[k];
         let mut x = [0.0f32; TAPS];
         for d in 0..TAPS {
             let gd = if d == 8 { g8 } else { self.gain_drawbars[d] };
-            x[d] = gd * level * WHEEL_LEVEL[self.tap[k][d]];
+            x[d] = gd * level * self.wheel_level[self.tap[k][d]];
         }
         (self.tap[k], x)
     }
@@ -866,10 +907,25 @@ impl Engine {
     /// their level at the segment's end (`decay` for the releasing sum,
     /// `gain_perc_end` for the percussion from the wheel).
     ///
-    /// The loops run over fixed `[f32; 4]` lanes so the compiler emits NEON
-    /// (or SSE) without intrinsics; sixteen wheels stay in registers for the
-    /// whole segment.
+    /// A group whose sixteen wheels are all sine oscillators runs the magic
+    /// circle in fixed `[f32; 4]` lanes, so the compiler emits NEON (or SSE)
+    /// without intrinsics and sixteen wheels stay in registers for the whole
+    /// segment. A group with a wheel on a table runs the per-wheel path: the
+    /// table wheels read their band-limited table, the sine wheels step the
+    /// circle. Only a group with a table wheel pays for the table path.
     fn wheel_pass<const RAMP: bool>(&mut self, decay: f32, out: &mut [f32]) {
+        if self.any_table {
+            self.wheel_pass_mixed::<RAMP>(decay, out);
+        } else {
+            self.wheel_pass_circle::<RAMP>(decay, out);
+        }
+    }
+
+    /// The default path: every wheel is a magic circle. Sixteen wheels per
+    /// group in fixed `[f32; 4]` lanes, so the compiler emits NEON (or SSE)
+    /// without intrinsics and sixteen wheels stay in registers for the whole
+    /// segment.
+    fn wheel_pass_circle<const RAMP: bool>(&mut self, decay: f32, out: &mut [f32]) {
         let n = out.len();
         // The sums' steps per sample, as fractions of their levels.
         let step = F4::splat((decay - 1.0) / n as f32);
@@ -878,10 +934,8 @@ impl Engine {
         let mut acc = [[0.0f32; 4]; MAX_SEG];
         let acc = &mut acc[..n];
         let quad = |a: &[f32; NW], i: usize| F4::load(a[i..i + 4].try_into().unwrap());
-        let mut leak = [0.0f32; NW];
-        if ANY_LEAKAGE {
-            leak[..WHEEL_COUNT].copy_from_slice(&LEAKAGE);
-        }
+        let leak = &self.leak;
+        let any_leakage = self.any_leakage;
         for b in (0..NW).step_by(GROUP) {
             // A group no key taps stands still (the old engine stopped unused
             // wheels too); the worst case, every group, is unchanged.
@@ -905,7 +959,7 @@ impl Engine {
             }
             let mut step = |a: &mut [f32; 4]| {
                 circle_step(&mut s, &mut c, &e);
-                let v = |g: usize| if ANY_LEAKAGE { s[g] + lk[g] * c[g] } else { s[g] };
+                let v = |g: usize| if any_leakage { s[g] + lk[g] * c[g] } else { s[g] };
                 let sum = F4::load(a) + ((k[0] * v(0) + k[1] * v(1)) + (k[2] * v(2) + k[3] * v(3)));
                 sum.store(a);
                 if RAMP {
@@ -926,11 +980,113 @@ impl Engine {
         }
     }
 
+    /// A voicing with a wheel on a table: one wheel at a time. A table wheel
+    /// reads its band-limited table; a sine wheel steps the circle. A group
+    /// whose sixteen wheels are all sine still runs the circle path.
+    fn wheel_pass_mixed<const RAMP: bool>(&mut self, decay: f32, out: &mut [f32]) {
+        let n = out.len();
+        let (h, r, pc, pe) = (&self.gain_held, &self.gain_rel, &self.gain_perc, &self.gain_perc_end);
+        let mut acc = [[0.0f32; 4]; MAX_SEG];
+        let acc = &mut acc[..n];
+        let any_leakage = self.any_leakage;
+        let is_table = &self.is_table;
+        for b in (0..NW).step_by(GROUP) {
+            if h[b..b + GROUP].iter().chain(&r[b..b + GROUP]).chain(&pc[b..b + GROUP]).all(|&g| g == 0.0) {
+                continue;
+            }
+            if !(0..GROUP).any(|g| b + g < WHEEL_COUNT && is_table[b + g]) {
+                // No wheel of this group is on a table: the circle path.
+                let mut s = [F4::splat(0.0); 4];
+                let mut c = s;
+                let mut e = s;
+                let mut k = s;
+                let mut dk = s;
+                for g in 0..4 {
+                    let w = b + g * 4;
+                    s[g] = F4::load((&self.osc_s[w..w + 4]).try_into().unwrap());
+                    c[g] = F4::load((&self.osc_c[w..w + 4]).try_into().unwrap());
+                    e[g] = F4::load((&self.osc_e[w..w + 4]).try_into().unwrap());
+                    k[g] = F4::load((&h[w..w + 4]).try_into().unwrap())
+                        + F4::load((&r[w..w + 4]).try_into().unwrap())
+                        + F4::load((&pc[w..w + 4]).try_into().unwrap());
+                    dk[g] = F4::load((&r[w..w + 4]).try_into().unwrap()) * F4::splat((decay - 1.0) / n as f32)
+                        + (F4::load((&pe[w..w + 4]).try_into().unwrap()) - F4::load((&pc[w..w + 4]).try_into().unwrap()))
+                            * F4::splat(1.0 / n as f32);
+                }
+                let mut step = |a: &mut [f32; 4]| {
+                    circle_step(&mut s, &mut c, &e);
+                    let sum = F4::load(a) + ((k[0] * s[0] + k[1] * s[1]) + (k[2] * s[2] + k[3] * s[3]));
+                    sum.store(a);
+                    if RAMP {
+                        for g in 0..4 {
+                            k[g] = k[g] + dk[g];
+                        }
+                    }
+                };
+                for_each_unrolled(acc, &mut step);
+                for g in 0..4 {
+                    let w = b + g * 4;
+                    s[g].store((&mut self.osc_s[w..w + 4]).try_into().unwrap());
+                    c[g].store((&mut self.osc_c[w..w + 4]).try_into().unwrap());
+                }
+                continue;
+            }
+            let mut s = [0.0f32; GROUP];
+            let mut c = [0.0f32; GROUP];
+            let mut k = [0.0f32; GROUP];
+            let mut dk = [0.0f32; GROUP];
+            for g in 0..GROUP {
+                let w = b + g;
+                s[g] = self.osc_s[w];
+                c[g] = self.osc_c[w];
+                // A table wheel's mean is a constant added to its gain; the
+                // sine wheels' mean is zero.
+                k[g] = h[w] + r[w] + pc[w] + if w < WHEEL_COUNT { self.tab_mean[w] } else { 0.0 };
+                dk[g] = r[w] * (decay - 1.0) / n as f32 + (pe[w] - pc[w]) / n as f32;
+            }
+            for i in 0..n {
+                for g in 0..GROUP {
+                    let w = b + g;
+                    let v = if w < WHEEL_COUNT && is_table[w] {
+                        let p = self.tab_phase[w];
+                        self.tab_phase[w] = p.wrapping_add(self.wheel_inc[w]);
+                        let idx = (p >> 24) as usize;
+                        let frac = ((p >> 16) & 0xff) as f32 * (1.0 / 256.0);
+                        let t = &self.tab[w];
+                        t[idx] + frac * (t[idx + 1] - t[idx])
+                    } else {
+                        let cs = c[g] - self.osc_e[w] * s[g];
+                        let sn = s[g] + self.osc_e[w] * cs;
+                        c[g] = cs;
+                        s[g] = sn;
+                        if any_leakage { sn + self.leak[w] * cs } else { sn }
+                    };
+                    // Four wheels per lane; the final reduction is the same
+                    // (a0 + a1) + (a2 + a3).
+                    acc[i][g & 3] += v * k[g];
+                    if RAMP {
+                        k[g] += dk[g];
+                    }
+                }
+            }
+            for g in 0..GROUP {
+                self.osc_s[b + g] = s[g];
+                self.osc_c[b + g] = c[g];
+            }
+        }
+        for (o, a) in out.iter_mut().zip(acc.iter()) {
+            *o = (a[0] + a[1]) + (a[2] + a[3]);
+        }
+    }
+
     /// Pull every wheel back onto its circle, s^2 + c^2 - e s c = 1 - e^2/4
     /// for unit amplitude. Float rounding drifts the amplitude by about 1e-4
     /// in 20 minutes without this; with it the drift stays below 1e-7.
     fn renormalise(&mut self) {
         for w in 0..NW {
+            if w < WHEEL_COUNT && self.is_table[w] {
+                continue;
+            }
             let (s, c, e) = (self.osc_s[w], self.osc_c[w], self.osc_e[w]);
             let want = 1.0 - e * e * 0.25;
             let have = s * s + c * c - e * s * c;
@@ -984,6 +1140,52 @@ fn pool(g: &mut [f32; NW], refs: &mut [u8; NW], taps: &[usize; TAPS], x: &[f32; 
     }
 }
 
+/// Band-limit one cycle of `freq` for `sample_rate` into `out`.
+///
+/// The cycle is one period of the wheel, so its harmonic `k` is at `k * freq`.
+/// Every harmonic at or above 0.45 times the sample rate is dropped; the rest
+/// are resampled to `TABLE_POINTS` points. A wheel whose fundamental is
+/// already that high keeps only the mean.
+///
+/// The table stores the cycle's harmonics above the mean, so a table wheel
+/// starts at the circle's first sample (the circle writes `sin(w)` after its
+/// first step). `band_limit` returns the mean; the engine adds it to the
+/// wheel's gain once per sample, the same way the circle's own offset is part
+/// of its state.
+fn band_limit(cycle: &[f32], freq: f64, sample_rate: f64, out: &mut [f32; TABLE_POINTS + 1]) -> f32 {
+    let n = cycle.len();
+    if n == 0 {
+        out.fill(0.0);
+        return 0.0;
+    }
+    let kmax = ((0.45 * sample_rate / freq).floor() as usize).min(n / 2);
+    let mut a = [0.0f64; TABLE_POINTS + 1];
+    let mut b = [0.0f64; TABLE_POINTS + 1];
+    for k in 0..=kmax {
+        let (mut re, mut im) = (0.0f64, 0.0f64);
+        for (i, &x) in cycle.iter().enumerate() {
+            let p = 2.0 * std::f64::consts::PI * (k * i) as f64 / n as f64;
+            re += x as f64 * p.cos();
+            im -= x as f64 * p.sin();
+        }
+        // A real signal's k-th harmonic is 2*Re(c_k) cos - 2*Im(c_k) sin,
+        // except the Nyquist bin of an even cycle, which is not doubled.
+        let scale = if k == 0 || (n % 2 == 0 && k == n / 2) { 1.0 } else { 2.0 };
+        a[k] = scale * re / n as f64;
+        b[k] = -scale * im / n as f64;
+    }
+    let mean = a[0];
+    for (m, o) in out.iter_mut().enumerate() {
+        let p = 2.0 * std::f64::consts::PI * m as f64 / TABLE_POINTS as f64;
+        let mut v = 0.0;
+        for k in 1..=kmax {
+            v += a[k] * (k as f64 * p).cos() + b[k] * (k as f64 * p).sin();
+        }
+        *o = v as f32;
+    }
+    mean as f32
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -991,8 +1193,97 @@ mod tests {
 
     fn engine() -> Engine {
         let mut e = Engine::new();
-        e.activate(48000.0);
+        e.activate(48000.0, &Voicing::default());
         e
+    }
+
+    /// A sine cycle as a single-cycle table input.
+    fn sine_cycle() -> Vec<f32> {
+        (0..256)
+            .map(|i| (2.0 * std::f64::consts::PI * i as f64 / 256.0).sin() as f32)
+            .collect()
+    }
+
+    #[test]
+    fn a_table_wheel_given_a_sine_cycle_matches_the_circle_path() {
+        // A wheel on a table with a sine cycle must sound the circle path:
+        // the same frequency and phase, within the table's interpolation
+        // error (a 256-point table of a sine is within 1.2e-4 of it).
+        let wheel = crate::wheels::tap_wheel(60, 2);
+        let mut v = Voicing::default();
+        v.wave[wheel] = Wave::Cycle(sine_cycle());
+        let mut table = engine();
+        table.activate(48000.0, &v);
+        let p = only_drawbar(2);
+        table.note_on(60, 1.0, 0);
+        let a = render(&mut table, &p, 8192);
+        // Both paths start at phase 0 and step by the same increment. The
+        // table is the band-limited cycle with its mean removed and the mean
+        // added to the gain, so the samples must match within the table's
+        // interpolation error (a 256-point table of a sine is within 1.2e-4
+        // of it) and the circle's own rounding (about 1e-4 after 20 minutes,
+        // 8192 samples here). The stated tolerance is 2% of the peak.
+        let mut circle = engine();
+        circle.note_on(60, 1.0, 0);
+        let b = render(&mut circle, &p, 8192);
+        let peak = b.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+        let worst = a.iter().zip(&b).fold(0.0f32, |m, (x, y)| m.max((x - y).abs()));
+        assert!(worst < 2e-2 * peak, "table sine differs from the circle by {worst} (peak {peak})");
+    }
+
+    #[test]
+    fn a_table_wheel_shows_the_third_harmonic_at_three_times_the_wheel_frequency() {
+        // The cycle is a sine plus half a third harmonic. The table is one
+        // period of the wheel, so the third harmonic must come out at three
+        // times the wheel's frequency, not at some other partial.
+        let wheel = crate::wheels::tap_wheel(36, 2);
+        let f = crate::wheels::wheel_freq(wheel);
+        let cycle: Vec<f32> = (0..256)
+            .map(|i| {
+                let p = 2.0 * std::f64::consts::PI * i as f64 / 256.0;
+                (p.sin() + 0.5 * (3.0 * p).sin()) as f32
+            })
+            .collect();
+        let mut v = Voicing::default();
+        v.wave[wheel] = Wave::Cycle(cycle);
+        let mut e = engine();
+        e.activate(48000.0, &v);
+        let p = only_drawbar(2);
+        e.note_on(36, 1.0, 0);
+        let l = render(&mut e, &p, 8192);
+        let at1 = energy_at(&l, f);
+        let at2 = energy_at(&l, 2.0 * f);
+        let at3 = energy_at(&l, 3.0 * f);
+        assert!(at3 > 0.05 * at1, "no third harmonic: {at3} vs {at1}");
+        assert!(at3 > 4.0 * at2, "third harmonic not above the second: {at3} vs {at2}");
+    }
+
+    #[test]
+    fn a_cycle_with_harmonics_above_nyquist_adds_no_energy_above_045_sample_rate() {
+        // Wheel 87 is the highest wheel a key can tap (key 96, 2 2/3'). Its
+        // fundamental is about 6.6 kHz, so the fourth harmonic is above
+        // 0.45 * 48 kHz = 21.6 kHz and must be dropped; the third is below it
+        // and must stay.
+        let wheel = crate::wheels::tap_wheel(96, 4);
+        let f = crate::wheels::wheel_freq(wheel);
+        let cycle: Vec<f32> = (0..256)
+            .map(|i| {
+                let p = 2.0 * std::f64::consts::PI * i as f64 / 256.0;
+                (1..=8).map(|k| (k as f64) * (k as f64 * p).sin()).sum::<f64>() as f32
+            })
+            .collect();
+        let mut v = Voicing::default();
+        v.wave[wheel] = Wave::Cycle(cycle);
+        let mut e = engine();
+        e.activate(48000.0, &v);
+        let p = only_drawbar(4);
+        e.note_on(96, 1.0, 0);
+        let l = render(&mut e, &p, 8192);
+        let at1 = energy_at(&l, f);
+        let at3 = energy_at(&l, 3.0 * f);
+        let at4 = energy_at(&l, 4.0 * f);
+        assert!(at3 > 0.01 * at1, "the third harmonic was dropped: {at3} vs {at1}");
+        assert!(at4 < 1e-3 * at1, "energy above 0.45 sample rate: {at4} vs {at1}");
     }
 
     fn render(e: &mut Engine, p: &Params, frames: usize) -> Vec<f32> {

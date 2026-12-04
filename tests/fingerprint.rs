@@ -24,7 +24,7 @@ fn checksum(samples: &[f32]) -> u64 {
 #[test]
 fn default_sound_fingerprint() {
     let mut engine = Engine::new();
-    engine.activate(48000.0);
+    engine.activate(48000.0, &oscairn_organ::voicing::Voicing::default());
     let mut params = Params::new();
     for d in 0..9 {
         params.set(d, 8);

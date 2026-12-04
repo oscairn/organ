@@ -6,7 +6,7 @@
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
-pub const PARAM_COUNT: usize = 17;
+pub const PARAM_COUNT: usize = 18;
 
 pub const DRAWBAR_BASE: usize = 0;
 pub const PERC_ENABLE: usize = 9;
@@ -19,6 +19,9 @@ pub const VOLUME: usize = 15;
 // Added after the first sixteen: a parameter's id is its index and must not
 // move, or host automation and saved states point at the wrong parameter.
 pub const PERC_SOURCE: usize = 16; // 0 = the wheel, 1 = a separate oscillator
+// The generator type: 0 = tonewheel, 1 = transistor. States saved before it
+// existed load as tonewheel.
+pub const GENERATOR: usize = 17;
 
 pub const VOLUME_MAX: u32 = 1_000_000;
 pub const VIBRATO_MODES: u32 = 6; // V1-V3, C1-C3 (0 = off)
@@ -72,6 +75,7 @@ pub const INFO: [ParamInfo; PARAM_COUNT] = [
     ParamInfo { id: VIBRATO as u32, name: "Vibrato/Chorus", min: 0.0, max: VIBRATO_MODES as f64, default: 0, stepped: true },
     ParamInfo { id: VOLUME as u32, name: "Volume", min: 0.0, max: 1.0, default: 700_000, stepped: false },
     ParamInfo { id: PERC_SOURCE as u32, name: "Percussion Source", min: 0.0, max: 1.0, default: 0, stepped: true },
+    ParamInfo { id: GENERATOR as u32, name: "Generator Type", min: 0.0, max: 1.0, default: 0, stepped: true },
 ];
 
 /// The live parameter block. Written by the main thread, read by the audio

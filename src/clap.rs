@@ -1,0 +1,572 @@
+//! CLAP plugin wrapper.
+//!
+//! The C ABI is the only thing in this file; the engine, parameters and state
+//! live in their own modules. The host owns the `clap_plugin` struct: it is
+//! boxed whole at `create_plugin`, `plugin_data` points at the `Instance` data
+//! beside it, and `destroy` frees the box.
+
+use std::ffi::{c_char, c_void, CStr};
+
+use clap_sys::events::*;
+use clap_sys::ext::audio_ports::*;
+use clap_sys::ext::note_ports::*;
+use clap_sys::ext::params::*;
+use clap_sys::ext::render::*;
+use clap_sys::ext::state::*;
+use clap_sys::ext::tail::*;
+use clap_sys::factory::plugin_factory::*;
+use clap_sys::host::clap_host;
+use clap_sys::id::{clap_id, CLAP_INVALID_ID};
+use clap_sys::plugin::*;
+use clap_sys::plugin_features::*;
+use clap_sys::process::*;
+use clap_sys::stream::*;
+use clap_sys::string_sizes::{CLAP_NAME_SIZE, CLAP_PATH_SIZE};
+use clap_sys::version::CLAP_VERSION;
+
+use crate::dsp::Engine;
+use crate::params::{Params, INFO, PARAM_COUNT};
+use crate::state;
+
+const ID: &CStr = c"org.oscairn.organ";
+
+static DESCRIPTOR: clap_plugin_descriptor = clap_plugin_descriptor {
+    clap_version: CLAP_VERSION,
+    id: ID.as_ptr(),
+    name: c"Organ".as_ptr(),
+    vendor: c"Oscairn".as_ptr(),
+    url: c"".as_ptr(),
+    manual_url: c"".as_ptr(),
+    support_url: c"".as_ptr(),
+    version: c"0.1.0".as_ptr(),
+    description: c"Tonewheel organ".as_ptr(),
+    features: FEATURES.0.as_ptr(),
+};
+
+struct Features([*const c_char; 3]);
+unsafe impl Sync for Features {}
+static FEATURES: Features = Features([
+    CLAP_PLUGIN_FEATURE_INSTRUMENT.as_ptr(),
+    CLAP_PLUGIN_FEATURE_SYNTHESIZER.as_ptr(),
+    std::ptr::null(),
+]);
+
+struct Instance {
+    api: clap_plugin,
+    engine: Engine,
+    params: Params,
+    processing: bool,
+}
+
+impl Instance {
+    fn from_raw(plugin: *const clap_plugin) -> &'static mut Instance {
+        // The clap_plugin is the first field of the box; plugin_data points at
+        // the Instance itself.
+        unsafe {
+            let data = (*plugin).plugin_data as *mut Instance;
+            &mut *data
+        }
+    }
+}
+
+unsafe extern "C" fn entry_init(_path: *const c_char) -> bool {
+    true
+}
+
+unsafe extern "C" fn entry_deinit() {}
+
+unsafe extern "C" fn entry_get_factory(id: *const c_char) -> *const c_void {
+    if id.is_null() {
+        return std::ptr::null();
+    }
+    let id = unsafe { CStr::from_ptr(id) };
+    if id == CLAP_PLUGIN_FACTORY_ID {
+        return &FACTORY as *const clap_plugin_factory as *const c_void;
+    }
+    std::ptr::null()
+}
+
+static FACTORY: clap_plugin_factory = clap_plugin_factory {
+    get_plugin_count: Some(factory_count),
+    get_plugin_descriptor: Some(factory_descriptor),
+    create_plugin: Some(factory_create),
+};
+
+unsafe extern "C" fn factory_count(_f: *const clap_plugin_factory) -> u32 {
+    1
+}
+
+unsafe extern "C" fn factory_descriptor(
+    _f: *const clap_plugin_factory,
+    index: u32,
+) -> *const clap_plugin_descriptor {
+    if index == 0 {
+        &DESCRIPTOR
+    } else {
+        std::ptr::null()
+    }
+}
+
+unsafe extern "C" fn factory_create(
+    _f: *const clap_plugin_factory,
+    host: *const clap_host,
+    id: *const c_char,
+) -> *const clap_plugin {
+    if id.is_null() || CStr::from_ptr(id) != ID {
+        return std::ptr::null();
+    }
+    let host = host as *mut clap_host;
+    let instance = Box::new(Instance {
+        api: clap_plugin {
+            desc: &DESCRIPTOR,
+            plugin_data: std::ptr::null_mut(),
+            init: Some(plugin_init),
+            destroy: Some(plugin_destroy),
+            activate: Some(plugin_activate),
+            deactivate: Some(plugin_deactivate),
+            start_processing: Some(plugin_start_processing),
+            stop_processing: Some(plugin_stop_processing),
+            reset: Some(plugin_reset),
+            process: Some(plugin_process),
+            get_extension: Some(plugin_get_extension),
+            on_main_thread: Some(plugin_on_main_thread),
+        },
+        engine: Engine::new(),
+        params: Params::new(),
+        processing: false,
+    });
+    let mut instance = instance;
+    instance.api.plugin_data = &mut *instance as *mut Instance as *mut c_void;
+    // Keep the host pointer reachable for extensions that need it.
+    let _ = host;
+    Box::into_raw(instance) as *const clap_plugin
+}
+
+unsafe extern "C" fn plugin_init(_p: *const clap_plugin) -> bool {
+    true
+}
+
+unsafe extern "C" fn plugin_destroy(p: *const clap_plugin) {
+    if !p.is_null() {
+        drop(Box::from_raw(p as *mut Instance));
+    }
+}
+
+unsafe extern "C" fn plugin_activate(
+    p: *const clap_plugin,
+    sample_rate: f64,
+    _min: u32,
+    _max: u32,
+) -> bool {
+    let inst = Instance::from_raw(p);
+    inst.engine.activate(sample_rate);
+    true
+}
+
+unsafe extern "C" fn plugin_deactivate(_p: *const clap_plugin) {}
+
+unsafe extern "C" fn plugin_start_processing(p: *const clap_plugin) -> bool {
+    Instance::from_raw(p).processing = true;
+    true
+}
+
+unsafe extern "C" fn plugin_stop_processing(p: *const clap_plugin) {
+    Instance::from_raw(p).processing = false;
+}
+
+unsafe extern "C" fn plugin_reset(p: *const clap_plugin) {
+    Instance::from_raw(p).engine.reset();
+}
+
+unsafe extern "C" fn plugin_on_main_thread(_p: *const clap_plugin) {}
+
+unsafe extern "C" fn plugin_process(p: *const clap_plugin, process: *const clap_process) -> clap_process_status {
+    let inst = Instance::from_raw(p);
+    if !inst.processing {
+        return CLAP_PROCESS_SLEEP;
+    }
+    let proc = unsafe { &*process };
+    let events = proc.in_events;
+    if !events.is_null() {
+        let in_events = unsafe { &*events };
+        let count = in_events.size.unwrap()(events);
+        for i in 0..count {
+            let header = (in_events.get.unwrap())(events, i);
+            if header.is_null() {
+                continue;
+            }
+            let ty = unsafe { (*header).type_ };
+            if ty == CLAP_EVENT_NOTE_ON {
+                let e = unsafe { &*(header as *const clap_event_note) };
+                inst.engine.note_on(e.key as u8, e.velocity, &inst.params);
+            } else if ty == CLAP_EVENT_NOTE_OFF || ty == CLAP_EVENT_NOTE_CHOKE {
+                let e = unsafe { &*(header as *const clap_event_note) };
+                inst.engine.note_off(e.key as u8);
+            } else if ty == CLAP_EVENT_PARAM_VALUE {
+                let e = unsafe { &*(header as *const clap_event_param_value) };
+                set_param(inst, e.param_id, e.value);
+            } else if ty == CLAP_EVENT_MIDI {
+                let e = unsafe { &*(header as *const clap_event_midi) };
+                let status = e.data[0] & 0xF0;
+                let key = e.data[1] & 0x7F;
+                if status == 0x90 && e.data[2] > 0 {
+                    inst.engine.note_on(key, e.data[2] as f64 / 127.0, &inst.params);
+                } else if status == 0x80 || (status == 0x90 && e.data[2] == 0) {
+                    inst.engine.note_off(key);
+                }
+            }
+        }
+    }
+
+    let frames = proc.frames_count as usize;
+    let outputs = proc.audio_outputs;
+    if outputs.is_null() || proc.audio_outputs_count == 0 {
+        return CLAP_PROCESS_SLEEP;
+    }
+    let out = unsafe { &*outputs };
+    if out.channel_count < 2 || out.data32.is_null() {
+        return CLAP_PROCESS_SLEEP;
+    }
+    let left = unsafe { *out.data32.add(0) };
+    let right = unsafe { *out.data32.add(1) };
+    if left.is_null() || right.is_null() {
+        return CLAP_PROCESS_SLEEP;
+    }
+    let left = unsafe { std::slice::from_raw_parts_mut(left, frames) };
+    let right = unsafe { std::slice::from_raw_parts_mut(right, frames) };
+    inst.engine.render(&inst.params, left, right);
+    CLAP_PROCESS_CONTINUE
+}
+
+fn set_param(inst: &mut Instance, id: clap_id, value: f64) {
+    if id < PARAM_COUNT as u32 {
+        let v = if id == crate::params::VOLUME as u32 {
+            (value.clamp(0.0, 1.0) * crate::params::VOLUME_MAX as f64) as u32
+        } else {
+            let info = &INFO[id as usize];
+            let clamped = value.clamp(info.min, info.max);
+            if info.stepped {
+                clamped.round() as u32
+            } else {
+                clamped as u32
+            }
+        };
+        inst.params.set(id as usize, v);
+    }
+}
+
+unsafe extern "C" fn plugin_get_extension(p: *const clap_plugin, id: *const c_char) -> *const c_void {
+    if id.is_null() {
+        return std::ptr::null();
+    }
+    let id = unsafe { CStr::from_ptr(id) };
+    if id == CLAP_EXT_PARAMS {
+        return &PARAMS_EXT as *const clap_plugin_params as *const c_void;
+    }
+    if id == CLAP_EXT_STATE {
+        return &STATE_EXT as *const clap_plugin_state as *const c_void;
+    }
+    if id == CLAP_EXT_AUDIO_PORTS {
+        return &AUDIO_PORTS_EXT as *const clap_plugin_audio_ports as *const c_void;
+    }
+    if id == CLAP_EXT_NOTE_PORTS {
+        return &NOTE_PORTS_EXT as *const clap_plugin_note_ports as *const c_void;
+    }
+    if id == CLAP_EXT_TAIL {
+        return &TAIL_EXT as *const clap_plugin_tail as *const c_void;
+    }
+    if id == CLAP_EXT_RENDER {
+        return &RENDER_EXT as *const clap_plugin_render as *const c_void;
+    }
+    let _ = p;
+    std::ptr::null()
+}
+
+static PARAMS_EXT: clap_plugin_params = clap_plugin_params {
+    count: Some(params_count),
+    get_info: Some(params_get_info),
+    get_value: Some(params_get_value),
+    value_to_text: Some(params_value_to_text),
+    text_to_value: Some(params_text_to_value),
+    flush: Some(params_flush),
+};
+
+unsafe extern "C" fn params_count(_p: *const clap_plugin) -> u32 {
+    PARAM_COUNT as u32
+}
+
+unsafe extern "C" fn params_get_info(
+    _p: *const clap_plugin,
+    index: u32,
+    out: *mut clap_param_info,
+) -> bool {
+    if out.is_null() || index as usize >= PARAM_COUNT {
+        return false;
+    }
+    let info = &INFO[index as usize];
+    unsafe {
+        (*out).id = info.id;
+        (*out).flags = if info.stepped {
+            CLAP_PARAM_IS_STEPPED | CLAP_PARAM_IS_AUTOMATABLE
+        } else {
+            CLAP_PARAM_IS_AUTOMATABLE
+        };
+        (*out).cookie = std::ptr::null_mut();
+        let name = info.name.as_bytes();
+        let n = name.len().min(CLAP_NAME_SIZE - 1);
+        for i in 0..n {
+            (*out).name[i] = name[i] as c_char;
+        }
+        (*out).name[n] = 0;
+        for i in 0..CLAP_PATH_SIZE {
+            (*out).module[i] = 0;
+        }
+        (*out).min_value = info.min;
+        (*out).max_value = info.max;
+        (*out).default_value = info.default as f64
+            / if info.id == crate::params::VOLUME as u32 {
+                crate::params::VOLUME_MAX as f64
+            } else {
+                1.0
+            };
+    }
+    true
+}
+
+unsafe extern "C" fn params_get_value(
+    p: *const clap_plugin,
+    id: clap_id,
+    out: *mut f64,
+) -> bool {
+    if out.is_null() || id as usize >= PARAM_COUNT {
+        return false;
+    }
+    let inst = Instance::from_raw(p);
+    let raw = inst.params.get(id as usize);
+    let value = if id == crate::params::VOLUME as u32 {
+        raw as f64 / crate::params::VOLUME_MAX as f64
+    } else {
+        raw as f64
+    };
+    unsafe { *out = value };
+    true
+}
+
+unsafe extern "C" fn params_value_to_text(
+    _p: *const clap_plugin,
+    id: clap_id,
+    value: f64,
+    out: *mut c_char,
+    cap: u32,
+) -> bool {
+    if out.is_null() || cap == 0 {
+        return false;
+    }
+    let text = if id == crate::params::VOLUME as u32 {
+        format!("{:.0}%", value * 100.0)
+    } else if id >= crate::params::PERC_ENABLE as u32 && id <= crate::params::PERC_TRIGGER as u32 {
+        let names = [
+            ["2nd", "3rd"],
+            ["Fast", "Slow"],
+            ["Soft", "Normal"],
+            ["Single", "Multi"],
+        ];
+        let idx = (id - crate::params::PERC_ENABLE as u32 - 1) as usize;
+        names[idx][(value.round() as usize).min(1)].to_string()
+    } else if id == crate::params::VIBRATO as u32 {
+        ["Off", "V1", "V2", "V3", "C1", "C2", "C3"][(value.round() as usize).min(6)].to_string()
+    } else {
+        format!("{}", value.round() as i32)
+    };
+    let bytes = text.as_bytes();
+    let n = bytes.len().min(cap as usize - 1);
+    unsafe {
+        for i in 0..n {
+            *out.add(i) = bytes[i] as c_char;
+        }
+        *out.add(n) = 0;
+    }
+    true
+}
+
+unsafe extern "C" fn params_text_to_value(
+    _p: *const clap_plugin,
+    _id: clap_id,
+    _text: *const c_char,
+    out: *mut f64,
+) -> bool {
+    if out.is_null() {
+        return false;
+    }
+    unsafe { *out = 0.0 };
+    true
+}
+
+unsafe extern "C" fn params_flush(
+    p: *const clap_plugin,
+    in_: *const clap_input_events,
+    _out: *const clap_output_events,
+) {
+    let inst = Instance::from_raw(p);
+    if in_.is_null() {
+        return;
+    }
+    let in_events = unsafe { &*in_ };
+    let count = (in_events.size.unwrap())(in_);
+    for i in 0..count {
+        let header = (in_events.get.unwrap())(in_, i);
+        if !header.is_null() && unsafe { (*header).type_ } == CLAP_EVENT_PARAM_VALUE {
+            let e = unsafe { &*(header as *const clap_event_param_value) };
+            set_param(inst, e.param_id, e.value);
+        }
+    }
+}
+
+static STATE_EXT: clap_plugin_state = clap_plugin_state {
+    save: Some(state_save),
+    load: Some(state_load),
+};
+
+unsafe extern "C" fn state_save(p: *const clap_plugin, stream: *const clap_ostream) -> bool {
+    if stream.is_null() {
+        return false;
+    }
+    let inst = Instance::from_raw(p);
+    let mut raw = [0u32; PARAM_COUNT];
+    for i in 0..PARAM_COUNT {
+        raw[i] = inst.params.get(i);
+    }
+    let mut buf = [0u8; state::STATE_SIZE];
+    state::save(&raw, &mut buf);
+    let out = unsafe { &*stream };
+    let write = out.write.unwrap();
+    let written = unsafe { write(stream, buf.as_ptr() as *const c_void, buf.len() as u64) };
+    written == buf.len() as i64
+}
+
+unsafe extern "C" fn state_load(p: *const clap_plugin, stream: *const clap_istream) -> bool {
+    if stream.is_null() {
+        return false;
+    }
+    let inst = Instance::from_raw(p);
+    let mut buf = [0u8; state::STATE_SIZE];
+    let in_ = unsafe { &*stream };
+    let read = in_.read.unwrap();
+    let got = unsafe { read(stream, buf.as_mut_ptr() as *mut c_void, buf.len() as u64) };
+    if got != buf.len() as i64 {
+        return false;
+    }
+    let Some(raw) = state::load(&buf) else {
+        return false;
+    };
+    for (i, &v) in raw.iter().enumerate() {
+        inst.params.set(i, v);
+    }
+    true
+}
+
+static AUDIO_PORTS_EXT: clap_plugin_audio_ports = clap_plugin_audio_ports {
+    count: Some(audio_ports_count),
+    get: Some(audio_ports_get),
+};
+
+unsafe extern "C" fn audio_ports_count(_p: *const clap_plugin, is_input: bool) -> u32 {
+    if is_input {
+        0
+    } else {
+        1
+    }
+}
+
+unsafe extern "C" fn audio_ports_get(
+    _p: *const clap_plugin,
+    index: u32,
+    is_input: bool,
+    out: *mut clap_audio_port_info,
+) -> bool {
+    if is_input || index != 0 || out.is_null() {
+        return false;
+    }
+    unsafe {
+        *out = clap_audio_port_info {
+            id: 0,
+            name: [0; CLAP_NAME_SIZE],
+            flags: CLAP_AUDIO_PORT_IS_MAIN,
+            channel_count: 2,
+            port_type: CLAP_PORT_STEREO.as_ptr(),
+            in_place_pair: CLAP_INVALID_ID,
+        };
+        let name = b"Main";
+        for i in 0..name.len() {
+            (*out).name[i] = name[i] as c_char;
+        }
+    }
+    true
+}
+
+static NOTE_PORTS_EXT: clap_plugin_note_ports = clap_plugin_note_ports {
+    count: Some(note_ports_count),
+    get: Some(note_ports_get),
+};
+
+unsafe extern "C" fn note_ports_count(_p: *const clap_plugin, is_input: bool) -> u32 {
+    if is_input {
+        1
+    } else {
+        0
+    }
+}
+
+unsafe extern "C" fn note_ports_get(
+    _p: *const clap_plugin,
+    index: u32,
+    is_input: bool,
+    out: *mut clap_note_port_info,
+) -> bool {
+    if !is_input || index != 0 || out.is_null() {
+        return false;
+    }
+    unsafe {
+        *out = clap_note_port_info {
+            id: 0,
+            supported_dialects: CLAP_NOTE_DIALECT_CLAP | CLAP_NOTE_DIALECT_MIDI,
+            preferred_dialect: CLAP_NOTE_DIALECT_CLAP,
+            name: [0; CLAP_NAME_SIZE],
+        };
+        let name = b"Notes";
+        for i in 0..name.len() {
+            (*out).name[i] = name[i] as c_char;
+        }
+    }
+    true
+}
+
+static TAIL_EXT: clap_plugin_tail = clap_plugin_tail {
+    get: Some(tail_get),
+};
+
+unsafe extern "C" fn tail_get(_p: *const clap_plugin) -> u32 {
+    0
+}
+
+static RENDER_EXT: clap_plugin_render = clap_plugin_render {
+    has_hard_realtime_requirement: Some(render_hard_realtime),
+    set: Some(render_set),
+};
+
+unsafe extern "C" fn render_hard_realtime(_p: *const clap_plugin) -> bool {
+    false
+}
+
+unsafe extern "C" fn render_set(p: *const clap_plugin, _mode: clap_plugin_render_mode) -> bool {
+    let _ = Instance::from_raw(p);
+    true
+}
+
+#[no_mangle]
+pub static clap_entry: clap_sys::entry::clap_plugin_entry = clap_sys::entry::clap_plugin_entry {
+    clap_version: CLAP_VERSION,
+    init: Some(entry_init),
+    deinit: Some(entry_deinit),
+    get_factory: Some(entry_get_factory),
+};

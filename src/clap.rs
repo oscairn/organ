@@ -66,8 +66,16 @@ struct Instance {
     processing: bool,
     /// Last value sent to the host in a parameter flush output.
     last_flushed: [u32; PARAM_COUNT],
-    /// The note-on address (note_id, port, channel) per key, echoed in its NOTE_END.
-    note_addr: [(i32, i16, i16); 128],
+    /// Bit i set while parameter i was set by the host and the engine has not
+    /// applied it yet; the value is recorded as reported after the render.
+    host_params: u32,
+    /// The note-on addresses (note_id, port, channel) a key is still holding,
+    /// oldest first, and how many. A key struck again keeps both: the host
+    /// matches NOTE_END by note id, so each note-on must be answered. The
+    /// last field is the note-on's sample offset in this block (0 once the
+    /// block is over).
+    note_pending: [[(i32, i16, i16, u32); 4]; 128],
+    note_pending_count: [u8; 128],
     /// Note-ons outside the organ's keys, answered with an immediate NOTE_END.
     unplayed: [(u32, u8); 32],
     unplayed_count: usize,
@@ -76,7 +84,16 @@ struct Instance {
 impl Instance {
     fn note_on(&mut self, key: u8, velocity: f64, time: u32, addr: (i32, i16, i16)) {
         let key = key & 0x7F;
-        self.note_addr[key as usize] = addr;
+        let pending = &mut self.note_pending[key as usize];
+        let count = self.note_pending_count[key as usize] as usize;
+        if count == pending.len() {
+            // A fifth note-on on one key drops the oldest address.
+            pending.copy_within(1.., 0);
+            self.note_pending_count[key as usize] = pending.len() as u8 - 1;
+        }
+        let count = self.note_pending_count[key as usize] as usize;
+        pending[count] = (addr.0, addr.1, addr.2, time);
+        self.note_pending_count[key as usize] = count as u8 + 1;
         let k = key.wrapping_sub(crate::dsp::KEY_LOW) as usize;
         if k >= crate::dsp::KEYS {
             if self.unplayed_count < self.unplayed.len() {
@@ -88,8 +105,8 @@ impl Instance {
         self.engine.note_on(key, velocity, time);
     }
 
-    fn note_end(&self, time: u32, key: u8) -> clap_event_note {
-        let (note_id, port_index, channel) = self.note_addr[key as usize];
+    fn note_end(addr: (i32, i16, i16), time: u32, key: u8) -> clap_event_note {
+        let (note_id, port_index, channel) = addr;
         clap_event_note {
             header: clap_event_header {
                 size: std::mem::size_of::<clap_event_note>() as u32,
@@ -103,6 +120,99 @@ impl Instance {
             channel,
             key: key as i16,
             velocity: 0.0,
+        }
+    }
+
+    /// Report every key whose release reached silence, and every note-on
+    /// outside the organ's keys, as NOTE_END events. A key struck more than
+    /// once gets one NOTE_END per note-on, oldest first.
+    fn for_each_note_end(&mut self, mut f: impl FnMut(clap_event_note)) {
+        for i in 0..self.unplayed_count {
+            let (time, key) = self.unplayed[i];
+            let addr = Self::pending_pop(&mut self.note_pending, &mut self.note_pending_count, key);
+            f(Self::note_end(addr, time, key));
+        }
+        self.unplayed_count = 0;
+        let ended = self.engine.take_ended();
+        for i in 0..ended.len() {
+            let (time, k) = ended[i];
+            // The engine reports the key index; the pending note-ons are
+            // indexed by MIDI key.
+            let key = k + crate::dsp::KEY_LOW;
+            // A note-on after the silence in the same block started a new
+            // sound: it stays pending until that one ends.
+            let count = self.note_pending_count[key as usize] as usize;
+            let before = self.note_pending[key as usize][..count].iter().filter(|a| a.3 <= time).count();
+            for _ in 0..before {
+                let addr = Self::pending_pop(&mut self.note_pending, &mut self.note_pending_count, key);
+                f(Self::note_end(addr, time, key));
+            }
+        }
+        // The next block's offsets start again at 0: every pending note-on
+        // is now before them.
+        for (pending, &count) in self.note_pending.iter_mut().zip(&self.note_pending_count) {
+            for a in &mut pending[..count as usize] {
+                a.3 = 0;
+            }
+        }
+    }
+
+    /// Remove and return the oldest note-on address a key is still holding.
+    /// `(-1, -1, -1)` when the key holds none (more than four note-ons of one
+    /// key in a block: the oldest was dropped).
+    fn pending_pop(
+        pending: &mut [[(i32, i16, i16, u32); 4]; 128],
+        counts: &mut [u8; 128],
+        key: u8,
+    ) -> (i32, i16, i16) {
+        let count = counts[key as usize] as usize;
+        if count == 0 {
+            return (-1, -1, -1);
+        }
+        let (id, port, channel, _) = pending[key as usize][0];
+        pending[key as usize].copy_within(1..count, 0);
+        counts[key as usize] = (count - 1) as u8;
+        (id, port, channel)
+    }
+
+    /// The value to report to the host for parameter `i`, or `None` when the
+    /// stored value is the one the host last set. Host events and a state load
+    /// record their values as reported, so the plugin reports nothing today;
+    /// the path is for a value the engine changes on its own. `last_flushed`
+    /// starts at the defaults, so the first block reports nothing.
+    fn take_param_change(&mut self, i: usize) -> Option<f64> {
+        let raw = self.params.get(i);
+        if raw == self.last_flushed[i] {
+            return None;
+        }
+        self.last_flushed[i] = raw;
+        Some(if i == crate::params::VOLUME as usize {
+            raw as f64 / crate::params::VOLUME_MAX as f64
+        } else {
+            raw as f64
+        })
+    }
+
+    /// A parameter value from the host: the engine applies it at its sample
+    /// offset. The value is recorded as reported once the engine has applied
+    /// it, so it is not echoed back.
+    fn host_param(&mut self, id: clap_id, value: f64, time: u32) {
+        if id < PARAM_COUNT as u32 {
+            self.host_params |= 1u32 << id;
+            self.engine.param(id, value, time);
+        }
+    }
+
+    /// Record the parameters the host set in this block as reported. The
+    /// engine applies its events during `render`, so by now the stored value
+    /// is the host's.
+    fn sync_host_params(&mut self) {
+        let mut bits = self.host_params;
+        self.host_params = 0;
+        while bits != 0 {
+            let i = bits.trailing_zeros() as usize;
+            bits &= bits - 1;
+            self.last_flushed[i] = self.params.get(i);
         }
     }
 }
@@ -165,6 +275,13 @@ unsafe extern "C" fn factory_create(
         return std::ptr::null();
     }
     let host = host as *mut clap_host;
+    let params = Params::new();
+    // The host's values are the starting point: the first block must not
+    // report every default as a change.
+    let mut last_flushed = [0u32; PARAM_COUNT];
+    for i in 0..PARAM_COUNT {
+        last_flushed[i] = params.get(i);
+    }
     let instance = Box::new(Instance {
         api: clap_plugin {
             desc: &DESCRIPTOR,
@@ -181,10 +298,12 @@ unsafe extern "C" fn factory_create(
             on_main_thread: Some(plugin_on_main_thread),
         },
         engine: Engine::new(),
-        params: Params::new(),
+        params,
         processing: false,
-        last_flushed: [0; PARAM_COUNT],
-        note_addr: [(-1, -1, -1); 128],
+        last_flushed,
+        host_params: 0,
+        note_pending: [[(-1, -1, -1, 0); 4]; 128],
+        note_pending_count: [0; 128],
         unplayed: [(0, 0); 32],
         unplayed_count: 0,
     });
@@ -264,7 +383,7 @@ unsafe extern "C" fn plugin_process(p: *const clap_plugin, process: *const clap_
                 }
             } else if ty == CLAP_EVENT_PARAM_VALUE {
                 let e = unsafe { &*(header as *const clap_event_param_value) };
-                inst.engine.param(e.param_id, e.value, time);
+                inst.host_param(e.param_id, e.value, time);
             } else if ty == CLAP_EVENT_MIDI {
                 let e = unsafe { &*(header as *const clap_event_midi) };
                 let status = e.data[0] & 0xF0;
@@ -274,6 +393,11 @@ unsafe extern "C" fn plugin_process(p: *const clap_plugin, process: *const clap_
                     inst.note_on(key, e.data[2] as f64 / 127.0, time, addr);
                 } else if status == 0x80 || (status == 0x90 && e.data[2] == 0) {
                     inst.engine.note_off(key, time);
+                } else if status == 0xB0 && e.data[1] == 64 {
+                    // Sustain pedal. Other MIDI CCs are not handled:
+                    // TODO(historical): no CC for volume, rotary or the
+                    // percussion; the organ has no other MIDI control.
+                    inst.engine.sustain(e.data[2] >= 64, time);
                 }
             }
         }
@@ -296,21 +420,15 @@ unsafe extern "C" fn plugin_process(p: *const clap_plugin, process: *const clap_
     let left = unsafe { std::slice::from_raw_parts_mut(left, frames) };
     let right = unsafe { std::slice::from_raw_parts_mut(right, frames) };
     inst.engine.render(&inst.params, left, right);
+    inst.sync_host_params();
 
-    // Parameter flush output: every parameter that changed is sent to the host
-    // with its current value.
+    // Parameter flush output: a parameter whose stored value is not the one
+    // the host last set is reported once.
     if !proc.out_events.is_null() {
         let out_events = unsafe { &*proc.out_events };
         let try_push = out_events.try_push.unwrap();
         for i in 0..PARAM_COUNT {
-            let raw = inst.params.get(i);
-            if raw != inst.last_flushed[i] {
-                inst.last_flushed[i] = raw;
-                let value = if i == crate::params::VOLUME as usize {
-                    raw as f64 / crate::params::VOLUME_MAX as f64
-                } else {
-                    raw as f64
-                };
+            if let Some(value) = inst.take_param_change(i) {
                 let ev = clap_event_param_value {
                     header: clap_event_header {
                         size: std::mem::size_of::<clap_event_param_value>() as u32,
@@ -330,26 +448,27 @@ unsafe extern "C" fn plugin_process(p: *const clap_plugin, process: *const clap_
                 let _ = try_push(out_events, &ev.header as *const clap_event_header);
             }
         }
-        // NOTE_END: a key whose release reached silence is reported.
-        for i in 0..inst.unplayed_count {
-            let (time, key) = inst.unplayed[i];
-            let ev = inst.note_end(time, key);
+        // NOTE_END: every note-on that has ended is reported, including each
+        // note-on of a key that was struck more than once.
+        inst.for_each_note_end(|ev| {
             let _ = try_push(out_events, &ev.header as *const clap_event_header);
-        }
-        let n = inst.engine.take_ended().len();
-        for i in 0..n {
-            let (time, k) = inst.engine.ended_at(i);
-            let ev = inst.note_end(time, k + crate::dsp::KEY_LOW);
-            let _ = try_push(out_events, &ev.header as *const clap_event_header);
-        }
+        });
     }
-    inst.unplayed_count = 0;
-    CLAP_PROCESS_CONTINUE
+    // Nothing held, nothing releasing, an empty delay line: let the host sleep
+    // the plugin until the next event.
+    if inst.engine.is_silent() {
+        CLAP_PROCESS_SLEEP
+    } else {
+        CLAP_PROCESS_CONTINUE
+    }
 }
 
 fn set_param(inst: &mut Instance, id: clap_id, value: f64) {
     if id < PARAM_COUNT as u32 {
-        inst.params.set(id as usize, crate::params::clamp_raw(id as usize, value));
+        let raw = crate::params::clamp_raw(id as usize, value);
+        inst.params.set(id as usize, raw);
+        // The host set this value; do not echo it back.
+        inst.last_flushed[id as usize] = raw;
     }
 }
 
@@ -450,6 +569,20 @@ unsafe extern "C" fn params_get_value(
     true
 }
 
+/// The two value names of a two-way percussion switch. The percussion on/off
+/// switch (id 9) is not one of them: it shows as a number.
+fn choice_names(id: clap_id) -> Option<[&'static str; 2]> {
+    use crate::params::*;
+    Some(match id as usize {
+        PERC_HARMONIC => ["2nd", "3rd"],
+        PERC_DECAY => ["Fast", "Slow"],
+        PERC_LEVEL => ["Soft", "Normal"],
+        PERC_TRIGGER => ["Single", "Multi"],
+        PERC_SOURCE => ["Wheel", "Oscillator"],
+        _ => return None,
+    })
+}
+
 unsafe extern "C" fn params_value_to_text(
     _p: *const clap_plugin,
     id: clap_id,
@@ -462,15 +595,8 @@ unsafe extern "C" fn params_value_to_text(
     }
     let text = if id == crate::params::VOLUME as u32 {
         format!("{:.0}%", value * 100.0)
-    } else if id >= crate::params::PERC_ENABLE as u32 && id <= crate::params::PERC_TRIGGER as u32 {
-        let names = [
-            ["2nd", "3rd"],
-            ["Fast", "Slow"],
-            ["Soft", "Normal"],
-            ["Single", "Multi"],
-        ];
-        let idx = (id - crate::params::PERC_ENABLE as u32 - 1) as usize;
-        names[idx][(value.round() as usize).min(1)].to_string()
+    } else if let Some(names) = choice_names(id) {
+        names[(value.round() as usize).min(1)].to_string()
     } else if id == crate::params::VIBRATO as u32 {
         ["Off", "V1", "V2", "V3", "C1", "C2", "C3"][(value.round() as usize).min(6)].to_string()
     } else {
@@ -512,16 +638,8 @@ unsafe extern "C" fn params_text_to_value(
             Ok(p) => p.clamp(0.0, 100.0) / 100.0,
             Err(_) => return false,
         }
-    } else if id >= crate::params::PERC_ENABLE as u32 && id <= crate::params::PERC_TRIGGER as u32 {
-        let names = [
-            ["2nd", "3rd"],
-            ["fast", "slow"],
-            ["soft", "normal"],
-            ["single", "multi"],
-        ];
-        let idx = (id - crate::params::PERC_ENABLE as u32 - 1) as usize;
-        let lower = text.to_ascii_lowercase();
-        match names[idx].iter().position(|n| *n == lower) {
+    } else if let Some(names) = choice_names(id) {
+        match names.iter().position(|n| n.eq_ignore_ascii_case(text)) {
             Some(i) => i as f64,
             None => return false,
         }
@@ -570,14 +688,7 @@ unsafe extern "C" fn params_flush(
     let out_events = unsafe { &*out };
     let try_push = out_events.try_push.unwrap();
     for i in 0..PARAM_COUNT {
-        let raw = inst.params.get(i);
-        if raw != inst.last_flushed[i] {
-            inst.last_flushed[i] = raw;
-            let value = if i == crate::params::VOLUME as usize {
-                raw as f64 / crate::params::VOLUME_MAX as f64
-            } else {
-                raw as f64
-            };
+        if let Some(value) = inst.take_param_change(i) {
             let ev = clap_event_param_value {
                 header: clap_event_header {
                     size: std::mem::size_of::<clap_event_param_value>() as u32,
@@ -629,11 +740,16 @@ unsafe extern "C" fn state_load(p: *const clap_plugin, stream: *const clap_istre
     let mut buf = [0u8; state::STATE_SIZE];
     let in_ = unsafe { &*stream };
     let read = in_.read.unwrap();
-    let got = unsafe { read(stream, buf.as_mut_ptr() as *mut c_void, buf.len() as u64) };
-    if got != buf.len() as i64 {
-        return false;
+    // An older state is shorter; a stream may also return less than asked.
+    let mut len = 0usize;
+    while len < buf.len() {
+        let got = unsafe { read(stream, buf[len..].as_mut_ptr() as *mut c_void, (buf.len() - len) as u64) };
+        if got <= 0 {
+            break;
+        }
+        len += got as usize;
     }
-    let Some(raw) = state::load(&buf) else {
+    let Some(raw) = state::load(&buf[..len]) else {
         return false;
     };
     for (i, &v) in raw.iter().enumerate() {
@@ -726,7 +842,10 @@ static TAIL_EXT: clap_plugin_tail = clap_plugin_tail {
 };
 
 unsafe extern "C" fn tail_get(_p: *const clap_plugin) -> u32 {
-    0
+    // The release (0.41 s to the cutoff) plus the scanner delay line (256
+    // samples) must be allowed to finish after the last key is released, so
+    // the tail is nonzero for as long as a note can still be sounding.
+    (crate::dsp::RELEASE_S + crate::dsp::DELAY_SIZE as f64 / 48000.0).ceil() as u32
 }
 
 static RENDER_EXT: clap_plugin_render = clap_plugin_render {
@@ -763,8 +882,148 @@ mod tests {
         inst.note_on(60, 1.0, 3, (77, 0, 5));
         inst.note_on(10, 1.0, 4, (78, 0, 5)); // below the organ's keys
         assert_eq!(inst.unplayed[..inst.unplayed_count], [(4, 10)]);
-        let e = inst.note_end(9, 60);
+        let e = Instance::note_end((77, 0, 5), 9, 60);
         assert_eq!((e.note_id, e.port_index, e.channel, e.key, e.header.time), (77, 0, 5, 60, 9));
         unsafe { plugin_destroy(p) };
+    }
+
+    #[test]
+    fn no_parameter_is_reported_before_the_host_sets_one() {
+        let host = std::ptr::null();
+        let p = unsafe { factory_create(&FACTORY, host, PLUGIN_ID.as_ptr()) };
+        let inst = Instance::from_raw(p);
+        // The first block reported every default, because `last_flushed`
+        // started at 0.
+        for i in 0..PARAM_COUNT {
+            assert!(inst.take_param_change(i).is_none(), "parameter {i} reported before the host set it");
+        }
+        // A host value is not echoed back: the engine applies it during the
+        // render, and the value is recorded as reported afterwards.
+        inst.host_param(crate::params::VOLUME as clap_id, 0.5, 0);
+        let mut l = [0.0f32; 64];
+        let mut r = [0.0f32; 64];
+        inst.engine.render(&inst.params, &mut l, &mut r);
+        inst.sync_host_params();
+        assert!(inst.take_param_change(crate::params::VOLUME).is_none(), "host value echoed");
+        // A value the plugin changed itself is reported once.
+        inst.params.set(0, 3);
+        assert_eq!(inst.take_param_change(0), Some(3.0));
+        assert!(inst.take_param_change(0).is_none());
+        unsafe { plugin_destroy(p) };
+    }
+
+    #[test]
+    fn a_key_struck_twice_gets_one_note_end_per_note_on() {
+        // The first note-on's id was overwritten by the second, so only one
+        // NOTE_END was ever sent.
+        let host = std::ptr::null();
+        let p = unsafe { factory_create(&FACTORY, host, PLUGIN_ID.as_ptr()) };
+        let inst = Instance::from_raw(p);
+        inst.note_on(60, 1.0, 0, (11, 0, 0));
+        inst.note_on(60, 1.0, 0, (12, 0, 0));
+        inst.engine.note_off(60, 0);
+        let params = Params::new();
+        let mut l = [0.0f32; 64];
+        let mut r = [0.0f32; 64];
+        // The release is 30 ms to the 1e-6 cutoff, 0.41 s; 1 s is enough.
+        // The ended list is drained every block, as `process` does.
+        let mut ends = Vec::new();
+        for _ in 0..(48000 / 64) {
+            inst.engine.render(&params, &mut l, &mut r);
+            inst.for_each_note_end(|ev| ends.push((ev.note_id, ev.key)));
+        }
+        assert_eq!(ends, [(11, 60), (12, 60)]);
+        // The second pass reports nothing: every note-on was answered once.
+        let mut again = Vec::new();
+        inst.for_each_note_end(|ev| again.push((ev.note_id, ev.key)));
+        assert!(again.is_empty(), "NOTE_END reported twice: {again:?}");
+        unsafe { plugin_destroy(p) };
+    }
+
+    #[test]
+    fn a_key_struck_again_after_its_release_ended_in_the_same_block_keeps_its_note_end() {
+        // The release reached silence early in a block and the key was struck
+        // again later in it: both note-ons were answered with the first
+        // sound's NOTE_END, so the new note was reported ended while it sounded.
+        let params = Params::new();
+        let mut l = [0.0f32; 64];
+        let mut r = [0.0f32; 64];
+        // A reference engine finds the 32-sample block in which the release ends.
+        let mut probe = Engine::new();
+        probe.activate(48000.0);
+        probe.note_on(60, 1.0, 0);
+        probe.note_off(60, 0);
+        let mut blocks = 0;
+        loop {
+            probe.render(&params, &mut l[..32], &mut r[..32]);
+            if !probe.take_ended().is_empty() {
+                break;
+            }
+            blocks += 1;
+        }
+        let host = std::ptr::null();
+        let p = unsafe { factory_create(&FACTORY, host, PLUGIN_ID.as_ptr()) };
+        let inst = Instance::from_raw(p);
+        inst.engine.activate(48000.0);
+        inst.note_on(60, 1.0, 0, (11, 0, 0));
+        inst.engine.note_off(60, 0);
+        let mut ends = Vec::new();
+        for _ in 0..blocks {
+            inst.engine.render(&params, &mut l[..32], &mut r[..32]);
+            inst.for_each_note_end(|ev| ends.push(ev.note_id));
+        }
+        assert!(ends.is_empty());
+        // The same 32 samples end the release; the key is struck at 32.
+        inst.note_on(60, 1.0, 32, (12, 0, 0));
+        inst.engine.render(&params, &mut l, &mut r);
+        inst.for_each_note_end(|ev| ends.push(ev.note_id));
+        assert_eq!(ends, [11], "the new note-on was ended with the old sound");
+        assert!(inst.engine.held_count() == 1);
+        // It is answered when its own sound ends.
+        inst.engine.note_off(60, 0);
+        for _ in 0..(48000 / 64) {
+            inst.engine.render(&params, &mut l, &mut r);
+            inst.for_each_note_end(|ev| ends.push(ev.note_id));
+        }
+        assert_eq!(ends, [11, 12]);
+        unsafe { plugin_destroy(p) };
+    }
+
+    #[test]
+    fn a_key_outside_the_organ_struck_twice_gets_one_note_end_per_note_on() {
+        // Every note-on outside the organ's keys is answered at once, but the
+        // address was read from the same slot for all of them: the first
+        // note-on was ended twice and the second never.
+        let host = std::ptr::null();
+        let p = unsafe { factory_create(&FACTORY, host, PLUGIN_ID.as_ptr()) };
+        let inst = Instance::from_raw(p);
+        inst.note_on(10, 1.0, 0, (11, 0, 0));
+        inst.note_on(10, 1.0, 0, (12, 0, 0));
+        assert_eq!(inst.unplayed[..inst.unplayed_count], [(0, 10), (0, 10)]);
+        let mut ends = Vec::new();
+        inst.for_each_note_end(|ev| ends.push((ev.note_id, ev.key)));
+        assert_eq!(ends, [(11, 10), (12, 10)]);
+        unsafe { plugin_destroy(p) };
+    }
+
+    #[test]
+    fn percussion_source_text_round_trips() {
+        let id = crate::params::PERC_SOURCE as clap_id;
+        for (text, value) in [("Wheel", 0.0), ("Oscillator", 1.0)] {
+            let text = std::ffi::CString::new(text).unwrap();
+            let mut out = 0.0f64;
+            assert!(unsafe { params_text_to_value(std::ptr::null(), id, text.as_ptr(), &mut out) });
+            assert_eq!(out, value);
+            let mut buf = [0 as c_char; 32];
+            assert!(unsafe { params_value_to_text(std::ptr::null(), id, value, buf.as_mut_ptr(), buf.len() as u32) });
+            let got = unsafe { CStr::from_ptr(buf.as_ptr()) }.to_str().unwrap();
+            assert_eq!(got, text.to_str().unwrap());
+        }
+        // The percussion on/off switch was inside the name table's range and
+        // indexed it at id - 10, which wrapped: a panic across the C boundary.
+        let mut buf = [0 as c_char; 32];
+        let on = crate::params::PERC_ENABLE as clap_id;
+        assert!(unsafe { params_value_to_text(std::ptr::null(), on, 1.0, buf.as_mut_ptr(), buf.len() as u32) });
+        assert_eq!(unsafe { CStr::from_ptr(buf.as_ptr()) }.to_str().unwrap(), "1");
     }
 }

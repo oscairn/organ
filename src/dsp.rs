@@ -187,8 +187,6 @@ pub struct Engine {
     /// The band-limited single-cycle table of each wheel on a table, and its
     /// phase. A table wheel keeps the wheel's phase increment.
     tab: [[f32; TABLE_POINTS + 1]; WHEEL_COUNT],
-    /// The mean of each table wheel's cycle, added to its gain per sample.
-    tab_mean: [f32; WHEEL_COUNT],
     tab_phase: [u32; WHEEL_COUNT],
     /// True for a wheel whose waveform is a table.
     is_table: [bool; WHEEL_COUNT],
@@ -299,7 +297,6 @@ impl Engine {
             osc_c: [0.0; NW],
             osc_e: [0.0; NW],
             tab: [[0.0; TABLE_POINTS + 1]; WHEEL_COUNT],
-            tab_mean: [0.0; WHEEL_COUNT],
             tab_phase: [0; WHEEL_COUNT],
             is_table: [false; WHEEL_COUNT],
             any_table: false,
@@ -381,11 +378,10 @@ impl Engine {
         for i in 0..=TABLE_SIZE {
             self.table[i] = (2.0 * std::f64::consts::PI * i as f64 / TABLE_SIZE as f64).sin() as f32;
         }
-        self.tab_mean.fill(0.0);
         for w in 0..WHEEL_COUNT {
             self.wheel_inc[w] = ((wheel_freq(w) / sample_rate) * 4294967296.0) as u32;
             if let Wave::Cycle(cycle) = &voicing.wave[w] {
-                self.tab_mean[w] = band_limit(cycle, wheel_freq(w), sample_rate, &mut self.tab[w]);
+                band_limit(cycle, wheel_freq(w), sample_rate, &mut self.tab[w]);
             }
         }
         for k in 0..KEYS {
@@ -1165,9 +1161,7 @@ impl Engine {
                 let w = b + g;
                 s[g] = self.osc_s[w];
                 c[g] = self.osc_c[w];
-                // A table wheel's mean is a constant added to its gain; the
-                // sine wheels' mean is zero.
-                k[g] = h[w] + r[w] + pc[w] + if w < WHEEL_COUNT { self.tab_mean[w] } else { 0.0 };
+                k[g] = h[w] + r[w] + pc[w];
                 dk[g] = r[w] * (decay - 1.0) / n as f32 + (pe[w] - pc[w]) / n as f32;
             }
             for i in 0..n {
@@ -1179,7 +1173,16 @@ impl Engine {
                         let idx = (p >> 24) as usize;
                         let frac = ((p >> 16) & 0xff) as f32 * (1.0 / 256.0);
                         let t = &self.tab[w];
-                        t[idx] + frac * (t[idx + 1] - t[idx])
+                        let v = t[idx] + frac * (t[idx + 1] - t[idx]);
+                        if any_leakage {
+                            // The quadrature is the table a quarter cycle on,
+                            // as the circle's companion is for a sine wheel.
+                            let q = p.wrapping_add(1 << 30);
+                            let (qi, qf) = ((q >> 24) as usize, ((q >> 16) & 0xff) as f32 * (1.0 / 256.0));
+                            v + self.leak[w] * (t[qi] + qf * (t[qi + 1] - t[qi]))
+                        } else {
+                            v
+                        }
                     } else {
                         let cs = c[g] - self.osc_e[w] * s[g];
                         let sn = s[g] + self.osc_e[w] * cs;
@@ -1271,20 +1274,18 @@ fn pool(g: &mut [f32; NW], refs: &mut [u8; NW], taps: &[usize; TAPS], x: &[f32; 
 /// The cycle is one period of the wheel, so its harmonic `k` is at `k * freq`.
 /// Every harmonic at or above 0.45 times the sample rate is dropped; the rest
 /// are resampled to `TABLE_POINTS` points. A wheel whose fundamental is
-/// already that high keeps only the mean.
+/// already that high is silent.
 ///
-/// The table stores the cycle's harmonics above the mean, so a table wheel
-/// starts at the circle's first sample (the circle writes `sin(w)` after its
-/// first step). `band_limit` returns the mean; the engine adds it to the
-/// wheel's gain once per sample, the same way the circle's own offset is part
-/// of its state.
-fn band_limit(cycle: &[f32], freq: f64, sample_rate: f64, out: &mut [f32; TABLE_POINTS + 1]) -> f32 {
+/// The table holds no mean: a wheel's pickup passes no DC, and a DC term
+/// would step the output at every note-on and note-off. Harmonics stop below
+/// half the table's points, so the table itself does not alias.
+fn band_limit(cycle: &[f32], freq: f64, sample_rate: f64, out: &mut [f32; TABLE_POINTS + 1]) {
     let n = cycle.len();
     if n == 0 {
         out.fill(0.0);
-        return 0.0;
+        return;
     }
-    let kmax = ((0.45 * sample_rate / freq).floor() as usize).min(n / 2);
+    let kmax = ((0.45 * sample_rate / freq).floor() as usize).min(n / 2).min(TABLE_POINTS / 2 - 1);
     let mut a = [0.0f64; TABLE_POINTS + 1];
     let mut b = [0.0f64; TABLE_POINTS + 1];
     for k in 0..=kmax {
@@ -1300,7 +1301,6 @@ fn band_limit(cycle: &[f32], freq: f64, sample_rate: f64, out: &mut [f32; TABLE_
         a[k] = scale * re / n as f64;
         b[k] = -scale * im / n as f64;
     }
-    let mean = a[0];
     for (m, o) in out.iter_mut().enumerate() {
         let p = 2.0 * std::f64::consts::PI * m as f64 / TABLE_POINTS as f64;
         let mut v = 0.0;
@@ -1309,7 +1309,6 @@ fn band_limit(cycle: &[f32], freq: f64, sample_rate: f64, out: &mut [f32; TABLE_
         }
         *o = v as f32;
     }
-    mean as f32
 }
 
 #[cfg(test)]
@@ -1463,8 +1462,7 @@ mod tests {
         table.note_on(60, 1.0, 0);
         let a = render(&mut table, &p, 8192);
         // Both paths start at phase 0 and step by the same increment. The
-        // table is the band-limited cycle with its mean removed and the mean
-        // added to the gain, so the samples must match within the table's
+        // table is the band-limited cycle, so the samples must match within the table's
         // interpolation error (a 256-point table of a sine is within 1.2e-4
         // of it) and the circle's own rounding (about 1e-4 after 20 minutes,
         // 8192 samples here). The stated tolerance is 2% of the peak.
@@ -1529,6 +1527,51 @@ mod tests {
         let at4 = energy_at(&l, 4.0 * f);
         assert!(at3 > 0.01 * at1, "the third harmonic was dropped: {at3} vs {at1}");
         assert!(at4 < 1e-3 * at1, "energy above 0.45 sample rate: {at4} vs {at1}");
+    }
+
+    /// The largest difference between a table wheel given `cycle` and the
+    /// circle path, both with `leak` on every wheel, as a fraction of the peak.
+    fn table_vs_circle(cycle: Vec<f32>, leak: f32) -> f32 {
+        let wheel = crate::wheels::tap_wheel(60, 2);
+        let mut tv = Voicing::default();
+        tv.leakage = [leak; WHEEL_COUNT];
+        let mut cv = Voicing::default();
+        cv.leakage = [leak; WHEEL_COUNT];
+        tv.wave[wheel] = Wave::Cycle(cycle);
+        let p = only_drawbar(2);
+        let mut t = Engine::new();
+        t.activate(48000.0, &tv);
+        t.note_on(60, 1.0, 0);
+        let a = render(&mut t, &p, 4096);
+        let mut c = Engine::new();
+        c.activate(48000.0, &cv);
+        c.note_on(60, 1.0, 0);
+        let b = render(&mut c, &p, 4096);
+        let peak = b.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+        a.iter().zip(&b).fold(0.0f32, |m, (x, y)| m.max((x - y).abs())) / peak
+    }
+
+    #[test]
+    fn a_table_wheel_keeps_its_leakage() {
+        let d = table_vs_circle(sine_cycle(), 0.5);
+        assert!(d < 2e-2, "table wheel with leakage differs from the circle by {d} of the peak");
+    }
+
+    #[test]
+    fn a_table_wheel_passes_no_dc() {
+        let cycle = sine_cycle().into_iter().map(|x| x + 0.5).collect();
+        let d = table_vs_circle(cycle, 0.0);
+        assert!(d < 2e-2, "a cycle with a mean differs from the circle by {d} of the peak");
+    }
+
+    #[test]
+    fn a_long_cycle_on_a_low_wheel_activates() {
+        // 2048 points on the lowest wheel: more harmonics below 0.45 x the
+        // sample rate than the 256-point table holds.
+        let mut v = Voicing::default();
+        v.wave[0] = Wave::Cycle((0..2048).map(|i| if i < 1024 { 1.0 } else { -1.0 }).collect());
+        let mut e = Engine::new();
+        e.activate(48000.0, &v);
     }
 
     fn render(e: &mut Engine, p: &Params, frames: usize) -> Vec<f32> {

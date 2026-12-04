@@ -585,7 +585,8 @@ impl Engine {
             }
 
             // The releasing sum ramps from its level now to its level at the
-            // segment's end; a key whose release reaches silence leaves it.
+            // segment's end; a key whose release reaches silence leaves it and
+            // the sounding set.
             let decay = self.release_coef.powi(n as i32);
             let releasing = self.rel_refs.iter().any(|&r| r != 0);
             let out = &mut mix[..n];
@@ -597,11 +598,27 @@ impl Engine {
             } else {
                 self.wheel_pass::<false>(1.0, out);
             }
+            // Percussion: per key, only while it sounds. It runs before the
+            // release update below, so the key's release it multiplies is the
+            // level at the segment's start, as the releasing sum's is.
+            let mut perc_keys = [0usize; KEYS];
+            let mut perc_n = 0usize;
+            let mut kbits = self.sounding;
+            while kbits != 0 {
+                let k = kbits.trailing_zeros() as usize;
+                kbits &= kbits - 1;
+                if self.perc[k] > 0.0 {
+                    perc_keys[perc_n] = k;
+                    perc_n += 1;
+                }
+            }
+            self.perc_pass(&perc_keys[..perc_n], d.perc_harmonic, d.perc_coef, self.release_coef, out);
             let mut kbits = self.sounding & !self.held;
             while kbits != 0 {
                 let k = kbits.trailing_zeros() as usize;
                 kbits &= kbits - 1;
                 if self.release[k] == 0.0 {
+                    self.sounding &= !(1u64 << k);
                     continue;
                 }
                 let r1 = self.release[k] * decay;
@@ -609,6 +626,7 @@ impl Engine {
                     let (taps, x) = self.key_taps(k, r1);
                     pool(&mut self.gain_rel, &mut self.rel_refs, &taps, &x, false);
                     self.release[k] = 0.0;
+                    self.sounding &= !(1u64 << k);
                     if ended_count < MAX_ENDED {
                         self.ended[ended_count] = ((end - 1) as u32, k as u8);
                         ended_count += 1;
@@ -621,24 +639,6 @@ impl Engine {
             if self.click_amp > 0.0 {
                 self.click_pass(out);
             }
-
-            // Percussion: per key, only while it sounds.
-            let mut perc_keys = [0usize; KEYS];
-            let mut perc_n = 0usize;
-            let mut kbits = self.sounding;
-            while kbits != 0 {
-                let k = kbits.trailing_zeros() as usize;
-                kbits &= kbits - 1;
-                if self.perc[k] > 0.0 {
-                    perc_keys[perc_n] = k;
-                    perc_n += 1;
-                }
-                if self.held & (1u64 << k) == 0 && self.release[k] == 0.0 {
-                    self.sounding &= !(1u64 << k);
-                }
-            }
-
-            self.perc_pass(&perc_keys[..perc_n], d.perc_harmonic, d.perc_coef, out);
 
             // Scanner: a delay line swept at the scanner rate, on the summed
             // signal once, as on the real organ.
@@ -686,8 +686,10 @@ impl Engine {
 
     /// Percussion: each key's own oscillator (it restarts at phase 0 on its
     /// trigger, so it is not the wheel), sixteen keys at a time in SIMD lanes,
-    /// magic circle like the wheels.
-    fn perc_pass(&mut self, keys: &[usize], harmonic: usize, coef: f32, out: &mut [f32]) {
+    /// magic circle like the wheels. The key's release multiplies the level:
+    /// the percussion follows the key, and the product of the two exponentials
+    /// is one exponential at `coef * rel_coef`.
+    fn perc_pass(&mut self, keys: &[usize], harmonic: usize, coef: f32, rel_coef: f32, out: &mut [f32]) {
         let n = out.len();
         let decay = coef.powi(n as i32);
         let mut acc = [[0.0f32; 4]; MAX_SEG];
@@ -700,13 +702,13 @@ impl Engine {
                 flat[0][i] = self.perc_s[k];
                 flat[1][i] = self.perc_c[k];
                 flat[2][i] = self.perc_e[k][harmonic];
-                flat[3][i] = self.perc[k];
+                flat[3][i] = self.perc[k] * self.release[k];
             }
             let lanes = |v: &[f32; GROUP]| -> [F4; 4] {
                 [0, 1, 2, 3].map(|g| F4::load(v[g * 4..g * 4 + 4].try_into().unwrap()))
             };
             let (mut s, mut c, e, mut p) = (lanes(&flat[0]), lanes(&flat[1]), lanes(&flat[2]), lanes(&flat[3]));
-            let coef = F4::splat(coef);
+            let coef = F4::splat(coef * rel_coef);
             let mut step = |a: &mut [f32; 4]| {
                 circle_step(&mut s, &mut c, &e);
                 let sum = F4::load(a) + ((s[0] * p[0] + s[1] * p[1]) + (s[2] * p[2] + s[3] * p[3]));
@@ -1302,6 +1304,28 @@ mod tests {
         assert!(e.perc[60 - KEY_BASE as usize] > 0.0);
         assert_eq!(e.click_amp, 0.0);
         assert_eq!(e.release[60 - KEY_BASE as usize], 0.0);
+    }
+
+    #[test]
+    fn percussion_follows_the_keys_release() {
+        // The percussion kept its own level after note-off until the key's
+        // release ended (about 0.4 s) and then stopped at once.
+        let mut e = engine();
+        let mut p = Params::new();
+        for i in 0..9 {
+            p.set(i, 0);
+        }
+        p.set(PERC_ENABLE, 1);
+        p.set(PERC_TRIGGER, 1);
+        e.note_on(60, 1.0, 0);
+        let head = render(&mut e, &p, 64);
+        e.note_off(60, 0);
+        let _ = render(&mut e, &p, 4800);
+        let tail = render(&mut e, &p, 4800);
+        // 0.1 to 0.2 s after note-off: the release alone is exp(-0.15/0.03)
+        // = 0.0067 of its level.
+        let ratio = rms(&tail) / rms(&head);
+        assert!(ratio > 0.0 && ratio < 0.2, "percussion does not follow the release: {ratio}");
     }
 
     #[test]

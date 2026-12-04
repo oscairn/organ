@@ -1405,23 +1405,27 @@ mod tests {
     #[test]
     fn percussion_follows_the_keys_release() {
         // The percussion kept its own level after note-off until the key's
-        // release ended (about 0.4 s) and then stopped at once.
-        let mut e = engine();
-        let mut p = Params::new();
-        for i in 0..9 {
-            p.set(i, 0);
+        // release ended (about 0.4 s) and then stopped at once. Both sources
+        // must follow the release: the wheel gain and the oscillator.
+        for source in [0, 1] {
+            let mut e = engine();
+            let mut p = Params::new();
+            for i in 0..9 {
+                p.set(i, 0);
+            }
+            p.set(PERC_ENABLE, 1);
+            p.set(PERC_TRIGGER, 1);
+            p.set(crate::params::PERC_SOURCE, source);
+            e.note_on(60, 1.0, 0);
+            let head = render(&mut e, &p, 64);
+            e.note_off(60, 0);
+            let _ = render(&mut e, &p, 4800);
+            let tail = render(&mut e, &p, 4800);
+            // 0.1 to 0.2 s after note-off: the release alone is
+            // exp(-0.15/0.03) = 0.0067 of its level.
+            let ratio = rms(&tail) / rms(&head);
+            assert!(ratio > 0.0 && ratio < 0.2, "source {source}: percussion does not follow the release: {ratio}");
         }
-        p.set(PERC_ENABLE, 1);
-        p.set(PERC_TRIGGER, 1);
-        e.note_on(60, 1.0, 0);
-        let head = render(&mut e, &p, 64);
-        e.note_off(60, 0);
-        let _ = render(&mut e, &p, 4800);
-        let tail = render(&mut e, &p, 4800);
-        // 0.1 to 0.2 s after note-off: the release alone is exp(-0.15/0.03)
-        // = 0.0067 of its level.
-        let ratio = rms(&tail) / rms(&head);
-        assert!(ratio > 0.0 && ratio < 0.2, "percussion does not follow the release: {ratio}");
     }
 
     #[test]

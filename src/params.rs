@@ -24,7 +24,7 @@ pub const PERC_SOURCE: usize = 16; // 0 = the wheel, 1 = a separate oscillator
 pub const GENERATOR: usize = 17;
 
 pub const VOLUME_MAX: u32 = 1_000_000;
-pub const VIBRATO_MODES: u32 = 6; // V1-V3, C1-C3 (0 = off)
+pub const VIBRATO_MODES: u32 = 7; // V1-V3, C1-C3, 7 = the transistor's pitch vibrato (0 = off)
 
 /// Parameter metadata for the host: id, name, min, max, default, stepped.
 pub struct ParamInfo {

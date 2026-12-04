@@ -22,6 +22,15 @@
 //! scanner (vibrato/chorus) -> output. The rotary speaker is not part of this
 //! slice; the scanner is the last stage and the rotary would sit after it.
 //!
+//! There are two generators (oscairn/organ#2). The tonewheel generator is the
+//! shared-wheel model above. The transistor generator is a divide-down combo
+//! organ: one top-octave oscillator per key, every lower footage that
+//! oscillator's phase divided by two (so the octaves are phase-locked by
+//! construction), each footage a PolyBLEP square or pulse, the footages the
+//! voicing's tabs, the sum through the voicing's filter. The generator type is
+//! a parameter; the default is tonewheel, and a state saved before the
+//! parameter existed loads as tonewheel.
+//!
 //! Events are queued with the sample offset they must take effect at, and
 //! `render` applies them at that offset. Envelopes (key click, percussion,
 //! release) are cut off at silence instead of decaying multiplicatively
@@ -29,7 +38,7 @@
 
 use crate::simd::F4;
 use crate::params::{Params, PERC_ENABLE, PERC_LEVEL, PERC_TRIGGER, VIBRATO};
-use crate::voicing::{Voicing, Wave};
+use crate::voicing::{ComboVoicing, Filter, Voicing, Wave, FOOTAGES};
 use crate::wheels::{perc_wheel, tap_wheel, wheel_freq, KEY_BASE, KEY_COUNT, WHEEL_COUNT};
 
 pub const KEYS: usize = KEY_COUNT;
@@ -53,6 +62,102 @@ const TABLE_POINTS: usize = 256;
 /// Sampled-click voices. A seventeenth click steals the oldest.
 const CLICK_VOICES: usize = 16;
 const TAP_AMP: f32 = 1.0 / TAPS as f32;
+
+/// The generator the engine runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Generator {
+    /// The tonewheel generator: shared wheels, nine drawbars, percussion.
+    Tonewheel,
+    /// The transistor generator: top-octave oscillators, frequency dividers,
+    /// footage tabs and a voicing filter.
+    Transistor,
+}
+
+impl Generator {
+    /// The generator a parameter value selects: 0 is tonewheel, 1 is
+    /// transistor. Every other value is tonewheel.
+    pub fn from_raw(raw: u32) -> Generator {
+        if raw == 1 {
+            Generator::Transistor
+        } else {
+            Generator::Tonewheel
+        }
+    }
+}
+
+/// The phase of a 32-bit oscillator as a fraction in 0..1.
+const PHASE_SCALE: f32 = 1.0 / 4294967296.0;
+
+/// The band-limited step residual of a discontinuity at phase 0, for a phase
+/// `t` in 0..1 and a phase step `dt` (PolyBLEP).
+///
+/// The residual is nonzero only within one step of the edge, so the caller
+/// tests for that first and pays for the polynomial only there.
+#[inline(always)]
+fn polyblep(t: f32, dt: f32) -> f32 {
+    if t < dt {
+        let x = t / dt;
+        x + x - x * x - 1.0
+    } else if t > 1.0 - dt {
+        let x = (t - 1.0) / dt;
+        x * x + x + x + 1.0
+    } else {
+        0.0
+    }
+}
+
+/// One footage of the transistor generator: a square or pulse, band-limited
+/// by PolyBLEP, at the key's top oscillator divided by two for each octave
+/// below it.
+///
+/// The phase is the top oscillator's phase shifted right by `shift` bits: the
+/// divider is exact, so every footage of a key is phase-locked to every other
+/// one, and a footage's transitions fall on the top oscillator's.
+#[derive(Clone, Copy)]
+struct Footage {
+    /// The tab level: 0.0 is the tab in (silent).
+    level: f32,
+    /// The pulse width: 0.5 is a square.
+    width: f32,
+    /// The falling edge's phase in the footage's own cycle, as a u32.
+    edge: u32,
+    /// The phase shift from the top oscillator: 0 for 2', 1 for 4', and so on.
+    shift: u32,
+}
+
+impl Footage {
+    /// The footage `f` (0 = 16', 1 = 8', 2 = 4', 3 = 2') of a voicing.
+    ///
+    /// The top oscillator is the 2' footage, so the 2' tab has shift 0, the
+    /// 4' tab shift 1, the 8' tab shift 2 and the 16' tab shift 3.
+    fn from_voicing(voicing: &ComboVoicing, f: usize) -> Footage {
+        let level = voicing.level[f];
+        let width = voicing.pulse[f].clamp(0.01, 0.99);
+        Footage {
+            level,
+            width,
+            edge: (width * 4294967296.0) as u32,
+            shift: (FOOTAGES - 1 - f) as u32,
+        }
+    }
+
+    /// This footage's contribution for a key whose top oscillator phase is
+    /// `ph` after the step and whose step was `inc`.
+    #[inline(always)]
+    fn sample(self, ph: u32, inc: u32) -> f32 {
+        let p = ph >> self.shift;
+        let dt = inc >> self.shift;
+        let mut s = if p < self.edge { 1.0 } else { -1.0 };
+        if p < dt {
+            s -= polyblep(p as f32 * PHASE_SCALE, dt as f32 * PHASE_SCALE);
+        }
+        let down = p.wrapping_sub(self.edge);
+        if down < dt {
+            s += polyblep(down as f32 * PHASE_SCALE, dt as f32 * PHASE_SCALE);
+        }
+        s * self.level
+    }
+}
 
 /// Envelope and phase values below this are set to zero instead of being
 /// multiplied again, so a resting voice costs nothing and leaves no denormal
@@ -117,6 +222,9 @@ struct Derived {
     perc_coef: f32,
     perc_harmonic: usize,
     perc_from_wheel: bool,
+    generator: Generator,
+    /// The pitch (not scanner) vibrato of the transistor generator.
+    pitch_vib: bool,
 }
 
 impl Derived {
@@ -126,15 +234,17 @@ impl Derived {
         for d in 0..TAPS {
             gain[d] = drawbars[d] as f32 * (TAP_AMP / 8.0);
         }
-        let mode = params.get(VIBRATO).min(6) as usize;
+        // Modes 1-3 are the scanner's vibrato, 4-6 the scanner's chorus, 7 the
+        // transistor generator's pitch vibrato. Mode 7 leaves the scanner dry.
+        let mode = params.get(VIBRATO).min(7) as usize;
         let vib_depth = if mode >= 1 && mode <= 3 {
             VIB_DEPTH[mode - 1]
-        } else if mode >= 4 {
+        } else if mode >= 4 && mode <= 6 {
             VIB_DEPTH[mode - 4]
         } else {
             0.0
         };
-        let chorus_mix = if mode >= 4 { CHORUS_MIX[mode - 4] } else { 0.0 };
+        let chorus_mix = if mode >= 4 && mode <= 6 { CHORUS_MIX[mode - 4] } else { 0.0 };
         Derived {
             gain,
             volume: params.volume(),
@@ -147,6 +257,8 @@ impl Derived {
             },
             perc_harmonic: (params.get(crate::params::PERC_HARMONIC) != 0) as usize,
             perc_from_wheel: params.get(crate::params::PERC_SOURCE) != 1,
+            generator: Generator::from_raw(params.get(crate::params::GENERATOR)),
+            pitch_vib: mode == 7,
         }
     }
 }
@@ -176,7 +288,31 @@ struct ClickVoice {
     age: u32,
 }
 
+/// The transistor generator's per-key state: the top oscillator's phase and
+/// phase step, and the key's level (its release times the voicing's taper).
+#[derive(Clone, Copy)]
+struct ComboKey {
+    /// The top (2') oscillator's phase.
+    phase: u32,
+    /// The top oscillator's phase step per sample.
+    inc: u32,
+    /// The key's level: release times the voicing's key taper.
+    level: f32,
+}
+
 pub struct Engine {
+    /// The generator in use. A change resets the transistor generator.
+    generator: Generator,
+    /// The transistor generator's keys.
+    combo: [ComboKey; KEYS],
+    /// The transistor generator's footage tabs.
+    footage: [Footage; FOOTAGES],
+    /// The voicing filter's coefficients: b0, b1, b2, a1, a2.
+    combo_filt: [f32; 5],
+    /// The voicing filter's state: x1, x2, y1, y2.
+    combo_fz: [f32; 4],
+    /// The pitch vibrato's depth, as a fraction of the phase step.
+    combo_vib: f32,
     table: [f32; TABLE_SIZE + 1],
     wheel_inc: [u32; WHEEL_COUNT],
     /// Wheel oscillators (magic circle): the sine, its companion and the
@@ -291,6 +427,12 @@ pub struct Engine {
 impl Engine {
     pub fn new() -> Self {
         Engine {
+            generator: Generator::Tonewheel,
+            combo: [ComboKey { phase: 0, inc: 0, level: 0.0 }; KEYS],
+            footage: [Footage { level: 0.0, width: 0.5, edge: 0, shift: 0 }; FOOTAGES],
+            combo_filt: Filter::bypass().into(),
+            combo_fz: [0.0; 4],
+            combo_vib: 0.0,
             table: [0.0; TABLE_SIZE + 1],
             wheel_inc: [0; WHEEL_COUNT],
             osc_s: [0.0; NW],
@@ -397,6 +539,19 @@ impl Engine {
                 self.perc_e[k][h] = e as f32;
                 self.perc_c0[k][h] = (om.sin() / e) as f32;
             }
+        }
+        // The transistor generator's constants: the footage tabs, the voicing
+        // filter and the pitch vibrato's depth.
+        for f in 0..FOOTAGES {
+            self.footage[f] = Footage::from_voicing(&voicing.combo, f);
+        }
+        self.combo_filt = voicing.combo.filter.into();
+        self.combo_vib = 0.006;
+        for k in 0..KEYS {
+            // The top oscillator is the key's 2' footage: two octaves above
+            // the key's pitch.
+            let hz = 440.0 * 2f64.powf((KEY_BASE + k as u8) as f64 - 69.0) / 12.0 * 2.0;
+            self.combo[k].inc = ((hz / sample_rate) * 4294967296.0) as u32;
         }
         self.lfo_inc = ((SCANNER_HZ / sample_rate) * 4294967296.0) as u32;
         // Per-sample exponential decay factors.
@@ -512,6 +667,17 @@ impl Engine {
         self.sustained = 0;
         self.sounding = 0;
         self.release.fill(0.0);
+        for k in 0..KEYS {
+            // Keep the per-key phase step `activate` computed; only the phase
+            // and the level start over.
+            self.combo[k].phase = 0;
+            self.combo[k].level = 0.0;
+        }
+        self.combo_fz.fill(0.0);
+        // A reset is a power-up: the tonewheel generator is selected, whatever
+        // the parameter said, until the next render reads it.
+        self.generator = Generator::Tonewheel;
+        self.gains_dirty = true;
         self.click_amp = 0.0;
         self.click_voice = [ClickVoice { start: 0, len: 0, pos: 0, age: 0 }; CLICK_VOICES];
         self.click_age = 0;
@@ -596,12 +762,14 @@ impl Engine {
                 self.sounding |= 1u64 << k;
                 self.sustained &= !(1u64 << k);
                 // A key click is the key's mechanical noise; with every drawbar
-                // at 0 there is no tone to click against, so stay silent.
-                if params.drawbars().iter().any(|&d| d != 0) {
+                // at 0 there is no tone to click against, so stay silent. The
+                // transistor generator has no key click and no percussion.
+                let tonewheel = self.generator == Generator::Tonewheel;
+                if tonewheel && params.drawbars().iter().any(|&d| d != 0) {
                     self.add_click();
                     self.start_sampled(k, 0);
                 }
-                let perc_on = params.get(PERC_ENABLE) != 0;
+                let perc_on = tonewheel && params.get(PERC_ENABLE) != 0;
                 let trigger_single = params.get(PERC_TRIGGER) == 0;
                 if perc_on && (!trigger_single || was_empty) {
                     let level = if params.get(PERC_LEVEL) == 0 { PERC_SOFT } else { PERC_NORMAL };
@@ -622,7 +790,8 @@ impl Engine {
                 let Some(k) = Self::key_index(key) else { return false };
                 if self.held & (1u64 << k) != 0 {
                     // Key-off click: the key's mechanical noise as it opens.
-                    if self.release[k] > 0.0 {
+                    // The transistor generator has none.
+                    if self.generator == Generator::Tonewheel && self.release[k] > 0.0 {
                         self.add_click();
                         self.start_sampled(k, 1);
                     }
@@ -716,6 +885,94 @@ impl Engine {
             && self.event_head == self.event_count
     }
 
+    /// Follow the generator type parameter. A change resets the transistor
+    /// generator's phases and filter state and rebuilds the key levels; the
+    /// tonewheel generator's wheels keep their phase, so switching back does
+    /// not restart them.
+    fn sync_generator(&mut self, d: &Derived) {
+        if d.generator == self.generator {
+            return;
+        }
+        self.generator = d.generator;
+        for k in 0..KEYS {
+            self.combo[k].phase = 0;
+            self.combo[k].level = 0.0;
+        }
+        self.combo_fz.fill(0.0);
+        self.gains_dirty = true;
+        self.perc.fill(0.0);
+        self.perc_s.fill(0.0);
+        self.perc_c.fill(0.0);
+        self.gain_perc.fill(0.0);
+        self.gain_perc_end.fill(0.0);
+        self.perc_gain_active = false;
+        self.click_amp = 0.0;
+        self.sampled_active = false;
+        self.click_voice = [ClickVoice { start: 0, len: 0, pos: 0, age: 0 }; CLICK_VOICES];
+    }
+
+    /// The transistor generator: one top-octave oscillator per sounding key,
+    /// every footage that phase divided by two (exact, so the octaves are
+    /// phase-locked), each footage a PolyBLEP square or pulse, the footages
+    /// the voicing's tabs, the sum through the voicing's filter.
+    ///
+    /// A key's level is its release times the voicing's taper; the release
+    /// itself is the shared envelope, updated by the caller after this pass.
+    fn transistor_pass(&mut self, out: &mut [f32], pitch_vib: bool) {
+        let n = out.len();
+        let mut acc = [0.0f32; MAX_SEG];
+        let acc = &mut acc[..n];
+        let vib = self.combo_vib;
+        let (b0, b1, b2, a1, a2) = (self.combo_filt[0], self.combo_filt[1], self.combo_filt[2], self.combo_filt[3], self.combo_filt[4]);
+        let (mut x1, mut x2, mut y1, mut y2) = (self.combo_fz[0], self.combo_fz[1], self.combo_fz[2], self.combo_fz[3]);
+        // The pitch vibrato reads the same free-running LFO as the scanner; it
+        // is a phase-step ratio of about 0.6%, a fraction of a semitone.
+        let mut lfo = self.lfo_phase;
+        let footage = self.footage;
+        for i in 0..n {
+            let ratio = if pitch_vib {
+                let s = self.table[(lfo >> PHASE_SHIFT) as usize];
+                lfo = lfo.wrapping_add(self.lfo_inc);
+                1.0 + vib * s
+            } else {
+                1.0
+            };
+            let mut mix = 0.0f32;
+            let mut kbits = self.sounding;
+            while kbits != 0 {
+                let k = kbits.trailing_zeros() as usize;
+                kbits &= kbits - 1;
+                let key = self.combo[k];
+                let level = key.level;
+                if level == 0.0 {
+                    continue;
+                }
+                let inc = if pitch_vib { (key.inc as f32 * ratio) as u32 } else { key.inc };
+                let ph = key.phase.wrapping_add(inc);
+                self.combo[k].phase = ph;
+                let mut v = 0.0f32;
+                for f in 0..FOOTAGES {
+                    let ft = footage[f];
+                    if ft.level != 0.0 {
+                        v += ft.sample(ph, inc);
+                    }
+                }
+                mix += v * level;
+            }
+            // The voicing filter, Direct Form I.
+            let y = b0 * mix + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+            x2 = x1;
+            x1 = mix;
+            y2 = y1;
+            y1 = y;
+            acc[i] = y;
+        }
+        self.combo_fz = [x1, x2, y1, y2];
+        for (o, a) in out.iter_mut().zip(acc.iter()) {
+            *o = *a;
+        }
+    }
+
     /// Render one block of `frames` stereo frames into `left` and `right`.
     /// A silent engine writes silence and only advances the free-running
     /// scanner, so the state is where it would have been had it rendered.
@@ -732,7 +989,9 @@ impl Engine {
             return;
         }
         let mut d = Derived::new(params, self.perc_coef);
-        // A drawbar move rebuilds the held keys' wheel gains.
+        // A generator change resets the transistor generator's phases and
+        // filter; a drawbar move rebuilds the held keys' wheel gains.
+        self.sync_generator(&d);
         self.sync_drawbars(&d);
         let lfo_inc = self.lfo_inc;
         let mut lfo_phase = self.lfo_phase;
@@ -759,52 +1018,65 @@ impl Engine {
             if self.gains_dirty {
                 self.build_gains();
             }
-
-            // The percussion from the wheel is that wheel's gain, so its
-            // level is summed per wheel and the wheel pass plays it in phase
-            // with the wheel. It is rebuilt every segment while it sounds.
-            let mut perc_active = false;
-            if d.perc_from_wheel {
-                perc_active = self.build_perc_gain(d.perc_harmonic, d.perc_coef.powi(n as i32), self.release_coef.powi(n as i32));
-            } else if self.perc_gain_active {
-                self.gain_perc.fill(0.0);
-                self.gain_perc_end.fill(0.0);
-            }
-            self.perc_gain_active = perc_active;
-            // The releasing sum ramps from its level now to its level at the
-            // segment's end; a key whose release reaches silence leaves it and
-            // the sounding set.
-            let decay = self.release_coef.powi(n as i32);
-            let releasing = self.rel_refs.iter().any(|&r| r != 0);
             let out = &mut mix[..n];
-            if releasing || perc_active {
-                self.wheel_pass::<true>(decay, out);
-                if releasing {
-                    for g in self.gain_rel.iter_mut() {
-                        *g *= decay;
-                    }
-                }
+
+            // The transistor generator: its own oscillators, its own filter,
+            // no percussion and no key click. The wheel and percussion passes
+            // are skipped entirely, so a transistor block costs nothing of
+            // the tonewheel engine.
+            if d.generator == Generator::Transistor {
+                self.transistor_pass(out, d.pitch_vib);
             } else {
-                self.wheel_pass::<false>(1.0, out);
-            }
-            // Percussion: per key, only while it sounds. It runs before the
-            // release update below, so the key's release it multiplies is the
-            // level at the segment's start, as the releasing sum's is. From
-            // the wheel it has already been added to the wheel pass.
-            if !d.perc_from_wheel {
-                let mut perc_keys = [0usize; KEYS];
-                let mut perc_n = 0usize;
-                let mut kbits = self.sounding;
-                while kbits != 0 {
-                    let k = kbits.trailing_zeros() as usize;
-                    kbits &= kbits - 1;
-                    if self.perc[k] > 0.0 {
-                        perc_keys[perc_n] = k;
-                        perc_n += 1;
-                    }
+                // The percussion from the wheel is that wheel's gain, so its
+                // level is summed per wheel and the wheel pass plays it in
+                // phase with the wheel. It is rebuilt every segment while it
+                // sounds.
+                let mut perc_active = false;
+                if d.perc_from_wheel {
+                    perc_active = self.build_perc_gain(d.perc_harmonic, d.perc_coef.powi(n as i32), self.release_coef.powi(n as i32));
+                } else if self.perc_gain_active {
+                    self.gain_perc.fill(0.0);
+                    self.gain_perc_end.fill(0.0);
                 }
-                self.perc_pass(&perc_keys[..perc_n], d.perc_harmonic, d.perc_coef, self.release_coef, out);
+                self.perc_gain_active = perc_active;
+                // The releasing sum ramps from its level now to its level at
+                // the segment's end; a key whose release reaches silence
+                // leaves it and the sounding set.
+                let decay = self.release_coef.powi(n as i32);
+                let releasing = self.rel_refs.iter().any(|&r| r != 0);
+                if releasing || perc_active {
+                    self.wheel_pass::<true>(decay, out);
+                    if releasing {
+                        for g in self.gain_rel.iter_mut() {
+                            *g *= decay;
+                        }
+                    }
+                } else {
+                    self.wheel_pass::<false>(1.0, out);
+                }
+                // Percussion: per key, only while it sounds. It runs before
+                // the release update below, so the key's release it
+                // multiplies is the level at the segment's start, as the
+                // releasing sum's is. From the wheel it has already been
+                // added to the wheel pass.
+                if !d.perc_from_wheel {
+                    let mut perc_keys = [0usize; KEYS];
+                    let mut perc_n = 0usize;
+                    let mut kbits = self.sounding;
+                    while kbits != 0 {
+                        let k = kbits.trailing_zeros() as usize;
+                        kbits &= kbits - 1;
+                        if self.perc[k] > 0.0 {
+                            perc_keys[perc_n] = k;
+                            perc_n += 1;
+                        }
+                    }
+                    self.perc_pass(&perc_keys[..perc_n], d.perc_harmonic, d.perc_coef, self.release_coef, out);
+                }
             }
+            // The release update is shared by both generators; the
+            // transistor generator's key level is rebuilt with it.
+            let decay = self.release_coef.powi(n as i32);
             let mut kbits = self.sounding & !self.held;
             while kbits != 0 {
                 let k = kbits.trailing_zeros() as usize;
@@ -866,7 +1138,9 @@ impl Engine {
             }
             pos = end;
         }
-        self.renormalise();
+        if d.generator == Generator::Tonewheel {
+            self.renormalise();
+        }
 
         self.lfo_phase = lfo_phase;
         self.delay_pos = delay_pos;
@@ -988,7 +1262,15 @@ impl Engine {
     /// releasing) or from the held sum into the releasing sum at level 1.
     /// Events change the sums in place: a block with sixty-one note events at
     /// sixty-one offsets renders sixty-one segments.
+    ///
+    /// The transistor generator's keys carry their own level, so the wheel
+    /// sums leave them alone; only the key's level is updated.
     fn move_key(&mut self, k: usize, on: bool) {
+        if on {
+            self.combo[k].level = self.key_taper[k];
+        } else {
+            self.combo[k].level = 0.0;
+        }
         if self.gains_dirty {
             return;
         }
@@ -1006,6 +1288,10 @@ impl Engine {
     }
 
     /// Rebuild both sums (a drawbar or a percussion take-over changed).
+    ///
+    /// The transistor generator's per-key level is rebuilt here too: it is
+    /// the key's release times the voicing's taper, so a held key keeps the
+    /// taper and a releasing key fades with its release.
     fn build_gains(&mut self) {
         let (mut h, mut hr, mut r, mut rr) = ([0.0f32; NW], [0u8; NW], [0.0f32; NW], [0u8; NW]);
         let mut kbits = self.sounding | self.held;
@@ -1013,12 +1299,23 @@ impl Engine {
             let k = kbits.trailing_zeros() as usize;
             kbits &= kbits - 1;
             if self.held & (1u64 << k) != 0 {
+                self.combo[k].level = self.key_taper[k];
                 let (taps, x) = self.key_taps(k, 1.0);
                 pool(&mut h, &mut hr, &taps, &x, true);
             } else if self.release[k] > 0.0 {
+                self.combo[k].level = self.key_taper[k] * self.release[k];
                 let (taps, x) = self.key_taps(k, self.release[k]);
                 pool(&mut r, &mut rr, &taps, &x, true);
+            } else {
+                self.combo[k].level = 0.0;
             }
+        }
+        // A key that is neither held nor sounding has no level.
+        let mut quiet = !(self.sounding | self.held) & ((1u64 << KEYS) - 1);
+        while quiet != 0 {
+            let k = quiet.trailing_zeros() as usize;
+            quiet &= quiet - 1;
+            self.combo[k].level = 0.0;
         }
         (self.gain_held, self.held_refs, self.gain_rel, self.rel_refs) = (h, hr, r, rr);
         self.gains_dirty = false;

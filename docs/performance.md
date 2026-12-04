@@ -144,12 +144,12 @@ drawbars, percussion, vibrato, chorus, releases and foldback keys) and
    now. The scanner costs about 3 µs on the A53 while vibrato or chorus is on
    (playing bench with and without C3).
 5. **Further cuts, not done**:
-   - *Percussion from the wheel* (add the percussion envelope to the gain of
-     the key's 4' or 2 2/3' wheel instead of a separate oscillator): about
-     8 µs on the A53 while percussion sounds on many keys, and it is what the
-     B-3 does. It changes the sound: the percussion would always be in phase
-     with that wheel (louder with the 4' drawbar out than the average today)
-     and would start at the wheel's phase, not at zero. Owner decision.
+   - *Percussion from the wheel* is done on `opt-fixes` (the owner's choice:
+     the source is a per-sound parameter, from the wheel by default). The
+     percussion level is summed per wheel into the wheel pass, so it is in
+     phase with the wheel and costs no oscillator pass; the separate
+     oscillator is still there for a sound that asks for it. The Mac playing
+     bench went from 2.75 to 2.04 µs per block with the wheel source.
    - *Fused multiply-add* on aarch64: llvm-mca gives 32.5 -> 27.6 cycles per
      sample per sixteen wheels (-15%, about 2 µs), at the price of different
      values on aarch64 and x86_64.
@@ -157,11 +157,12 @@ drawbars, percussion, vibrato, chorus, releases and foldback keys) and
      0.33 ms) would cap a block at 16 or 8 segments and the worst block at
      about 45 or 30 µs on the A53.
 
-## Found on the way (unchanged, not fixed here)
+## Found on the way
 
-- Percussion is not scaled by the key's release: after note-off it keeps
-  sounding at its own level until the key's release ends (about 0.4 s), then
-  stops at once. Both `perf-1` and `opt-study` do this.
+- Percussion was not scaled by the key's release: after note-off it kept
+  sounding at its own level until the key's release ended (about 0.4 s), then
+  stopped at once. Both `perf-1` and `opt-study` did this; `opt-fixes` fixes
+  it (the percussion level is multiplied by the key's release).
 - The old benchmark's "61 keys" pressed MIDI 60-120; only 37 are on the
   manual.
 

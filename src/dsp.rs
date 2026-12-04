@@ -159,6 +159,7 @@ enum Event {
     NoteOn { key: u8, velocity: f64 },
     NoteOff { key: u8 },
     Param { id: u32, value: f64 },
+    Sustain { on: bool },
 }
 
 
@@ -192,6 +193,11 @@ pub struct Engine {
     /// The wheel each key's drawbar taps.
     tap: [[usize; TAPS]; KEYS],
     held: u64,
+    /// Sustain pedal (MIDI CC64): while it is down a note-off holds the key's
+    /// release at 1.0 instead of starting it.
+    sustain: bool,
+    /// Bit k set while key k's note-off is held by the pedal.
+    sustained: u64,
     /// Bit k set while key k is held or its release is still sounding.
     /// A key whose percussion is frozen above the cutoff is not in this set:
     /// percussion only decays while the key is held or releasing.
@@ -251,6 +257,8 @@ impl Engine {
             gain_drawbars: [0.0; TAPS],
             tap: [[0; TAPS]; KEYS],
             held: 0,
+            sustain: false,
+            sustained: 0,
             sounding: 0,
             release: [0.0; KEYS],
             click_amp: 0.0,
@@ -334,6 +342,8 @@ impl Engine {
         self.gain_held.fill(0.0);
         self.gains_dirty = true;
         self.held = 0;
+        self.sustain = false;
+        self.sustained = 0;
         self.sounding = 0;
         self.release.fill(0.0);
         self.click_amp = 0.0;
@@ -374,6 +384,14 @@ impl Engine {
         self.push(Timed { time, ev: Event::Param { id, value } });
     }
 
+    /// The sustain pedal (MIDI CC64) at `time` samples into the next block.
+    /// While it is down, a note-off holds the key's release at 1.0; the
+    /// release starts when the pedal is lifted. It is an event like any other,
+    /// so a note released earlier in the same block is not held by it.
+    pub fn sustain(&mut self, on: bool, time: u32) {
+        self.push(Timed { time, ev: Event::Sustain { on } });
+    }
+
     fn push(&mut self, t: Timed) {
         if self.event_count < MAX_EVENTS {
             self.events[self.event_count] = t;
@@ -407,6 +425,7 @@ impl Engine {
                 let was_held = self.held & (1u64 << k) != 0;
                 self.held |= 1u64 << k;
                 self.sounding |= 1u64 << k;
+                self.sustained &= !(1u64 << k);
                 // A key click is the key's mechanical noise; with every drawbar
                 // at 0 there is no tone to click against, so stay silent.
                 if params.drawbars().iter().any(|&d| d != 0) {
@@ -432,11 +451,33 @@ impl Engine {
             Event::NoteOff { key } => {
                 let Some(k) = Self::key_index(key) else { return false };
                 if self.held & (1u64 << k) != 0 {
-                    self.held &= !(1u64 << k);
-                    self.move_key(k, false);
                     // Key-off click: the key's mechanical noise as it opens.
                     if self.release[k] > 0.0 {
                         self.add_click();
+                    }
+                    if self.sustain {
+                        // The pedal holds the note: the release starts when it
+                        // is lifted.
+                        self.sustained |= 1u64 << k;
+                    } else {
+                        self.held &= !(1u64 << k);
+                        self.move_key(k, false);
+                    }
+                }
+            }
+            Event::Sustain { on } => {
+                if on == self.sustain {
+                    return false;
+                }
+                self.sustain = on;
+                if !on {
+                    let mut bits = self.sustained;
+                    self.sustained = 0;
+                    while bits != 0 {
+                        let k = bits.trailing_zeros() as usize;
+                        bits &= bits - 1;
+                        self.held &= !(1u64 << k);
+                        self.move_key(k, false);
                     }
                 }
             }
@@ -1191,6 +1232,41 @@ mod tests {
         let l = render(&mut e, &p, 64);
         assert!(l[..32].iter().all(|&x| x == 0.0), "event applied before its offset");
         assert!(l[32..].iter().any(|&x| x.abs() > 1e-5), "event never applied");
+    }
+
+    #[test]
+    fn the_sustain_pedal_holds_the_release_until_it_is_lifted() {
+        // A note-off under the pedal held the release at 1.0 and started it
+        // only when the pedal was lifted.
+        let mut e = engine();
+        let p = only_drawbar(2);
+        e.note_on(60, 1.0, 0);
+        let _ = render(&mut e, &p, 64);
+        e.sustain(true, 0);
+        e.note_off(60, 0);
+        let _ = render(&mut e, &p, 64);
+        assert_eq!(e.held_count(), 1, "pedal did not hold the key");
+        assert_eq!(e.release[60 - KEY_BASE as usize], 1.0, "release started under the pedal");
+        e.sustain(false, 0);
+        let _ = render(&mut e, &p, 64);
+        assert!(e.release[60 - KEY_BASE as usize] < 1.0, "pedal up did not start the release");
+        let rest = render(&mut e, &p, 48000);
+        assert!(rest[48000 - 100..].iter().all(|&x| x == 0.0), "tail still sounding");
+        assert!(!e.take_ended().is_empty(), "no NOTE_END after the pedal was lifted");
+    }
+
+    #[test]
+    fn a_note_released_before_the_pedal_went_down_in_the_same_block_is_not_sustained() {
+        // The pedal was applied as its event was read, before the block was
+        // rendered, so it sustained a note released earlier in the same block.
+        let mut e = engine();
+        let p = only_drawbar(2);
+        e.note_on(60, 1.0, 0);
+        e.note_off(60, 16);
+        e.sustain(true, 32);
+        let _ = render(&mut e, &p, 64);
+        assert_eq!(e.held_count(), 0, "a note released before the pedal was sustained");
+        assert!(e.release[60 - KEY_BASE as usize] < 1.0, "release did not start");
     }
 
     #[test]

@@ -105,6 +105,9 @@ pub struct Engine {
     /// The wheel each key's drawbar taps.
     tap: [[usize; TAPS]; KEYS],
     held: u64,
+    /// Bit w set while `wheel_refs[w] != 0`; the generator only advances and
+    /// renders the wheels in this set.
+    active_wheels: [u64; 2],
     /// Bit k set while key k is held or its release or click is still sounding.
     /// A key whose percussion is frozen above the cutoff is not in this set:
     /// percussion only decays while the key is held or releasing.
@@ -145,6 +148,7 @@ impl Engine {
             wheel_val: [0.0; WHEEL_COUNT],
             tap: [[0; TAPS]; KEYS],
             held: 0,
+            active_wheels: [0; 2],
             sounding: 0,
             release: [0.0; KEYS],
             click: [0.0; KEYS],
@@ -202,6 +206,7 @@ impl Engine {
         self.wheel_refs.fill(0);
         self.wheel_val.fill(0.0);
         self.held = 0;
+        self.active_wheels = [0; 2];
         self.sounding = 0;
         self.release.fill(0.0);
         self.click.fill(0.0);
@@ -267,14 +272,22 @@ impl Engine {
     #[inline]
     fn add_ref(&mut self, k: usize) {
         for d in 0..TAPS {
-            self.wheel_refs[self.tap[k][d]] += 1;
+            let w = self.tap[k][d];
+            self.wheel_refs[w] += 1;
+            if self.wheel_refs[w] == 1 {
+                self.active_wheels[w / 64] |= 1u64 << (w % 64);
+            }
         }
     }
 
     #[inline]
     fn drop_ref(&mut self, k: usize) {
         for d in 0..TAPS {
-            self.wheel_refs[self.tap[k][d]] -= 1;
+            let w = self.tap[k][d];
+            self.wheel_refs[w] -= 1;
+            if self.wheel_refs[w] == 0 {
+                self.active_wheels[w / 64] &= !(1u64 << (w % 64));
+            }
         }
     }
 
@@ -380,21 +393,32 @@ impl Engine {
                 self.apply(t, params);
             }
 
-            for w in 0..WHEEL_COUNT {
-                if self.wheel_refs[w] != 0 {
-                    self.phase[w] = self.phase[w].wrapping_add(self.wheel_inc[w]);
-                    let p = self.phase[w];
-                    let ti = (p >> PHASE_SHIFT) as usize;
-                    let fr = ((p >> FRAC_SHIFT) & 0xFFFF) as f32 * FRAC_SCALE;
-                    let main = self.table[ti] + fr * (self.table[ti + 1] - self.table[ti]);
-                    let q = (p.wrapping_add(QUAD_PHASE) >> PHASE_SHIFT) as usize;
-                    self.wheel_val[w] = (main + LEAKAGE[w] * self.table[q]) * WHEEL_LEVEL[w];
+            // Only the wheels a held or releasing key holds a reference on.
+            let mut words = self.active_wheels;
+            while words != [0, 0] {
+                for wi in 0..2 {
+                    let mut bits = words[wi];
+                    while bits != 0 {
+                        let w = wi * 64 + bits.trailing_zeros() as usize;
+                        bits &= bits - 1;
+                        self.phase[w] = self.phase[w].wrapping_add(self.wheel_inc[w]);
+                        let p = self.phase[w];
+                        let ti = (p >> PHASE_SHIFT) as usize;
+                        let fr = ((p >> FRAC_SHIFT) & 0xFFFF) as f32 * FRAC_SCALE;
+                        let main = self.table[ti] + fr * (self.table[ti + 1] - self.table[ti]);
+                        let q = (p.wrapping_add(QUAD_PHASE) >> PHASE_SHIFT) as usize;
+                        self.wheel_val[w] = (main + LEAKAGE[w] * self.table[q]) * WHEEL_LEVEL[w];
+                    }
                 }
+                words[0] = 0;
+                words[1] = 0;
             }
 
             let mut mix = 0.0f32;
-            let mut k = 0;
-            while k < KEYS {
+            let mut kbits = self.sounding;
+            while kbits != 0 {
+                let k = kbits.trailing_zeros() as usize;
+                kbits &= kbits - 1;
                 let held = self.held & (1u64 << k) != 0;
                 let rel = if held { 1.0 } else { self.release[k] };
                 if held || rel > 0.0 {
@@ -445,7 +469,6 @@ impl Engine {
                 if !held && self.release[k] == 0.0 && self.click[k] == 0.0 {
                     self.sounding &= !(1u64 << k);
                 }
-                k += 1;
             }
 
             // Scanner: a delay line swept at the scanner rate.

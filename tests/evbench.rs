@@ -6,7 +6,7 @@ use oscairn_organ::params::{Params, VOLUME};
 #[test]
 fn bench_event_storm() {
     let mut engine = Engine::new();
-    engine.activate(48000.0);
+    engine.activate(48000.0, &oscairn_organ::voicing::Voicing::default());
     let params = Params::new();
     for i in 0..9 { params.set(i, 8); }
     params.set(VOLUME, 1_000_000);

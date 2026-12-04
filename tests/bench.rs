@@ -9,14 +9,49 @@ use oscairn_organ::params::{Params, PERC_ENABLE, PERC_TRIGGER, VIBRATO, VOLUME};
 const BLOCKS: usize = 4000;
 
 fn setup() -> (Engine, Params) {
+    setup_voicing(&oscairn_organ::voicing::Voicing::default())
+}
+
+fn setup_voicing(voicing: &oscairn_organ::voicing::Voicing) -> (Engine, Params) {
     let mut engine = Engine::new();
-    engine.activate(48000.0);
+    engine.activate(48000.0, voicing);
     let params = Params::new();
     for i in 0..9 {
         params.set(i, 8);
     }
     params.set(VOLUME, 1_000_000);
     (engine, params)
+}
+
+/// A voicing with the lowest `n` wheels on a table (a sine cycle).
+fn low_wheels_on_tables(n: usize) -> oscairn_organ::voicing::Voicing {
+    let mut v = oscairn_organ::voicing::Voicing::default();
+    let cycle: Vec<f32> = (0..256)
+        .map(|i| (2.0 * std::f64::consts::PI * i as f64 / 256.0).sin() as f32)
+        .collect();
+    for w in 0..n {
+        v.wave[w] = oscairn_organ::voicing::Wave::Cycle(cycle.clone());
+    }
+    v
+}
+
+/// A voicing with every wheel on a table (a sine cycle).
+fn all_wheels_on_tables() -> oscairn_organ::voicing::Voicing {
+    low_wheels_on_tables(oscairn_organ::wheels::WHEEL_COUNT)
+}
+
+fn bench_voicing(keys: u8, frames: usize, voicing: &oscairn_organ::voicing::Voicing) -> f64 {
+    let (mut engine, params) = setup_voicing(voicing);
+    let low = if keys > 36 { 36 } else { 60 };
+    for key in low..low + keys {
+        engine.note_on(key, 1.0, 0);
+    }
+    let mut left = vec![0.0f32; frames];
+    let mut right = vec![0.0f32; frames];
+    for _ in 0..(24000 / frames) {
+        engine.render(&params, &mut left, &mut right);
+    }
+    time(|| engine.render(&params, &mut left, &mut right))
 }
 
 /// Best of five runs, in microseconds per block.
@@ -89,6 +124,10 @@ fn bench_blocks() {
         ("61 keys, 128", bench(61, 128)),
         ("playing, 128", bench_playing()),
         ("idle, 128", bench_idle()),
+        ("10 keys, 128, low 12 on tables", bench_voicing(10, 128, &low_wheels_on_tables(12))),
+        ("61 keys, 128, low 12 on tables", bench_voicing(61, 128, &low_wheels_on_tables(12))),
+        ("10 keys, 128, all on tables", bench_voicing(10, 128, &all_wheels_on_tables())),
+        ("61 keys, 128, all on tables", bench_voicing(61, 128, &all_wheels_on_tables())),
     ];
     for (name, us) in r {
         println!("bench {name}: {us:.3} us/block");

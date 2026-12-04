@@ -41,7 +41,7 @@ const SILENCE: f32 = 1e-6;
 ///
 /// TODO(historical): the manual's key-off behaviour is not a single time
 /// constant; this is a placeholder short release.
-const RELEASE_S: f64 = 0.03;
+pub(crate) const RELEASE_S: f64 = 0.03;
 
 /// Key-click decay time constant, in seconds. TODO(historical).
 const CLICK_S: f64 = 0.02;
@@ -66,7 +66,7 @@ const SCANNER_HZ: f64 = 6.9;
 
 /// Scanner delay line size, in samples. The maximum swept delay must stay
 /// below this.
-const DELAY_SIZE: usize = 256;
+pub(crate) const DELAY_SIZE: usize = 256;
 /// Scanner delay at the centre of the sweep, in samples.
 const DELAY_BASE: f32 = 2.0;
 /// Scanner sweep depth for V1, V2, V3, in samples.
@@ -377,6 +377,10 @@ impl Engine {
         } else {
             self.perc_coef[1]
         };
+        // The percussion's harmonic setting picks the 4' wheel (second) or the
+        // 2 2/3' wheel (third); it was read from the parameter table but never
+        // used.
+        let perc_harmonic = params.get(crate::params::PERC_HARMONIC) != 0;
         let release_coef = self.release_coef;
         let click_coef = self.click_coef;
         let lfo_inc = self.lfo_inc;
@@ -458,7 +462,7 @@ impl Engine {
                     }
                     let p = self.perc[k];
                     if p > 0.0 {
-                        let ph = self.perc_phase[k].wrapping_add(self.perc_inc[k][1]);
+                        let ph = self.perc_phase[k].wrapping_add(self.perc_inc[k][perc_harmonic as usize]);
                         self.perc_phase[k] = ph;
                         let ti = (ph >> PHASE_SHIFT) as usize;
                         let fr = ((ph >> FRAC_SHIFT) & 0xFFFF) as f32 * FRAC_SCALE;

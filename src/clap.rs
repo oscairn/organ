@@ -732,7 +732,10 @@ static TAIL_EXT: clap_plugin_tail = clap_plugin_tail {
 };
 
 unsafe extern "C" fn tail_get(_p: *const clap_plugin) -> u32 {
-    0
+    // The release (0.41 s to the cutoff) plus the scanner delay line (256
+    // samples) must be allowed to finish after the last key is released, so
+    // the tail is nonzero for as long as a note can still be sounding.
+    (crate::dsp::RELEASE_S + crate::dsp::DELAY_SIZE as f64 / 48000.0).ceil() as u32
 }
 
 static RENDER_EXT: clap_plugin_render = clap_plugin_render {

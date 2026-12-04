@@ -124,16 +124,42 @@ Renders 64-frame blocks at 48 kHz with all drawbars out, after a warm-up, and
 prints microseconds per block:
 
 ```text
-bench_64_block: 5.40 us/block (2000 blocks, 10 keys, 9 drawbars)
-bench_64_block_all_keys: 8.75 us/block (2000 blocks, 61 keys, 9 drawbars)
+bench_64_block: 3.41 us/block (2000 blocks, 10 keys, 9 drawbars)
+bench_64_block_all_keys: 7.76 us/block (2000 blocks, 61 keys, 9 drawbars)
+bench_64_block_idle: 0.0083 us/block (2000 blocks, no keys)
 ```
 
 Measured on the development Mac (Apple Silicon, Rust 1.95, release profile
-with LTO): **5.4-5.5 µs per 64-frame block with 10 keys held, 8.7-8.9 µs with
-all 61 keys held**. What the benchmark does **not** include: the rotary
-speaker, oversampling, the CLAP wrapper's event and flush work, and any host
-overhead; it measures `Engine::render` only, with the 8' drawbar at full and
-every other drawbar at full, and with the scanner off.
+with LTO). What the benchmark does **not** include: the rotary speaker,
+oversampling, the CLAP wrapper's event and flush work, and any host overhead;
+it measures `Engine::render` only, with every drawbar at full and with the
+scanner off.
+
+### Performance work, step by step
+
+Each step was measured with the benchmark above on the same machine, and the
+rendered output was compared against a reference render made before the first
+step (all drawbars out, percussion, chorus, release, foldback keys, 1.5 M
+frames): every step is bit-identical to that reference, so the max sample
+difference is 0.
+
+| step | 10 keys (µs/block) | 61 keys (µs/block) | idle (µs/block) |
+| --- | --- | --- | --- |
+| before | 6.08 | 8.81 | not measured |
+| 1. sleep when silent | 6.69 | 9.60 | 0.0102 |
+| 2. visit only held or releasing keys | 3.42 | 7.96 | 0.0118 |
+| 3. branch-free key mix, shared wheel pass | 3.40 | 7.75 | 0.0084 |
+| 4. two fixed wheel words | 3.37 | 7.63 | 0.0083 |
+| 5. percussion harmonic, tail | 3.41 | 7.76 | 0.0083 |
+
+Step 1 costs about 10% while notes sound (the delay-line occupancy count and
+the sounding set) and takes the idle case from a full generator pass to
+essentially nothing. Step 2 is the large win: the per-sample loops walk set
+bits instead of 61 keys and 91 wheels. Step 3 removes the per-key branch and
+the nine-iteration tap loop. Step 4 gives the compiler two fixed bitset words
+instead of a slice; the release build emits no SIMD in `render` (no `ldr q`,
+no `fadd.4s`), because each wheel's wavetable read is a gather and the set-bit
+walk is a dependency chain, so no intrinsics were added.
 
 setBfree's figure for one organ sound is 400-690 µs per block, about three
 quarters of it in its rotary; this slice is roughly two orders of magnitude

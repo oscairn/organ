@@ -61,12 +61,16 @@ fn default_sound_fingerprint() {
         block(&mut engine, &params, &mut all);
     }
 
-    // Re-recorded when the output level, the Key Click parameter and the 1'
-    // cut with the percussion on changed the default sound (oscairn/organ#1).
+    // Re-recorded when the wheel frequencies became the B-3's real gear
+    // ratios and tooth counts (oscairn/organ#2): every wheel's pitch moved,
+    // so the default sound's samples changed. The earlier value was recorded
+    // when the output level, the Key Click parameter and the 1' cut with the
+    // percussion on changed the default sound (oscairn/organ#1).
     // Windows renders differently in the last bits (most likely its runtime's
     // sin, which fills the tables), so it has its own checksum. Linux and
     // macOS match main's render on macOS; the Windows value was recorded by
-    // CI on this test's first run there, not compared with main on Windows.
-    let want = if cfg!(target_os = "windows") { 3706948418464056845 } else { 15824324715560013881 };
+    // CI (re-recorded from CI's output with the new wheels), not compared
+    // with main on Windows.
+    let want = if cfg!(target_os = "windows") { 2165198172086094057 } else { 172901788541195481 };
     assert_eq!(checksum(&all), want);
 }

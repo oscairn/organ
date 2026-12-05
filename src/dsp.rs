@@ -2122,11 +2122,10 @@ mod tests {
 
     #[test]
     fn a_cycle_with_harmonics_above_nyquist_adds_no_energy_above_045_sample_rate() {
-        // Wheel 87 is the highest wheel a key can tap (key 96, 2 2/3'). Its
-        // fundamental is about 6.6 kHz, so the fourth harmonic is above
-        // 0.45 * 48 kHz = 21.6 kHz and must be dropped; the third is below it
-        // and must stay.
-        let wheel = crate::wheels::tap_wheel(96, 4);
+        // The highest wheel a key can tap is C8 (key 96, 1'), at 4189 Hz. Its
+        // fifth harmonic is below 0.45 * 48 kHz = 21.6 kHz and must stay; the
+        // sixth is above it and must be dropped.
+        let wheel = crate::wheels::tap_wheel(96, 8);
         let f = crate::wheels::wheel_freq(wheel);
         let cycle: Vec<f32> = (0..256)
             .map(|i| {
@@ -2138,14 +2137,14 @@ mod tests {
         v.wave[wheel] = Wave::Cycle(cycle);
         let mut e = engine();
         e.activate(48000.0, &v);
-        let p = only_drawbar(4);
+        let p = only_drawbar(8);
         e.note_on(96, 1.0, 0);
         let l = render(&mut e, &p, 8192);
         let at1 = energy_at(&l, f);
-        let at3 = energy_at(&l, 3.0 * f);
-        let at4 = energy_at(&l, 4.0 * f);
-        assert!(at3 > 0.01 * at1, "the third harmonic was dropped: {at3} vs {at1}");
-        assert!(at4 < 1e-3 * at1, "energy above 0.45 sample rate: {at4} vs {at1}");
+        let at5 = energy_at(&l, 5.0 * f);
+        let at6 = energy_at(&l, 6.0 * f);
+        assert!(at5 > 0.01 * at1, "the fifth harmonic was dropped: {at5} vs {at1}");
+        assert!(at6 < 1e-3 * at1, "energy above 0.45 sample rate: {at6} vs {at1}");
     }
 
     /// The largest difference between a table wheel given `cycle` and the
@@ -2258,7 +2257,7 @@ mod tests {
 
     #[test]
     fn held_key_produces_signal_at_the_wheel_frequency() {
-        // The 8' drawbar on key 60 taps wheel 32. The rendered energy must be
+        // The 8' drawbar on key 60 taps wheel 36. The rendered energy must be
         // at that wheel's frequency, not at the equal-tempered A440 pitch and
         // not at some other wheel.
         let mut e = engine();
@@ -2271,10 +2270,10 @@ mod tests {
         assert!(at_want > energy_at(&l, want * 1.03), "no energy at {want}");
         assert!(at_want > energy_at(&l, want * 0.97), "no energy at {want}");
         // The equal-tempered pitch of the same key is a different frequency:
-        // the wheel is 0.26 cents sharp of it.
+        // the wheel is 0.58 cents flat of it.
         let et = 440.0 * 2f64.powf((60.0 - 69.0) / 12.0);
         assert!((want - et).abs() > 0.001, "wheel is equal-tempered");
-        // The two are 0.26 cents apart, which is below the resolution of an
+        // The two are 0.58 cents apart, which is below the resolution of an
         // 8192-sample DFT; both bins carry the same energy.
         assert!(energy_at(&l, et) > 0.0, "no energy at the equal-tempered pitch");
     }

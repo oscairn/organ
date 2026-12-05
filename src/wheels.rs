@@ -8,35 +8,26 @@
 //! f = teeth * MOTOR_REV_PER_SEC * driver_teeth / driven_teeth
 //! ```
 //!
-//! The motor speed and the generator's construction data (the twelve gear
-//! pairs and the ninety-one wheel tooth counts) are the documented values this
-//! model needs. The motor speed is 20 rev/s (Hammond tonewheel generator
-//! service manual, generator/motor section; TODO: exact page and edition).
+//! The motor speed is 20 rev/s (setBfree `src/tonegen.c:1463`, the 60 Hz
+//! generator's shaft speed).
 //!
-//! TODO(historical): the twelve gear pairs in `GEAR_TEETH` and the ninety-one
-//! wheel tooth counts in `WHEEL_TEETH` are a provisional reconstruction, not
-//! the service-manual numbers. Each wheel's gear pair and tooth count below is
-//! the best approximation of its nominal equal-tempered pitch (MIDI 28..=118)
-//! that can be built from the twelve ratios in `GEAR_TEETH` with 2..=192
-//! teeth. The twelve ratios are the best rational approximations of the twelve
-//! equal-tempered semitones with driver and driven tooth counts of 63 or less.
-//! The result is slightly off equal temperament, as the real generator is: the
-//! worst wheel is 51 cents flat (the lowest wheel, where a 2-tooth minimum at
-//! 20 rev/s cannot reach 41.2 Hz); every wheel from MIDI 36 up is within 2
-//! cents. Replace both tables with the service-manual tooth counts when they
-//! are available.
+//! The twelve gear pairs are the published Hammond ratios, one per pitch
+//! class (setBfree `src/tonegen.c:144-157`, `gears60ratios`): C 85/104,
+//! C# 71/82, D 67/73, D# 35/36, E 69/67, F 12/11, F# 37/32, G 49/40,
+//! G# 48/37, A 11/8, A# 67/46, B 54/35.
+//!
+//! The ninety-one wheels are C1..F#8. The seven octaves C1..B7 have 2, 4, 8,
+//! 16, 32, 64 and 128 teeth (the low wheels have fewer teeth), and the top
+//! seven (C8..F#8) have 192 teeth and the gear pair five semitones up, as the
+//! B-3's top octave does (setBfree `src/tonegen.c:1449-1457`: `teeth` is
+//! `2^(octave+1)`, `192` and `select += 5` from frequency number 84). The
+//! result is slightly off equal temperament, as the real generator is.
 //!
 //! A key does not own a wheel. The nine drawbars are taps into the shared
 //! wheels at fixed wheel-index offsets (`DRAWBAR_OFFSET`); every key that asks
 //! for the same wheel reads the same phase accumulator, so keys on the same
 //! wheel stay coherent. A tap above the top wheel folds back down by whole
 //! octaves, as the B-3's top footages do (`fold_pitch`).
-//!
-//! The ninety-one wheels here run from MIDI 28 to 118, four semitones above
-//! the B-3's C1 (wheel 1) to F#8 (wheel 91): the provisional tooth table has no
-//! wheels for C1-D#1, which the B-3's lowest manual octave reads for its 16'
-//! drawbar. Those four are extra wheels after the ninety-one (`EXTRA_WHEELS`),
-//! each the wheel an octave up at half its speed, with that wheel's voicing.
 //!
 //! Keys outside the manual (C2-C7) play by the voicing's `OutOfRange` rule
 //! (`key_wheel`): extend continues the generator with more extra wheels, down
@@ -52,45 +43,56 @@ pub const MOTOR_REV_PER_SEC: f64 = 20.0;
 /// Number of driving/driven gear pairs.
 pub const GEAR_PAIRS: usize = 12;
 
-/// The twelve gear pairs as (driver teeth, driven teeth).
+/// The twelve gear pairs as (driver teeth, driven teeth), one per pitch class
+/// C..B.
 ///
-/// TODO(historical): service-manual tooth counts. The values here are the best
-/// rational approximations of the twelve equal-tempered semitones with both
-/// counts at most 63.
+/// The published Hammond ratios for a 60 Hz generator (setBfree
+/// `src/tonegen.c:144-157`, `gears60ratios`).
 pub const GEAR_TEETH: [(u16, u16); GEAR_PAIRS] = [
-    (1, 1),
-    (53, 50),
-    (55, 49),
-    (44, 37),
-    (63, 50),
-    (4, 3),
-    (58, 41),
-    (3, 2),
-    (27, 17),
-    (37, 22),
-    (57, 32),
-    (17, 9),
+    (85, 104),
+    (71, 82),
+    (67, 73),
+    (35, 36),
+    (69, 67),
+    (12, 11),
+    (37, 32),
+    (49, 40),
+    (48, 37),
+    (11, 8),
+    (67, 46),
+    (54, 35),
 ];
 
 /// The gear pair each wheel uses, indexed by wheel.
 ///
-/// TODO(historical): service-manual gear assignment.
+/// Wheel `i` is the pitch class `i % 12` of the octave `i / 12`. The top
+/// octave (wheels 84-90, C8-F#8) uses the pair five semitones up, as the
+/// B-3's 192-tooth top wheels do (setBfree `src/tonegen.c:1449-1457`).
 pub const WHEEL_GEAR: [u8; WHEEL_COUNT] = [
-        1, 2, 3, 4, 5, 6, 0, 1, 2, 10, 3, 0, 1, 2, 7, 0, 1, 2, 3, 4, 5, 0, 1, 2,
-    3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0, 1, 2, 3, 4, 5, 6,
-    0, 8, 0, 10, 2, 0, 4, 2, 3, 4, 8, 9, 10, 8, 0, 10, 2, 0, 4, 2, 3, 4, 6, 9,
-    8, 8, 0, 11, 2, 0, 4, 2, 3, 4, 6, 9, 8, 8, 9, 11, 11, 11, 11,
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, // C1-B1
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, // C2-B2
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, // C3-B3
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, // C4-B4
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, // C5-B5
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, // C6-B6
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, // C7-B7
+    5, 6, 7, 8, 9, 10, 11, // C8-F#8
 ];
 
 /// The tooth count of each wheel.
 ///
-/// TODO(historical): service-manual tooth counts. The values here are the best
-/// approximation of each wheel's nominal pitch with 2..=192 teeth.
+/// The B-3's wheels: the low octaves have fewer teeth, 2, 4, 8, 16, 32, 64
+/// and 128 for C1-B7, and the top seven (C8-F#8) have 192 (setBfree
+/// `src/tonegen.c:1451-1455`).
 pub const WHEEL_TEETH: [u16; WHEEL_COUNT] = [
-        2, 2, 2, 2, 2, 2, 3, 3, 3, 2, 3, 4, 4, 4, 3, 5, 5, 5, 5, 5, 5, 7, 7, 7,
-    7, 7, 7, 7, 7, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 22, 22, 22, 22, 22, 22, 22,
-    33, 22, 37, 22, 37, 44, 37, 44, 44, 44, 37, 37, 37, 44, 74, 44, 74, 88, 74, 88, 88, 88, 83, 74,
-    83, 88, 148, 83, 148, 176, 148, 176, 176, 176, 166, 148, 166, 176, 176, 166, 176, 186, 192,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, // C1-B1
+    4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, // C2-B2
+    8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, // C3-B3
+    16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, // C4-B4
+    32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, // C5-B5
+    64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, // C6-B6
+    128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, // C7-B7
+    192, 192, 192, 192, 192, 192, 192, // C8-F#8
 ];
 
 /// The frequency of a wheel, from its tooth count and gear pair (an extra
@@ -101,9 +103,9 @@ pub fn wheel_freq(wheel: usize) -> f64 {
     WHEEL_TEETH[src] as f64 * MOTOR_REV_PER_SEC * driver as f64 / driven as f64 * 2f64.powi(octaves)
 }
 
-/// The lowest wheel's nominal MIDI note. Wheel `i` is nominally MIDI
-/// `WHEEL_MIDI_BASE + i`; the real frequencies come from `wheel_freq`.
-pub const WHEEL_MIDI_BASE: u8 = 28;
+/// The lowest wheel's nominal MIDI note (C1, wheel 1). Wheel `i` is nominally
+/// MIDI `WHEEL_MIDI_BASE + i`; the real frequencies come from `wheel_freq`.
+pub const WHEEL_MIDI_BASE: u8 = 24;
 
 /// Number of keys on the manual.
 pub const KEY_COUNT: usize = 61;
@@ -135,9 +137,9 @@ pub const LADDER_LOW: i32 = 24;
 pub const LADDER_HIGH: i32 = WHEEL_MIDI_BASE as i32 + WHEEL_COUNT as i32 - 1;
 
 /// Wheels after the ninety-one real ones, one for every other MIDI pitch:
-/// C1-D#1 (MIDI 24-27, see the module notes), then MIDI 0-23 and 119-127 for
-/// the keys outside the manual. The order keeps the first ninety-five where
-/// they were, so the manual's keys sum their wheels in the same order.
+/// MIDI 0-23 below C1 and 115-127 above F#8, for the keys outside the manual.
+/// The real wheels come first, so the manual's keys sum their wheels in the
+/// same order.
 pub const EXTRA_WHEELS: usize = 128 - WHEEL_COUNT;
 
 /// Every wheel the engine runs: the real ones, then the extra ones.
@@ -147,21 +149,16 @@ pub const ALL_WHEELS: usize = WHEEL_COUNT + EXTRA_WHEELS;
 pub fn pitch_wheel(m: i32) -> usize {
     match m {
         _ if m >= WHEEL_MIDI_BASE as i32 && m <= LADDER_HIGH => (m - WHEEL_MIDI_BASE as i32) as usize,
-        _ if m >= LADDER_LOW && m < WHEEL_MIDI_BASE as i32 => WHEEL_COUNT + (m - LADDER_LOW) as usize,
-        _ if m < LADDER_LOW => WHEEL_COUNT + EXTRA_LOW + m as usize,
+        _ if m < LADDER_LOW => WHEEL_COUNT + m as usize,
         _ => m as usize,
     }
 }
-
-/// C1-D#1, the first extra wheels.
-const EXTRA_LOW: usize = (WHEEL_MIDI_BASE as i32 - LADDER_LOW) as usize;
 
 /// The MIDI pitch a wheel sounds (the inverse of `pitch_wheel`).
 pub fn wheel_midi(wheel: usize) -> i32 {
     match wheel {
         _ if wheel < WHEEL_COUNT => WHEEL_MIDI_BASE as i32 + wheel as i32,
-        _ if wheel < WHEEL_COUNT + EXTRA_LOW => LADDER_LOW + (wheel - WHEEL_COUNT) as i32,
-        _ if wheel < WHEEL_COUNT + EXTRA_LOW + LADDER_LOW as usize => (wheel - WHEEL_COUNT - EXTRA_LOW) as i32,
+        _ if wheel < WHEEL_COUNT + LADDER_LOW as usize => (wheel - WHEEL_COUNT) as i32,
         _ => wheel as i32,
     }
 }
@@ -248,6 +245,22 @@ pub fn tap_freq(key: u8, drawbar: usize) -> f64 {
 mod tests {
     use super::*;
 
+    /// The sourced generator data, one (teeth, gear pair) per wheel: the
+    /// twelve published Hammond ratios (setBfree `src/tonegen.c:144-157`,
+    /// `gears60ratios`) and the B-3's tooth counts (2, 4, 8, 16, 32, 64 and
+    /// 128 for C1-B7, 192 for C8-F#8; setBfree `src/tonegen.c:1451-1455`),
+    /// at the generator's 20 rev/s shaft speed (`src/tonegen.c:1463`).
+    const SOURCED: [(u16, u8); WHEEL_COUNT] = [
+        (2, 0), (2, 1), (2, 2), (2, 3), (2, 4), (2, 5), (2, 6), (2, 7), (2, 8), (2, 9), (2, 10), (2, 11),
+        (4, 0), (4, 1), (4, 2), (4, 3), (4, 4), (4, 5), (4, 6), (4, 7), (4, 8), (4, 9), (4, 10), (4, 11),
+        (8, 0), (8, 1), (8, 2), (8, 3), (8, 4), (8, 5), (8, 6), (8, 7), (8, 8), (8, 9), (8, 10), (8, 11),
+        (16, 0), (16, 1), (16, 2), (16, 3), (16, 4), (16, 5), (16, 6), (16, 7), (16, 8), (16, 9), (16, 10), (16, 11),
+        (32, 0), (32, 1), (32, 2), (32, 3), (32, 4), (32, 5), (32, 6), (32, 7), (32, 8), (32, 9), (32, 10), (32, 11),
+        (64, 0), (64, 1), (64, 2), (64, 3), (64, 4), (64, 5), (64, 6), (64, 7), (64, 8), (64, 9), (64, 10), (64, 11),
+        (128, 0), (128, 1), (128, 2), (128, 3), (128, 4), (128, 5), (128, 6), (128, 7), (128, 8), (128, 9), (128, 10), (128, 11),
+        (192, 5), (192, 6), (192, 7), (192, 8), (192, 9), (192, 10), (192, 11),
+    ];
+
     #[test]
     fn wheel_frequency_follows_the_gear_formula() {
         for w in 0..WHEEL_COUNT {
@@ -256,6 +269,44 @@ mod tests {
             assert!((wheel_freq(w) - want).abs() < 1e-9, "wheel {w}");
             assert!((2..=192).contains(&WHEEL_TEETH[w]), "wheel {w} teeth");
         }
+    }
+
+    #[test]
+    fn every_wheel_matches_the_sourced_frequency() {
+        // The tables are the sourced ones, and every wheel sounds the
+        // frequency that source's tooth count and gear pair give at 20 rev/s.
+        for w in 0..WHEEL_COUNT {
+            let (teeth, gear) = SOURCED[w];
+            assert_eq!(WHEEL_TEETH[w], teeth, "wheel {w} teeth");
+            assert_eq!(WHEEL_GEAR[w], gear, "wheel {w} gear");
+            let (driver, driven) = GEAR_TEETH[gear as usize];
+            let want = teeth as f64 * MOTOR_REV_PER_SEC * driver as f64 / driven as f64;
+            let cents = 1200.0 * (wheel_freq(w) / want).log2();
+            assert!(cents.abs() < 0.1, "wheel {w}: {cents} cents");
+        }
+    }
+
+    #[test]
+    fn no_two_adjacent_keys_are_closer_than_90_cents() {
+        // The twelve ratios are a semitone apart by construction; no key is
+        // closer than 90 cents to its neighbour.
+        for m in 1..128 {
+            let cents = 1200.0 * (wheel_freq(pitch_wheel(m)) / wheel_freq(pitch_wheel(m - 1))).log2();
+            assert!(cents > 90.0, "keys {} and {}: {cents} cents", m - 1, m);
+        }
+    }
+
+    #[test]
+    fn a4_eighth_footage_is_the_b3_a() {
+        // A4's 8' taps the A wheel: 16 teeth on the 11/8 pair at 20 rev/s
+        // (setBfree `src/tonegen.c:144-157,1451-1463`), 440.0 Hz. The issue's
+        // 439.4 Hz is 2.4 cents below the gear table's A. The wheel is the
+        // sourced one, not merely a wheel at the same frequency.
+        let wheel = tap_wheel(69, 2);
+        assert_eq!(WHEEL_TEETH[wheel], 16, "A4's wheel teeth");
+        assert_eq!(WHEEL_GEAR[wheel], 9, "A4's wheel gear");
+        let cents = 1200.0 * (tap_freq(69, 2) / 440.0).log2();
+        assert!(cents.abs() < 1.0, "A4's 8' is {cents} cents from 440.0 Hz");
     }
 
     #[test]
@@ -280,10 +331,10 @@ mod tests {
         for w in 1..WHEEL_COUNT {
             assert!(wheel_freq(w) > wheel_freq(w - 1), "not increasing at {w}");
         }
-        // Known wheel frequencies: the lowest wheel is the 2-tooth wheel at
-        // 20 rev/s, and the highest is the 192-tooth wheel.
-        assert!((wheel_freq(0) - 42.4).abs() < 0.01, "{}", wheel_freq(0));
-        assert!((wheel_freq(WHEEL_COUNT - 1) - 7253.33).abs() < 0.1, "{}", wheel_freq(WHEEL_COUNT - 1));
+        // Known wheel frequencies: the lowest wheel is the 2-tooth C1 at
+        // 20 rev/s, the highest the 192-tooth F#8.
+        assert!((wheel_freq(0) - 32.6923).abs() < 0.01, "{}", wheel_freq(0));
+        assert!((wheel_freq(WHEEL_COUNT - 1) - 5924.57).abs() < 0.1, "{}", wheel_freq(WHEEL_COUNT - 1));
     }
 
     #[test]
@@ -306,12 +357,12 @@ mod tests {
         // 132 and sounds MIDI 108, an octave below the top wheel's octave.
         let top = KEY_BASE + 60;
         assert_eq!(tap_wheel(top, 8), pitch_wheel(108));
-        // The bottom key's 16' is the B-3's wheel 1 (C1, MIDI 24): an extra
-        // wheel at half the speed of the C an octave up (oscairn/organ#2: the
-        // old wrap gave C2-D#2 the top four wheels, 6.3-7.3 kHz).
-        assert_eq!(tap_wheel(KEY_BASE, 0), WHEEL_COUNT);
-        assert_eq!(source_wheel(WHEEL_COUNT), (pitch_wheel(36), -1));
-        assert!((wheel_freq(WHEEL_COUNT) * 2.0 - wheel_freq(pitch_wheel(36))).abs() < 1e-9);
+        // The bottom key's 16' is the B-3's wheel 1 (C1, MIDI 24), a real
+        // wheel (oscairn/organ#2: the old wrap gave C2-D#2 the top four
+        // wheels, 6.3-7.3 kHz).
+        assert_eq!(tap_wheel(KEY_BASE, 0), 0);
+        assert_eq!(source_wheel(0), (0, 0));
+        assert!((wheel_freq(0) * 2.0 - wheel_freq(pitch_wheel(36))).abs() < 1e-9);
         // Every key and drawbar taps a wheel in range, in the pitch class it
         // asked for, and no higher than it asked.
         for key in KEY_BASE..KEY_BASE + KEY_COUNT as u8 {
@@ -374,11 +425,11 @@ mod tests {
         for key in KEY_BASE..KEY_BASE + KEY_COUNT as u8 {
             assert_eq!(
                 perc_wheel(key, false),
-                (key as i32 - WHEEL_MIDI_BASE as i32 + 12).rem_euclid(WHEEL_COUNT as i32) as usize
+                pitch_wheel(fold_pitch(key as i32 + PERC_SECOND_OFFSET, LADDER_LOW, LADDER_HIGH))
             );
             assert_eq!(
                 perc_wheel(key, true),
-                (key as i32 - WHEEL_MIDI_BASE as i32 + 19).rem_euclid(WHEEL_COUNT as i32) as usize
+                pitch_wheel(fold_pitch(key as i32 + PERC_THIRD_OFFSET, LADDER_LOW, LADDER_HIGH))
             );
         }
         // The third harmonic is higher than the second.

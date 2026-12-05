@@ -6,9 +6,10 @@
 //! another. Loading a state with a bad magic or an unknown version fails.
 //!
 //! Version 1 has the first sixteen parameters (no percussion source), version
-//! 2 the first seventeen (no generator type) and version 3 the first eighteen
-//! (no voicing choice); all load with the parameters they lack at their
-//! defaults, so an older state comes up as the tonewheel organ.
+//! 2 the first seventeen (no Key Click) and version 3 the first eighteen (no
+//! generator type or voicing choice); each loads with the parameters it lacks
+//! at their defaults (Key Click at 3), so an older state comes up as the
+//! tonewheel organ.
 
 use crate::params::{INFO, PARAM_COUNT};
 
@@ -17,9 +18,9 @@ pub const VERSION: u32 = 4;
 pub const STATE_SIZE: usize = 4 + 4 + 4 * PARAM_COUNT;
 /// Parameters in a version 1 state.
 const V1_PARAMS: usize = 16;
-/// Parameters in a version 2 state (no generator type).
+/// Parameters in a version 2 state (no Key Click).
 const V2_PARAMS: usize = 17;
-/// Parameters in a version 3 state (no voicing choice).
+/// Parameters in a version 3 state (no generator type or voicing choice).
 const V3_PARAMS: usize = 18;
 
 /// Serialize parameters into `out`. Returns the number of bytes written.
@@ -87,8 +88,7 @@ mod tests {
     }
 
     #[test]
-    fn a_version_2_state_loads_with_the_generator_type_at_its_default() {
-        // A state saved before the generator type existed: seventeen values.
+    fn a_version_2_state_loads_with_key_click_at_its_default() {
         let mut buf = Vec::from(MAGIC);
         buf.extend(2u32.to_le_bytes());
         for i in 0..V2_PARAMS as u32 {
@@ -98,9 +98,7 @@ mod tests {
         for i in 0..V2_PARAMS {
             assert_eq!(got[i], i as u32 + 1);
         }
-        // The generator type the state lacks is the default: tonewheel.
-        assert_eq!(got[crate::params::GENERATOR], INFO[crate::params::GENERATOR].default);
-        assert_eq!(got[crate::params::GENERATOR], 0);
+        assert_eq!(got[crate::params::KEY_CLICK], 3);
         assert_eq!(load(&buf[..buf.len() - 1]), None);
     }
 
@@ -116,8 +114,9 @@ mod tests {
     }
 
     #[test]
-    fn a_version_3_state_loads_with_the_voicing_at_its_default() {
-        // A state saved before the voicing choice existed: eighteen values.
+    fn a_version_3_state_loads_with_the_generator_and_voicing_at_their_defaults() {
+        // A state saved before the generator type and voicing choice
+        // existed: eighteen values.
         let mut buf = Vec::from(MAGIC);
         buf.extend(3u32.to_le_bytes());
         for i in 0..V3_PARAMS as u32 {
@@ -129,6 +128,7 @@ mod tests {
         }
         assert_eq!(got[crate::params::VOICING], INFO[crate::params::VOICING].default);
         assert_eq!(got[crate::params::VOICING], 0);
+        assert_eq!(got[crate::params::GENERATOR], 0);
         assert_eq!(load(&buf[..buf.len() - 1]), None);
     }
 

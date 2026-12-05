@@ -73,6 +73,9 @@ const PITCH_COUNT: usize = 97;
 /// the 8' of another, and the two footages may have different widths, so the
 /// widths are banks; at most one per footage.
 const MAX_BANKS: usize = FOOTAGES;
+/// The drawbar each footage tab reads: 16', 8', 4' and 2' are drawbars 0, 2,
+/// 3 and 5. The other four drawbars (1, 4, 6, 7, 8) are the tonewheel's.
+const FOOTAGE_DRAWBAR: [usize; FOOTAGES] = [0, 2, 3, 5];
 
 /// One pulse-width bank of the transistor generator: the falling edge's phase
 /// and the per-pitch gain sums.
@@ -261,6 +264,10 @@ struct Derived {
     generator: Generator,
     /// The pitch (not scanner) vibrato of the transistor generator.
     pitch_vib: bool,
+    /// The transistor generator's footage levels: the four footage drawbars
+    /// (16', 8', 4', 2'), each 0..1. The other five drawbars are the
+    /// tonewheel's and do not reach the transistor generator.
+    footage: [f32; FOOTAGES],
 }
 
 impl Derived {
@@ -281,6 +288,10 @@ impl Derived {
             0.0
         };
         let chorus_mix = if mode >= 4 && mode <= 6 { CHORUS_MIX[mode - 4] } else { 0.0 };
+        let mut footage = [0.0f32; FOOTAGES];
+        for f in 0..FOOTAGES {
+            footage[f] = drawbars[FOOTAGE_DRAWBAR[f]] as f32 / 8.0;
+        }
         Derived {
             gain,
             volume: params.volume(),
@@ -295,6 +306,7 @@ impl Derived {
             perc_from_wheel: params.get(crate::params::PERC_SOURCE) != 1,
             generator: Generator::from_raw(params.get(crate::params::GENERATOR)),
             pitch_vib: mode == 7,
+            footage,
         }
     }
 }
@@ -339,8 +351,13 @@ pub struct Engine {
     combo_banks: usize,
     /// The bank each footage reads.
     footage_bank: [usize; FOOTAGES],
-    /// The voicing's per-footage level.
+    /// The voicing's per-footage level, before the drawbars.
+    combo_level: [f32; FOOTAGES],
+    /// The footage levels in use: the voicing's level times the footage
+    /// drawbar. Rebuilt when a footage drawbar moves.
     footage_level: [f32; FOOTAGES],
+    /// The footage drawbar levels last applied.
+    footage: [f32; FOOTAGES],
     /// The voicing filter's coefficients: b0, b1, b2, a1, a2.
     combo_filt: [f32; 5],
     /// The voicing filter's state: x1, x2, y1, y2.
@@ -470,7 +487,9 @@ impl Engine {
             combo_bank: std::array::from_fn(|_| ComboBank::new()),
             combo_banks: 0,
             footage_bank: [0; FOOTAGES],
+            combo_level: [0.0; FOOTAGES],
             footage_level: [0.0; FOOTAGES],
+            footage: [0.0; FOOTAGES],
             combo_filt: Filter::bypass().into(),
             combo_fz: [0.0; 4],
             combo_vib: 0.0,
@@ -603,7 +622,8 @@ impl Engine {
                 banks += 1;
             }
             bank_of[f] = b;
-            self.footage_level[f] = voicing.combo.level[f];
+            self.combo_level[f] = voicing.combo.level[f];
+            self.footage_level[f] = voicing.combo.level[f] * self.footage[f];
         }
         for b in 0..banks {
             self.combo_bank[b].edge = bank_edge[b];
@@ -897,10 +917,18 @@ impl Engine {
     }
 
     /// Copy the render-time drawbar gains into the tap table, rebuilding the
-    /// held keys' wheel gains when they changed.
+    /// held keys' wheel gains when they changed. A footage drawbar move also
+    /// rebuilds the transistor generator's per-pitch gain sums.
     fn sync_drawbars(&mut self, d: &Derived) {
         if d.gain != self.gain_drawbars {
             self.gain_drawbars = d.gain;
+            self.gains_dirty = true;
+        }
+        if d.footage != self.footage {
+            self.footage = d.footage;
+            for f in 0..FOOTAGES {
+                self.footage_level[f] = self.combo_level[f] * d.footage[f];
+            }
             self.gains_dirty = true;
         }
     }
@@ -2686,6 +2714,64 @@ mod tests {
             let near = e4.iter().any(|&j| j.abs_diff(i) <= 1);
             assert!(near, "an 8' edge at {i} is not a 4' edge");
         }
+    }
+
+    #[test]
+    fn the_transistor_footages_come_from_the_drawbars() {
+        // The four footage tabs are drawbars 16', 8', 4' and 2'. With every
+        // drawbar out and every voicing tab open the generator is silent.
+        let (mut e, p) = transistor([1.0; FOOTAGES], FilterShape::Bypass);
+        for d in 0..TAPS {
+            e.param((crate::params::DRAWBAR_BASE + d) as u32, 0.0, 0);
+        }
+        e.note_on(60, 1.0, 0);
+        let x = render(&mut e, &p, 2048);
+        assert!(x.iter().all(|&v| v == 0.0), "a transistor generator with every drawbar out is not silent");
+
+        // The 8' drawbar alone sounds the key's pitch.
+        let (mut e, p) = transistor([1.0; FOOTAGES], FilterShape::Bypass);
+        for d in 0..TAPS {
+            e.param((crate::params::DRAWBAR_BASE + d) as u32, 0.0, 0);
+        }
+        e.param(crate::params::DRAWBAR_BASE as u32 + 2, 8.0, 0);
+        e.note_on(60, 1.0, 0);
+        let x = render(&mut e, &p, 4096);
+        let et = 440.0 * 2f64.powf((60.0 - 69.0) / 12.0);
+        assert!(hann_energy_at(&x, et) > 0.0, "the 8' drawbar sounds nothing");
+        assert!(hann_energy_at(&x, 2.0 * et) < 1e-6 * hann_energy_at(&x, et), "the 4' sounds with its drawbar out");
+    }
+
+    #[test]
+    fn the_transistor_ignores_the_drawbars_it_does_not_use() {
+        // The transistor generator reads four drawbars; the other five are the
+        // tonewheel's and must not reach it.
+        let (mut e, p) = transistor([1.0; FOOTAGES], FilterShape::Bypass);
+        let (mut f, q) = transistor([1.0; FOOTAGES], FilterShape::Bypass);
+        for d in [1usize, 4, 6, 7, 8] {
+            f.param((crate::params::DRAWBAR_BASE + d) as u32, 0.0, 0);
+        }
+        e.note_on(60, 1.0, 0);
+        f.note_on(60, 1.0, 0);
+        let a = render(&mut e, &p, 4096);
+        let b = render(&mut f, &q, 4096);
+        assert_eq!(a, b, "a drawbar the transistor generator does not read changed its output");
+    }
+
+    #[test]
+    fn a_drawbar_move_changes_a_held_transistor_key() {
+        // The gain sums are rebuilt from the drawbars, so a held key follows a
+        // drawbar move without a new note.
+        let (mut e, p) = transistor([1.0; FOOTAGES], FilterShape::Bypass);
+        for d in 0..TAPS {
+            e.param((crate::params::DRAWBAR_BASE + d) as u32, 0.0, 0);
+        }
+        e.note_on(60, 1.0, 0);
+        let silent = render(&mut e, &p, 1024);
+        assert!(silent.iter().all(|&v| v == 0.0), "the held key is not silent with every drawbar out");
+        e.param(crate::params::DRAWBAR_BASE as u32 + 2, 8.0, 0);
+        let x = render(&mut e, &p, 4096);
+        let et = 440.0 * 2f64.powf((60.0 - 69.0) / 12.0);
+        assert!(hann_energy_at(&x, et) > 0.0, "the drawbar move did not reach the held key");
     }
 
     #[test]

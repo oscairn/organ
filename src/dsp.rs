@@ -2801,7 +2801,7 @@ mod tests {
     fn a_key_above_the_manual_extends_or_folds() {
         // C8 (MIDI 108) on the 8': its own pitch when extended, C7's when
         // folded.
-        let p = Params::new();
+        let p = only_drawbar(2);
         p.set(crate::params::KEY_CLICK, 0);
         for (mode, pitch) in [(crate::wheels::OutOfRange::Extend, 108), (crate::wheels::OutOfRange::Fold, 96)] {
             p.set(crate::params::OUT_OF_RANGE, if mode == crate::wheels::OutOfRange::Fold { 1 } else { 0 });

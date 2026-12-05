@@ -75,6 +75,8 @@ const PITCH_COUNT: usize = 97;
 /// the 8' of another, and the two footages may have different widths, so the
 /// widths are banks; at most one per footage.
 const MAX_BANKS: usize = FOOTAGES;
+/// Active pitches computed side by side in the transistor pass.
+const COMBO_LANES: usize = 4;
 /// The drawbar each footage tab reads: 16', 8', 4' and 2' are drawbars 0, 2,
 /// 3 and 5. The other four drawbars (1, 4, 6, 7, 8) are the tonewheel's.
 const FOOTAGE_DRAWBAR: [usize; FOOTAGES] = [0, 2, 3, 5];
@@ -179,25 +181,14 @@ impl Generator {
     }
 }
 
-/// The phase of a 32-bit oscillator as a fraction in 0..1.
-const PHASE_SCALE: f32 = 1.0 / 4294967296.0;
-
-/// The band-limited step residual of a discontinuity at phase 0, for a phase
-/// `t` in 0..1 and a phase step `dt` (PolyBLEP).
-///
-/// The residual is nonzero only within one step of the edge, so the caller
-/// tests for that first and pays for the polynomial only there.
+/// The band-limited step residual of a rising unit-height-two step, for a
+/// phase `s` measured in phase steps from the edge (PolyBLEP): -(1-s)^2 just
+/// after the edge, (1+s)^2 just before it, zero more than a step away. The
+/// distance is clamped instead of tested, so it runs without a branch.
 #[inline(always)]
-fn polyblep(t: f32, dt: f32) -> f32 {
-    if t < dt {
-        let x = t / dt;
-        x + x - x * x - 1.0
-    } else if t > 1.0 - dt {
-        let x = (t - 1.0) / dt;
-        x * x + x + x + 1.0
-    } else {
-        0.0
-    }
+fn blep(s: f32) -> f32 {
+    let t = (1.0 - s.abs()).max(0.0);
+    (t * t).copysign(-s)
 }
 
 /// Envelope and phase values below this are set to zero instead of being
@@ -359,11 +350,11 @@ struct ClickVoice {
 pub struct Engine {
     /// The generator in use. A change resets the transistor generator.
     generator: Generator,
-    /// The transistor generator's per-pitch 16' phase and phase step. The
-    /// step of a pitch is its pitch class's lowest octave's step shifted left
-    /// by the octave, so the octaves are phase-locked exactly.
-    combo_phase: [u32; PITCH_COUNT],
-    combo_inc: [u32; PITCH_COUNT],
+    /// The transistor generator's counter and step per pitch class, at the
+    /// class's lowest pitch in the bank. A pitch's phase is its class's
+    /// counter shifted left by its octave, so the octaves are locked exactly.
+    class_phase: [u32; 12],
+    class_inc: [u32; 12],
     /// One bank per distinct pulse width, for both voicings.
     combo_bank: [[ComboBank; MAX_BANKS]; 2],
     /// The number of banks each voicing uses.
@@ -503,8 +494,8 @@ impl Engine {
     pub fn new() -> Self {
         Engine {
             generator: Generator::Tonewheel,
-            combo_phase: [0; PITCH_COUNT],
-            combo_inc: [0; PITCH_COUNT],
+            class_phase: [0; 12],
+            class_inc: [0; 12],
             combo_bank: std::array::from_fn(|_| std::array::from_fn(|_| ComboBank::new())),
             combo_banks: [0; 2],
             footage_bank: [[0; FOOTAGES]; 2],
@@ -658,15 +649,11 @@ impl Engine {
             self.footage_level[f] = self.combo_level[0][f] * self.footage[f];
         }
         self.combo_vib = 0.006;
-        // One 16' phase per pitch. A pitch's step is its pitch class's lowest
-        // octave's step shifted left by the octave, so the phase of a pitch is
-        // exactly that octave's phase shifted left: the octaves cannot drift.
-        for q in PITCH_LOW..PITCH_LOW + PITCH_COUNT {
-            let class = (q - PITCH_LOW) % 12;
-            let octave = (q - PITCH_LOW) / 12;
-            let hz = 440.0 * 2f64.powf(((PITCH_LOW + class) as f64 - 69.0) / 12.0);
-            let inc = ((hz / sample_rate) * 4294967296.0) as u32;
-            self.combo_inc[q - PITCH_LOW] = inc << octave;
+        // One counter per pitch class at its lowest pitch (MIDI 24-35); each
+        // higher octave reads it shifted left, so the octaves cannot drift.
+        for c in 0..12 {
+            let hz = 440.0 * 2f64.powf(((PITCH_LOW + c) as f64 - 69.0) / 12.0);
+            self.class_inc[c] = ((hz / sample_rate) * 4294967296.0) as u32;
         }
         self.lfo_inc = ((SCANNER_HZ / sample_rate) * 4294967296.0) as u32;
         // Per-sample exponential decay factors.
@@ -783,7 +770,7 @@ impl Engine {
         self.sustained = 0;
         self.sounding = 0;
         self.release.fill(0.0);
-        self.combo_phase.fill(0);
+        self.class_phase.fill(0);
         for v in 0..2 {
             for b in 0..MAX_BANKS {
                 self.combo_bank[v][b].clear();
@@ -1036,7 +1023,7 @@ impl Engine {
             return;
         }
         self.generator = d.generator;
-        self.combo_phase.fill(0);
+        self.class_phase.fill(0);
         for v in 0..2 {
             for b in 0..MAX_BANKS {
                 self.combo_bank[v][b].clear();
@@ -1055,127 +1042,133 @@ impl Engine {
         self.click_voice = [ClickVoice { start: 0, len: 0, pos: 0, age: 0, gain: 0.0 }; CLICK_VOICES];
     }
 
-    /// The transistor generator: a shared divider bank, one 16' phase per
-    /// pitch, each footage of a key the pitch an octave below the key shifted
-    /// up by the footage (16' = k-12, 8' = k, 4' = k+12, 2' = k+24). Each
-    /// distinct pulse width is a bank of per-pitch gain sums; a pitch no key
-    /// reaches stands still. The sum goes through the voicing's filter.
+    /// The transistor generator: a shared divider bank. Each footage of a key
+    /// is a pitch (16' = k-12, 8' = k, 4' = k+12, 2' = k+24 in the bank's
+    /// numbering), and each pitch's phase is its pitch class's top counter
+    /// shifted left by the octave, so every octave of a class is locked to
+    /// every other one whatever was played before. Each distinct pulse width
+    /// is a bank of per-pitch gain sums; only pitches with a gain are
+    /// computed. The sum goes through the voicing's filter.
     ///
-    /// The gain sums are built in the event path; this pass only steps the
-    /// pitches on a bank's active list and ramps the releasing sum over the
-    /// segment, as the tonewheel generator's wheel pass does.
+    /// The gain sums are built in the event path; this pass only computes the
+    /// active pitches and ramps the releasing sums over the segment, as the
+    /// tonewheel generator's wheel pass does.
     fn transistor_pass(&mut self, out: &mut [f32], pitch_vib: bool) {
-        if pitch_vib {
-            self.transistor_pass_impl::<true>(out);
-        } else {
-            self.transistor_pass_impl::<false>(out);
+        // The bank count is a constant inside the sample loop, so the
+        // compiler keeps every lane in registers.
+        match (pitch_vib, self.combo_banks[self.voicing]) {
+            (false, 1) => self.transistor_pass_impl::<false, 1>(out),
+            (false, 2) => self.transistor_pass_impl::<false, 2>(out),
+            (false, _) => self.transistor_pass_impl::<false, MAX_BANKS>(out),
+            (true, 1) => self.transistor_pass_impl::<true, 1>(out),
+            (true, 2) => self.transistor_pass_impl::<true, 2>(out),
+            (true, _) => self.transistor_pass_impl::<true, MAX_BANKS>(out),
         }
     }
 
-    fn transistor_pass_impl<const VIB: bool>(&mut self, out: &mut [f32]) {
+    /// `NB` is at least the voicing's bank count; banks past it have no gain.
+    fn transistor_pass_impl<const VIB: bool, const NB: usize>(&mut self, out: &mut [f32]) {
+        const L: usize = COMBO_LANES;
         let n = out.len();
-        let mut acc = [[0.0f32; 4]; MAX_SEG];
+        let mut acc = [[0.0f32; L]; MAX_SEG];
         let acc = &mut acc[..n];
-        let vib = self.combo_vib;
         // The pitch vibrato reads the same free-running LFO as the scanner; it
         // is a phase-step ratio of about 0.6%, a fraction of a semitone. Its
         // ratio is the same for every pitch, so it is computed once per sample.
         let mut ratio = [1.0f32; MAX_SEG];
+        let mut inv_ratio = [1.0f32; MAX_SEG];
         if VIB {
+            let vib = self.combo_vib;
             let mut lfo = self.lfo_phase;
-            for r in ratio.iter_mut().take(n) {
+            for i in 0..n {
                 let s = self.table[(lfo >> PHASE_SHIFT) as usize];
                 lfo = lfo.wrapping_add(self.lfo_inc);
-                *r = 1.0 + vib * s;
+                ratio[i] = 1.0 + vib * s;
+                inv_ratio[i] = 1.0 / ratio[i];
             }
             self.lfo_phase = lfo;
         }
+        let v = self.voicing;
+        let nb = self.combo_banks[v];
         let decay = self.release_coef.powi(n as i32);
-        let banks = self.combo_banks[self.voicing];
-        for b in 0..banks {
-            let n_active = self.combo_bank[self.voicing][b].n_active;
-            if n_active == 0 {
-                continue;
+        let mut edge = [0u32; MAX_BANKS];
+        let mut mask = 0u128;
+        for b in 0..nb {
+            let bank = &self.combo_bank[v][b];
+            edge[b] = bank.edge;
+            for &p in &bank.active[..bank.n_active] {
+                mask |= 1u128 << p;
             }
-            let bank = &self.combo_bank[self.voicing][b];
-            let edge = bank.edge;
-            let mut active = [0u16; PITCH_COUNT];
-            active[..n_active].copy_from_slice(&bank.active[..n_active]);
-            for chunk in active[..n_active].chunks(4) {
-                let mut ph = [0u32; 4];
-                let mut inc = [0u32; 4];
-                let mut gain = [0.0f32; 4];
-                let mut step = [0.0f32; 4];
-                for g in 0..4 {
-                    let p = match chunk.get(g) {
-                        Some(&a) => a as usize,
-                        None => 0,
-                    };
-                    if chunk.get(g).is_some() {
-                        ph[g] = self.combo_phase[p];
-                        inc[g] = self.combo_inc[p];
-                        gain[g] = bank.gain_held[p] + bank.gain_rel[p];
-                        step[g] = bank.gain_rel[p] * (decay - 1.0) / n as f32;
+        }
+        while mask != 0 {
+            // Up to `L` active pitches side by side. An unused lane has no
+            // gain and a harmless step, so it adds exactly zero.
+            let mut ph = [0u32; L];
+            let mut inc = [1u32 << 24; L];
+            let mut class_inc = [0.0f32; L];
+            let mut oct = [0u32; L];
+            let mut inv = [0.0f32; L];
+            let mut gain = [[0.0f32; L]; NB];
+            let mut step = [[0.0f32; L]; NB];
+            for g in 0..L {
+                if mask == 0 {
+                    break;
+                }
+                let p = mask.trailing_zeros() as usize;
+                mask &= mask - 1;
+                let (c, o) = (p % 12, (p / 12) as u32);
+                ph[g] = self.class_phase[c] << o;
+                inc[g] = self.class_inc[c] << o;
+                class_inc[g] = self.class_inc[c] as f32;
+                oct[g] = o;
+                for b in 0..nb {
+                    let bank = &self.combo_bank[v][b];
+                    gain[b][g] = bank.gain_held[p] + bank.gain_rel[p];
+                    step[b][g] = bank.gain_rel[p] * (decay - 1.0) / n as f32;
+                }
+            }
+            for g in 0..L {
+                inv[g] = 1.0 / inc[g] as f32;
+            }
+            for i in 0..n {
+                // The phase after the step, in steps from each edge: a
+                // PolyBLEP residual is nonzero only within one step of an
+                // edge, so the distance is clamped to one and the residual
+                // is computed without a branch.
+                let mut s = [0.0f32; L];
+                let mut sc = [0.0f32; L];
+                for g in 0..L {
+                    let d = if VIB { ((class_inc[g] * ratio[i]) as u32) << oct[g] } else { inc[g] };
+                    ph[g] = ph[g].wrapping_add(d);
+                    sc[g] = if VIB { inv[g] * inv_ratio[i] } else { inv[g] };
+                    s[g] = blep(ph[g] as i32 as f32 * sc[g]);
+                }
+                for b in 0..NB {
+                    for g in 0..L {
+                        let naive = if ph[g] < edge[b] { 1.0 } else { -1.0 };
+                        let fall = blep(ph[g].wrapping_sub(edge[b]) as i32 as f32 * sc[g]);
+                        acc[i][g] += (naive + s[g] - fall) * gain[b][g];
+                        gain[b][g] += step[b][g];
                     }
                 }
+                #[cfg(test)]
+                {
+                    self.combo_steps += L as u64;
+                }
+            }
+        }
+        // Every pitch class's counter runs whether or not a key uses it, as a
+        // divider organ's top octave does, so the octaves stay locked.
+        for c in 0..12 {
+            if VIB {
+                let ci = self.class_inc[c] as f32;
+                let mut ph = self.class_phase[c];
                 for i in 0..n {
-                    let r = if VIB { ratio[i] } else { 1.0 };
-                    let mut near = 0u32;
-                    for g in 0..4 {
-                        let inc = if VIB { (inc[g] as f32 * r) as u32 } else { inc[g] };
-                        ph[g] = ph[g].wrapping_add(inc);
-                        // Both residuals look at the phase after the step, and
-                        // each straddles its edge: `polyblep` is nonzero within
-                        // one step of 0 or of 2^32.
-                        let d = ph[g].wrapping_sub(edge);
-                        let neg = inc.wrapping_neg();
-                        let lane_near = ph[g] < inc || ph[g] > neg || d < inc || d > neg;
-                        near |= lane_near as u32;
-                        let naive = if ph[g] < edge { 1.0 } else { -1.0 };
-                        let v = if lane_near {
-                            // Within one step of an edge: the PolyBLEP
-                            // residual. The polynomial is paid only on the
-                            // rare sample an edge falls in.
-                            let dt = inc as f32 * PHASE_SCALE;
-                            let rise = if ph[g] < inc {
-                                let x = ph[g] as f32 * PHASE_SCALE / dt;
-                                x + x - x * x - 1.0
-                            } else if ph[g] > neg {
-                                let x = (ph[g] as f32 * PHASE_SCALE - 1.0) / dt;
-                                x * x + x + x + 1.0
-                            } else {
-                                0.0
-                            };
-                            let fall = if d < inc {
-                                let x = d as f32 * PHASE_SCALE / dt;
-                                x + x - x * x - 1.0
-                            } else if d > neg {
-                                let x = (d as f32 * PHASE_SCALE - 1.0) / dt;
-                                x * x + x + x + 1.0
-                            } else {
-                                0.0
-                            };
-                            naive + rise - fall
-                        } else {
-                            naive
-                        };
-                        acc[i][g] += v * gain[g];
-                        gain[g] += step[g];
-                    }
-                    // `near` is the lanes' near-edge bits; the branch below is
-                    // per lane, so the compiler keeps the four lanes in
-                    // registers and the reduction is only a debug aid.
-                    let _ = near;
-                    #[cfg(test)]
-                    {
-                        self.combo_steps += 4;
-                    }
+                    ph = ph.wrapping_add((ci * ratio[i]) as u32);
                 }
-                for g in 0..4 {
-                    if let Some(&a) = chunk.get(g) {
-                        self.combo_phase[a as usize] = ph[g];
-                    }
-                }
+                self.class_phase[c] = ph;
+            } else {
+                self.class_phase[c] = self.class_phase[c].wrapping_add(self.class_inc[c].wrapping_mul(n as u32));
             }
         }
         // The voicing filter, Direct Form I.
@@ -1184,7 +1177,7 @@ impl Engine {
         let (mut x1, mut x2, mut y1, mut y2) =
             (self.combo_fz[0], self.combo_fz[1], self.combo_fz[2], self.combo_fz[3]);
         for i in 0..n {
-            let mix = (acc[i][0] + acc[i][1]) + (acc[i][2] + acc[i][3]);
+            let mix: f32 = acc[i].iter().sum();
             let y = b0 * mix + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
             x2 = x1;
             x1 = mix;
@@ -2891,11 +2884,15 @@ mod tests {
         f.activate(48000.0, &v);
         e.note_on(60, 1.0, 0);
         f.note_on(60, 1.0, 0);
+        // Each engine has its own parameter block: a parameter event writes
+        // the block, so a shared one would switch the reference engine too.
+        let r = Params::new();
+        r.set(crate::params::GENERATOR, 1);
         let _ = render(&mut e, &p, 1024);
-        let _ = render(&mut f, &p, 1024);
+        let _ = render(&mut f, &r, 1024);
         e.param(crate::params::VOICING as u32, 1.0, 0);
         let switched = render(&mut e, &p, 4096);
-        let held = render(&mut f, &p, 4096);
+        let held = render(&mut f, &r, 4096);
         assert_ne!(switched, held, "a voicing switch did not reach the held key");
     }
 
@@ -2922,6 +2919,50 @@ mod tests {
             sixty_steps < 3 * ten_steps,
             "61 keys cost {sixty_steps} steps against 10 keys' {ten_steps}"
         );
+    }
+
+    /// The phase of `x` at frequency `f` through a Hann window, in radians.
+    fn hann_phase_at(x: &[f32], f: f64) -> f64 {
+        let n = x.len() as f64;
+        let (mut re, mut im) = (0.0f64, 0.0f64);
+        for (i, &v) in x.iter().enumerate() {
+            let w = 0.5 - 0.5 * (2.0 * std::f64::consts::PI * i as f64 / n).cos();
+            let a = 2.0 * std::f64::consts::PI * f * i as f64 / 48000.0;
+            re += v as f64 * w * a.cos();
+            im -= v as f64 * w * a.sin();
+        }
+        im.atan2(re)
+    }
+
+    /// The 8' fundamental's phase against twice the 16' fundamental's, for
+    /// key 48 with only the 16' and 8' drawbars out, after `history` ran.
+    fn footage_phase_offset(history: impl Fn(&mut Engine, &Params)) -> f64 {
+        let (mut e, p) = transistor([1.0; FOOTAGES], FilterShape::Bypass);
+        for d in 0..TAPS {
+            e.param((crate::params::DRAWBAR_BASE + d) as u32, if d == 0 || d == 2 { 8.0 } else { 0.0 }, 0);
+        }
+        history(&mut e, &p);
+        e.note_on(48, 1.0, 0);
+        let x = render(&mut e, &p, 9600);
+        let f = 440.0 * 2f64.powf((36.0 - 69.0) / 12.0);
+        let d = hann_phase_at(&x[4800..], 2.0 * f) - 2.0 * hann_phase_at(&x[4800..], f);
+        d.sin().atan2(d.cos())
+    }
+
+    #[test]
+    fn the_footages_stay_phase_locked_after_other_keys_played() {
+        // A divider organ's octaves come from one counter, so a key's 8' is
+        // locked to its 16' whatever was played before. Key 60 sounds the
+        // pitch that is key 48's 8' while key 48's 16' pitch has no key.
+        let fresh = footage_phase_offset(|_, _| {});
+        let after = footage_phase_offset(|e, p| {
+            e.note_on(60, 1.0, 0);
+            let _ = render(e, p, 3001);
+            e.note_off(60, 0);
+            let _ = render(e, p, 48000);
+        });
+        let diff = (after - fresh).sin().atan2((after - fresh).cos());
+        assert!(diff.abs() < 0.05, "the 8' moved {diff} rad against the 16' (fresh {fresh}, after {after})");
     }
 
     #[test]

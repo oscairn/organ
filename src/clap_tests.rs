@@ -1,0 +1,341 @@
+//! Render tests through the CLAP entry points: parameters and notes go in as
+//! host events through `process` (and `flush`), audio comes out of the
+//! plugin's output buffer, as on the keyboard (oscairn/organ#1).
+
+use super::*;
+use crate::params::*;
+use clap_sys::audio_buffer::clap_audio_buffer;
+
+const SR: f64 = 48000.0;
+const BLOCK: usize = 128;
+
+enum Ev {
+    Note(clap_event_note),
+    Param(clap_event_param_value),
+}
+
+impl Ev {
+    fn header(&self) -> &clap_event_header {
+        match self {
+            Ev::Note(e) => &e.header,
+            Ev::Param(e) => &e.header,
+        }
+    }
+}
+
+fn header(ty: u16, size: usize, time: u32) -> clap_event_header {
+    clap_event_header { size: size as u32, time, space_id: CLAP_CORE_EVENT_SPACE_ID, type_: ty, flags: 0 }
+}
+
+fn on(key: i16, time: u32) -> Ev {
+    Ev::Note(clap_event_note {
+        header: header(CLAP_EVENT_NOTE_ON, std::mem::size_of::<clap_event_note>(), time),
+        note_id: -1,
+        port_index: 0,
+        channel: 0,
+        key,
+        velocity: 1.0,
+    })
+}
+
+fn off(key: i16, time: u32) -> Ev {
+    match on(key, time) {
+        Ev::Note(mut e) => {
+            e.header.type_ = CLAP_EVENT_NOTE_OFF;
+            Ev::Note(e)
+        }
+        _ => unreachable!(),
+    }
+}
+
+fn param(id: usize, value: f64) -> Ev {
+    Ev::Param(clap_event_param_value {
+        header: header(CLAP_EVENT_PARAM_VALUE, std::mem::size_of::<clap_event_param_value>(), 0),
+        param_id: id as clap_id,
+        cookie: std::ptr::null_mut(),
+        note_id: -1,
+        port_index: -1,
+        channel: -1,
+        key: -1,
+        value,
+    })
+}
+
+unsafe extern "C" fn in_size(list: *const clap_input_events) -> u32 {
+    (&*((*list).ctx as *const Vec<Ev>)).len() as u32
+}
+
+unsafe extern "C" fn in_get(list: *const clap_input_events, i: u32) -> *const clap_event_header {
+    (&*((*list).ctx as *const Vec<Ev>))[i as usize].header()
+}
+
+unsafe extern "C" fn out_push(_list: *const clap_output_events, _e: *const clap_event_header) -> bool {
+    true
+}
+
+/// One plugin made, activated and processing, as the host does.
+struct Host(*const clap_plugin);
+
+impl Host {
+    fn new() -> Self {
+        let p = unsafe { factory_create(&FACTORY, std::ptr::null(), PLUGIN_ID.as_ptr()) };
+        unsafe {
+            assert!(plugin_init(p));
+            assert!(plugin_activate(p, SR, 1, 4096));
+            assert!(plugin_start_processing(p));
+        }
+        Host(p)
+    }
+
+    /// Run one `process` call of `frames` with `events`; the left channel.
+    fn block(&mut self, frames: usize, mut events: Vec<Ev>) -> Vec<f32> {
+        let mut l = vec![0.0f32; frames];
+        let mut r = vec![0.0f32; frames];
+        let mut chans = [l.as_mut_ptr(), r.as_mut_ptr()];
+        let mut buf = clap_audio_buffer {
+            data32: chans.as_mut_ptr(),
+            data64: std::ptr::null_mut(),
+            channel_count: 2,
+            latency: 0,
+            constant_mask: 0,
+        };
+        let ins = clap_input_events { ctx: &mut events as *mut Vec<Ev> as *mut c_void, size: Some(in_size), get: Some(in_get) };
+        let outs = clap_output_events { ctx: std::ptr::null_mut(), try_push: Some(out_push) };
+        let proc = clap_process {
+            steady_time: -1,
+            frames_count: frames as u32,
+            transport: std::ptr::null(),
+            audio_inputs: std::ptr::null(),
+            audio_outputs: &mut buf,
+            audio_inputs_count: 0,
+            audio_outputs_count: 1,
+            in_events: &ins,
+            out_events: &outs,
+        };
+        unsafe { plugin_process(self.0, &proc) };
+        l
+    }
+
+    /// Process `seconds` of audio, the events in the first block.
+    fn run(&mut self, seconds: f64, events: Vec<Ev>) -> Vec<f32> {
+        let total = (seconds * SR) as usize;
+        let mut out = self.block(BLOCK.min(total), events);
+        while out.len() < total {
+            out.extend(self.block(BLOCK.min(total - out.len()), Vec::new()));
+        }
+        out
+    }
+
+    /// Set parameters through `flush`, as a host does while it is not processing.
+    fn flush(&mut self, events: Vec<Ev>) {
+        let mut events = events;
+        let ins = clap_input_events { ctx: &mut events as *mut Vec<Ev> as *mut c_void, size: Some(in_size), get: Some(in_get) };
+        let outs = clap_output_events { ctx: std::ptr::null_mut(), try_push: Some(out_push) };
+        unsafe { params_flush(self.0, &ins, &outs) };
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        unsafe { plugin_destroy(self.0) };
+    }
+}
+
+/// Drawbar settings as host events, from a registration string like "888000000".
+fn drawbars(reg: &str) -> Vec<Ev> {
+    reg.bytes().enumerate().map(|(i, b)| param(DRAWBAR_BASE + i, (b - b'0') as f64)).collect()
+}
+
+/// Amplitude of the component at `hz` in `x` (Goertzel, normalized).
+fn tone(x: &[f32], hz: f64) -> f64 {
+    let w = 2.0 * std::f64::consts::PI * hz / SR;
+    let (mut s1, mut s2) = (0.0f64, 0.0f64);
+    for &v in x {
+        let s = v as f64 + 2.0 * w.cos() * s1 - s2;
+        s2 = s1;
+        s1 = s;
+    }
+    (s1 * s1 + s2 * s2 - 2.0 * w.cos() * s1 * s2).sqrt() * 2.0 / x.len() as f64
+}
+
+fn rms(x: &[f32]) -> f64 {
+    (x.iter().map(|&v| (v as f64) * (v as f64)).sum::<f64>() / x.len() as f64).sqrt()
+}
+
+fn peak(x: &[f32]) -> f64 {
+    x.iter().fold(0.0f64, |m, &v| m.max(v.abs() as f64))
+}
+
+fn db(v: f64) -> f64 {
+    20.0 * v.log10()
+}
+
+/// Window `[a, b)` seconds of `x`.
+fn win(x: &[f32], a: f64, b: f64) -> &[f32] {
+    &x[(a * SR) as usize..(b * SR) as usize]
+}
+
+/// The 888000000 registration, no key click, the percussion `settings`, then
+/// key 60 struck: alone, or (`legato`) while key 48 is held. Returns the
+/// output from key 60's strike on.
+fn perc_take(settings: &[(usize, f64)], legato: bool) -> Vec<f32> {
+    let mut h = Host::new();
+    let mut evs = drawbars("888000000");
+    evs.push(param(KEY_CLICK, 0.0));
+    for &(id, v) in settings {
+        evs.push(param(id, v));
+    }
+    h.run(0.1, evs);
+    if legato {
+        // Key 48 held first; its own percussion (if any) is let die out.
+        h.run(1.0, vec![on(48, 0)]);
+    }
+    h.run(1.5, vec![on(60, 0)])
+}
+
+// Key 60's percussion pitches: the second harmonic (4') and the third (2 2/3').
+fn h2() -> f64 {
+    crate::wheels::tap_freq(60, 3)
+}
+fn h3() -> f64 {
+    crate::wheels::tap_freq(60, 4)
+}
+
+#[test]
+fn percussion_on_adds_the_second_harmonic_and_off_does_not() {
+    let off_ = perc_take(&[(PERC_ENABLE, 0.0)], false);
+    let on_ = perc_take(&[(PERC_ENABLE, 1.0)], false);
+    let (a, b) = (tone(win(&off_, 0.0, 0.2), h2()), tone(win(&on_, 0.0, 0.2), h2()));
+    assert!(a < 1e-3, "4' present with the percussion off: {a}");
+    assert!(b > 0.01, "percussion on adds no 4': {b}");
+}
+
+#[test]
+fn percussion_harmonic_picks_the_second_or_the_third() {
+    let second = perc_take(&[(PERC_ENABLE, 1.0), (PERC_HARMONIC, 0.0)], false);
+    let third = perc_take(&[(PERC_ENABLE, 1.0), (PERC_HARMONIC, 1.0)], false);
+    let w = |x: &[f32]| (tone(win(x, 0.0, 0.2), h2()), tone(win(x, 0.0, 0.2), h3()));
+    let (s2, s3) = w(&second);
+    let (t2, t3) = w(&third);
+    assert!(s2 > 10.0 * s3, "2nd: 4' {s2} vs 2 2/3' {s3}");
+    assert!(t3 > 10.0 * t2, "3rd: 2 2/3' {t3} vs 4' {t2}");
+}
+
+#[test]
+fn percussion_decay_slow_rings_longer_than_fast() {
+    let fast = perc_take(&[(PERC_ENABLE, 1.0), (PERC_DECAY, 0.0)], false);
+    let slow = perc_take(&[(PERC_ENABLE, 1.0), (PERC_DECAY, 1.0)], false);
+    let late = |x: &[f32]| tone(win(x, 1.0, 1.4), h2()) / tone(win(x, 0.0, 0.1), h2());
+    let (f, s) = (late(&fast), late(&slow));
+    assert!(s > 1.5 * f, "slow {s} does not ring longer than fast {f}");
+}
+
+#[test]
+fn percussion_level_normal_is_louder_than_soft() {
+    let soft = perc_take(&[(PERC_ENABLE, 1.0), (PERC_LEVEL, 0.0)], false);
+    let normal = perc_take(&[(PERC_ENABLE, 1.0), (PERC_LEVEL, 1.0)], false);
+    let (s, n) = (tone(win(&soft, 0.0, 0.1), h2()), tone(win(&normal, 0.0, 0.1), h2()));
+    assert!(n > 1.5 * s, "normal {n} not louder than soft {s}");
+}
+
+#[test]
+fn single_trigger_sounds_no_percussion_on_a_legato_note_and_multi_does() {
+    let single = perc_take(&[(PERC_ENABLE, 1.0), (PERC_TRIGGER, 0.0)], true);
+    let multi = perc_take(&[(PERC_ENABLE, 1.0), (PERC_TRIGGER, 1.0)], true);
+    let (s, m) = (tone(win(&single, 0.0, 0.2), h2()), tone(win(&multi, 0.0, 0.2), h2()));
+    assert!(s < 1e-3, "single trigger: a legato note sounded percussion: {s}");
+    assert!(m > 0.01, "multi trigger: a legato note sounded no percussion: {m}");
+    // An isolated note sounds it under either trigger.
+    let iso = perc_take(&[(PERC_ENABLE, 1.0), (PERC_TRIGGER, 0.0)], false);
+    assert!(tone(win(&iso, 0.0, 0.2), h2()) > 0.01);
+}
+
+#[test]
+fn percussion_on_cuts_the_1_foot_drawbar_on_every_key() {
+    // Real B3: with the percussion on, the 1' drawbar is silent, also on a
+    // legato note that sounds no percussion and after the percussion decays.
+    let take = |perc: f64| {
+        let mut h = Host::new();
+        let mut evs = drawbars("000000008");
+        evs.push(param(KEY_CLICK, 0.0));
+        evs.push(param(PERC_ENABLE, perc));
+        h.run(0.1, evs);
+        h.run(1.0, vec![on(48, 0)]);
+        h.run(0.5, vec![on(60, 0)])
+    };
+    let (off_, on_) = (take(0.0), take(1.0));
+    let one_foot = crate::wheels::tap_freq(60, 8);
+    let (a, b) = (tone(win(&off_, 0.1, 0.5), one_foot), tone(win(&on_, 0.1, 0.5), one_foot));
+    assert!(b < a / 100.0, "1' sounds with the percussion on: {b} vs {a} with it off");
+}
+
+#[test]
+fn parameters_set_through_flush_reach_the_sound() {
+    let mut a = Host::new();
+    a.flush(drawbars("008000000"));
+    let x = a.run(0.3, vec![on(60, 0)]);
+    let mut b = Host::new();
+    b.flush(drawbars("000800000"));
+    let y = b.run(0.3, vec![on(60, 0)]);
+    let (f8, f4) = (crate::wheels::tap_freq(60, 2), h2());
+    assert!(tone(win(&x, 0.1, 0.3), f8) > 10.0 * tone(win(&x, 0.1, 0.3), f4));
+    assert!(tone(win(&y, 0.1, 0.3), f4) > 10.0 * tone(win(&y, 0.1, 0.3), f8));
+}
+
+#[test]
+fn a_drawbar_moved_while_a_key_is_held_changes_the_sound() {
+    let mut h = Host::new();
+    h.run(0.05, drawbars("008000000"));
+    let before = h.run(0.3, vec![on(60, 0)]);
+    let mut evs = drawbars("000800000");
+    evs.push(param(KEY_CLICK, 0.0));
+    let after = h.run(0.3, evs);
+    let f4 = h2();
+    assert!(tone(win(&after, 0.1, 0.3), f4) > 100.0 * tone(win(&before, 0.1, 0.3), f4));
+}
+
+/// Strike `keys` at once with `reg`, Volume at its default, no click.
+fn level_take(reg: &str, keys: &[i16], click: f64) -> Vec<f32> {
+    let mut h = Host::new();
+    let mut evs = drawbars(reg);
+    evs.push(param(KEY_CLICK, click));
+    h.run(0.05, evs);
+    h.run(2.0, keys.iter().map(|&k| on(k, 0)).collect())
+}
+
+const CHORD3: [i16; 3] = [60, 64, 67];
+const CHORD10: [i16; 10] = [36, 43, 48, 52, 55, 60, 64, 67, 72, 76];
+
+#[test]
+fn output_levels_are_calibrated() {
+    let one = level_take("888000000", &[60], 0.0);
+    let full3 = level_take("888888888", &CHORD3, 0.0);
+    let full10 = level_take("888888888", &CHORD10, 0.0);
+    let one_rms = db(rms(win(&one, 0.5, 2.0)));
+    let full3_peak = db(peak(&full3));
+    let full10_peak = db(peak(&full10));
+    eprintln!("888000000 key 60: {one_rms:.1} dBFS RMS; full triad: {full3_peak:.1} dBFS peak; full 10-note: {full10_peak:.1} dBFS peak");
+    // Linear summing cannot also put the single note at -18 dBFS RMS: that is
+    // 15.6 dB more, and the 10-note chord would then peak near +14 dBFS.
+    assert!(full10_peak < -1.0 && full10_peak > -3.0, "10-note full chord: {full10_peak:.1} dBFS peak");
+    assert!(one_rms > -35.0, "single 888000000 note too quiet: {one_rms:.1} dBFS RMS");
+}
+
+#[test]
+fn key_click_follows_its_level_and_sits_under_the_tone_by_default() {
+    // The click is noise in the first ~50 ms; the tone is measured once it has gone.
+    let click = |level: f64| {
+        let with = level_take("888000000", &[60], level);
+        let without = level_take("888000000", &[60], 0.0);
+        let d: Vec<f32> = with.iter().zip(&without).map(|(a, b)| a - b).collect();
+        (peak(win(&d, 0.0, 0.05)), peak(win(&without, 0.5, 1.0)))
+    };
+    let (c0, _) = click(0.0);
+    assert_eq!(c0, 0.0, "Key Click 0 still clicks");
+    let default = INFO[KEY_CLICK].default as f64;
+    let (cd, tone_peak) = click(default);
+    let (cmax, _) = click(INFO[KEY_CLICK].max);
+    eprintln!("click peak at default {default}: {:.1} dB under the tone's peak; at max {:.1} dB", db(tone_peak / cd), db(tone_peak / cmax));
+    assert!(cd > 0.0 && cmax > 2.0 * cd);
+    assert!(db(tone_peak / cd) > 12.0, "default click not well under the tone");
+}

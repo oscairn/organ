@@ -407,7 +407,7 @@ impl<'a> Voicing<'a> {
             // the fundamental and 0 for harmonics 1..11 (src/tonegen.c:318-321).
             wave: std::array::from_fn(|_| Wave::Sine),
             // Today's noise click, unchanged: no source gives a B3 click
-            // level (README.md:26-29; the XK default is `Keyclick Level:Off`,
+            // level (README.md:27-30; the XK default is `Keyclick Level:Off`,
             // (note removed)
             noise_click: 1.0,
             // No sampled clicks: the samplepack crate is not in the offline

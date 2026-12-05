@@ -26,6 +26,15 @@ and [docs/performance.md](docs/performance.md).
   whole octaves, as the B-3's top footages do; the 16' of C2-D#2 reads four
   extra wheels for C1-D#1 (the B-3's wheels 1-4, which the provisional tooth
   table lacks), each the wheel an octave up at half its speed.
+- **Keys outside the manual.** The manual is C2-C7; every other MIDI note
+  plays too, by the voicing's `out_of_range` setting. **Extend** (the
+  default) goes on past the generator's ends with extra wheels built like
+  the real ones (an octave of the nearest real wheel of the same pitch class,
+  with its voicing), so each key sounds its own pitch and its drawbars fold
+  as the manual's do. **Fold** plays the nearest octave of the manual, as a
+  B-3 folds its footages back. The manual's own keys render bit for bit the
+  same in both (`tests/range_fingerprint.rs`). The transistor generator
+  always folds: its footage bank holds the manual's pitches only.
 - **Key click.** A short noise burst on each key-on and each key-off, at the
   Key Click level (0 = off, 0-10, default 3) times the share of the drawbars
   that are out. The default is a judgment call (no measured B3 click level
@@ -125,8 +134,7 @@ the chorus mix, the sample-offset event path, the silence cutoff, all 61 keys
 without stealing, a zero drawbar, foldback at both ends, the state round trip
 the state clamp, a key pressed again during its release (every key still
 ends), and the CLAP layer (the instance is its `clap_plugin`; NOTE_END
-carries the note-on's id, port and channel; keys outside the organ's range
-end at once).
+carries the note-on's id, port and channel).
 
 ## Benchmark
 

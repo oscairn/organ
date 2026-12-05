@@ -63,6 +63,95 @@ const TABLE_POINTS: usize = 256;
 const CLICK_VOICES: usize = 16;
 const TAP_AMP: f32 = 1.0 / TAPS as f32;
 
+/// The transistor generator's pitch range: every pitch any key's footage can
+/// reach. A key's 16' footage is the pitch an octave below the key (MIDI 24
+/// for the lowest key) and its 2' footage two octaves above (MIDI 120 for the
+/// highest), so the bank is the 97 pitches 24..=120.
+const PITCH_LOW: usize = 24;
+const PITCH_COUNT: usize = 97;
+/// One bank per distinct pulse width. A pitch can be the 16' of one key and
+/// the 8' of another, and the two footages may have different widths, so the
+/// widths are banks; at most one per footage.
+const MAX_BANKS: usize = FOOTAGES;
+
+/// One pulse-width bank of the transistor generator: the falling edge's phase
+/// and the per-pitch gain sums.
+///
+/// The held and releasing sums are built in the event path, as the tonewheel
+/// generator's wheel sums are: a note event moves a key's four footage gains
+/// between them, and a segment ramps the releasing sum down. `active` lists
+/// the pitches with a nonzero gain, so a pitch no key reaches stands still.
+struct ComboBank {
+    /// The falling edge's phase in the footage's own cycle, as a u32.
+    edge: u32,
+    /// Sum of the held keys' gains at each pitch.
+    gain_held: [f32; PITCH_COUNT],
+    /// Sum of the releasing keys' gains, each at its release level.
+    gain_rel: [f32; PITCH_COUNT],
+    /// Number of held keys contributing to each pitch.
+    held_refs: [u8; PITCH_COUNT],
+    /// Number of releasing keys contributing to each pitch.
+    rel_refs: [u8; PITCH_COUNT],
+    /// The pitches with a nonzero gain.
+    active: [u16; PITCH_COUNT],
+    n_active: usize,
+}
+
+impl ComboBank {
+    fn new() -> Self {
+        ComboBank {
+            edge: 0,
+            gain_held: [0.0; PITCH_COUNT],
+            gain_rel: [0.0; PITCH_COUNT],
+            held_refs: [0; PITCH_COUNT],
+            rel_refs: [0; PITCH_COUNT],
+            active: [0; PITCH_COUNT],
+            n_active: 0,
+        }
+    }
+
+    /// Every sum and reference count back to zero.
+    fn clear(&mut self) {
+        self.gain_held.fill(0.0);
+        self.gain_rel.fill(0.0);
+        self.held_refs.fill(0);
+        self.rel_refs.fill(0);
+        self.n_active = 0;
+    }
+
+    /// Add (`on`) or remove a key's gain `x` at `pitch`, in the held sum
+    /// (`held`) or the releasing sum. A pitch whose last reference goes away
+    /// leaves `active` and its gain goes back to exactly zero, so float
+    /// residue cannot build up and the pitch stands still.
+    fn pool(&mut self, pitch: usize, x: f32, on: bool, held: bool) {
+        let was_active = self.held_refs[pitch] != 0 || self.rel_refs[pitch] != 0;
+        {
+            let (refs, gain) =
+                if held { (&mut self.held_refs, &mut self.gain_held) } else { (&mut self.rel_refs, &mut self.gain_rel) };
+            if on {
+                refs[pitch] += 1;
+                gain[pitch] += x;
+            } else {
+                refs[pitch] -= 1;
+                gain[pitch] = if refs[pitch] == 0 { 0.0 } else { gain[pitch] - x };
+            }
+        }
+        let now_active = self.held_refs[pitch] != 0 || self.rel_refs[pitch] != 0;
+        if now_active && !was_active {
+            self.active[self.n_active] = pitch as u16;
+            self.n_active += 1;
+        } else if !now_active && was_active {
+            self.n_active -= 1;
+            for i in 0..self.n_active {
+                if self.active[i] as usize == pitch {
+                    self.active[i] = self.active[self.n_active];
+                    break;
+                }
+            }
+        }
+    }
+}
+
 /// The generator the engine runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Generator {
@@ -103,45 +192,6 @@ fn polyblep(t: f32, dt: f32) -> f32 {
         x * x + x + x + 1.0
     } else {
         0.0
-    }
-}
-
-/// One footage of the transistor generator: a square or pulse, band-limited
-/// by PolyBLEP, at the key's 16' phase multiplied by two for each octave
-/// above it.
-///
-/// A divider chain's state is the higher bits of one counter, so a key keeps
-/// one 32-bit phase at its 16' pitch and each footage reads that phase shifted
-/// left by `shift` bits: every footage of a key is phase-locked to every other
-/// one, and the 16' falls on every edge of the footages above it.
-#[derive(Clone, Copy)]
-struct Footage {
-    /// The tab level: 0.0 is the tab in (silent).
-    level: f32,
-    /// The falling edge's phase in the footage's own cycle, as a u32.
-    edge: u32,
-    /// The octaves above the 16': 0 for 16', 1 for 8', 2 for 4', 3 for 2'.
-    shift: u32,
-}
-
-impl Footage {
-    /// The footage `f` (0 = 16', 1 = 8', 2 = 4', 3 = 2') of a voicing.
-    fn from_voicing(voicing: &ComboVoicing, f: usize) -> Footage {
-        let width = voicing.pulse[f].clamp(0.01, 0.99);
-        Footage { level: voicing.level[f], edge: (width * 4294967296.0) as u32, shift: f as u32 }
-    }
-
-    /// This footage's contribution for a key whose 16' phase is `ph` after
-    /// the step and whose step was `inc`: the naive pulse plus a PolyBLEP
-    /// residual at the rising edge (phase 0) and minus one at the falling edge.
-    #[inline(always)]
-    fn sample(self, ph: u32, inc: u32) -> f32 {
-        let p = ph << self.shift;
-        let dt = (inc << self.shift) as f32 * PHASE_SCALE;
-        let naive = if p < self.edge { 1.0 } else { -1.0 };
-        let rise = polyblep(p as f32 * PHASE_SCALE, dt);
-        let fall = polyblep(p.wrapping_sub(self.edge) as f32 * PHASE_SCALE, dt);
-        (naive + rise - fall) * self.level
     }
 }
 
@@ -274,24 +324,23 @@ struct ClickVoice {
     age: u32,
 }
 
-/// The transistor generator's per-key state: the 16' phase and phase step, and the key's level (its release times the voicing's taper).
-#[derive(Clone, Copy)]
-struct ComboKey {
-    /// The 16' phase; each footage reads it one bit further left per octave.
-    phase: u32,
-    /// The 16' phase step per sample.
-    inc: u32,
-    /// The key's level: release times the voicing's key taper.
-    level: f32,
-}
 
 pub struct Engine {
     /// The generator in use. A change resets the transistor generator.
     generator: Generator,
-    /// The transistor generator's keys.
-    combo: [ComboKey; KEYS],
-    /// The transistor generator's footage tabs.
-    footage: [Footage; FOOTAGES],
+    /// The transistor generator's per-pitch 16' phase and phase step. The
+    /// step of a pitch is its pitch class's lowest octave's step shifted left
+    /// by the octave, so the octaves are phase-locked exactly.
+    combo_phase: [u32; PITCH_COUNT],
+    combo_inc: [u32; PITCH_COUNT],
+    /// One bank per distinct pulse width.
+    combo_bank: [ComboBank; MAX_BANKS],
+    /// The number of banks the selected voicing uses.
+    combo_banks: usize,
+    /// The bank each footage reads.
+    footage_bank: [usize; FOOTAGES],
+    /// The voicing's per-footage level.
+    footage_level: [f32; FOOTAGES],
     /// The voicing filter's coefficients: b0, b1, b2, a1, a2.
     combo_filt: [f32; 5],
     /// The voicing filter's state: x1, x2, y1, y2.
@@ -401,6 +450,9 @@ pub struct Engine {
     release_coef: f32,
     click_coef: f32,
     perc_coef: [f32; 2],
+    /// Test-only: the number of pitch samples the transistor pass has stepped.
+    #[cfg(test)]
+    combo_steps: u64,
     /// Key click noise: four xorshift generators, four samples per step.
     rng: [u32; 4],
     /// The click decay over 0..3 samples, and over four.
@@ -413,8 +465,12 @@ impl Engine {
     pub fn new() -> Self {
         Engine {
             generator: Generator::Tonewheel,
-            combo: [ComboKey { phase: 0, inc: 0, level: 0.0 }; KEYS],
-            footage: [Footage { level: 0.0, edge: 0, shift: 0 }; FOOTAGES],
+            combo_phase: [0; PITCH_COUNT],
+            combo_inc: [0; PITCH_COUNT],
+            combo_bank: std::array::from_fn(|_| ComboBank::new()),
+            combo_banks: 0,
+            footage_bank: [0; FOOTAGES],
+            footage_level: [0.0; FOOTAGES],
             combo_filt: Filter::bypass().into(),
             combo_fz: [0.0; 4],
             combo_vib: 0.0,
@@ -466,6 +522,8 @@ impl Engine {
             release_coef: 0.0,
             click_coef: 0.0,
             perc_coef: [0.0; 2],
+            #[cfg(test)]
+            combo_steps: 0,
             // Distinct nonzero seeds.
             rng: [0x1234_5678, 0x9E37_79B9, 0x7F4A_7C15, 0x2545_F491],
             click_pow: [1.0; 4],
@@ -526,16 +584,43 @@ impl Engine {
             }
         }
         // The transistor generator's constants: the footage tabs, the voicing
-        // filter and the pitch vibrato's depth.
+        // filter and the pitch vibrato's depth. The pulse widths are banks: a
+        // pitch can serve footages of different widths, so each distinct width
+        // gets its own gain sums; the phases are shared, so the banks stay
+        // phase-locked.
+        let mut bank_edge = [0u32; MAX_BANKS];
+        let mut bank_of = [0usize; FOOTAGES];
+        let mut banks = 0usize;
         for f in 0..FOOTAGES {
-            self.footage[f] = Footage::from_voicing(&voicing.combo, f);
+            let width = voicing.combo.pulse[f].clamp(0.01, 0.99);
+            let edge = (width * 4294967296.0) as u32;
+            let mut b = 0;
+            while b < banks && bank_edge[b] != edge {
+                b += 1;
+            }
+            if b == banks {
+                bank_edge[b] = edge;
+                banks += 1;
+            }
+            bank_of[f] = b;
+            self.footage_level[f] = voicing.combo.level[f];
         }
+        for b in 0..banks {
+            self.combo_bank[b].edge = bank_edge[b];
+        }
+        self.combo_banks = banks;
+        self.footage_bank = bank_of;
         self.combo_filt = voicing.combo.filter.at(sample_rate).into();
         self.combo_vib = 0.006;
-        for k in 0..KEYS {
-            // The key's phase runs at its 16' pitch, an octave below the key.
-            let hz = 440.0 * 2f64.powf(((KEY_BASE + k as u8) as f64 - 69.0) / 12.0) * 0.5;
-            self.combo[k].inc = ((hz / sample_rate) * 4294967296.0) as u32;
+        // One 16' phase per pitch. A pitch's step is its pitch class's lowest
+        // octave's step shifted left by the octave, so the phase of a pitch is
+        // exactly that octave's phase shifted left: the octaves cannot drift.
+        for q in PITCH_LOW..PITCH_LOW + PITCH_COUNT {
+            let class = (q - PITCH_LOW) % 12;
+            let octave = (q - PITCH_LOW) / 12;
+            let hz = 440.0 * 2f64.powf(((PITCH_LOW + class) as f64 - 69.0) / 12.0);
+            let inc = ((hz / sample_rate) * 4294967296.0) as u32;
+            self.combo_inc[q - PITCH_LOW] = inc << octave;
         }
         self.lfo_inc = ((SCANNER_HZ / sample_rate) * 4294967296.0) as u32;
         // Per-sample exponential decay factors.
@@ -651,11 +736,9 @@ impl Engine {
         self.sustained = 0;
         self.sounding = 0;
         self.release.fill(0.0);
-        for k in 0..KEYS {
-            // Keep the per-key phase step `activate` computed; only the phase
-            // and the level start over.
-            self.combo[k].phase = 0;
-            self.combo[k].level = 0.0;
+        self.combo_phase.fill(0);
+        for b in 0..MAX_BANKS {
+            self.combo_bank[b].clear();
         }
         self.combo_fz.fill(0.0);
         // A reset is a power-up: the tonewheel generator is selected, whatever
@@ -878,9 +961,9 @@ impl Engine {
             return;
         }
         self.generator = d.generator;
-        for k in 0..KEYS {
-            self.combo[k].phase = 0;
-            self.combo[k].level = 0.0;
+        self.combo_phase.fill(0);
+        for b in 0..MAX_BANKS {
+            self.combo_bank[b].clear();
         }
         self.combo_fz.fill(0.0);
         self.gains_dirty = true;
@@ -895,71 +978,143 @@ impl Engine {
         self.click_voice = [ClickVoice { start: 0, len: 0, pos: 0, age: 0 }; CLICK_VOICES];
     }
 
-    /// The transistor generator: one top-octave oscillator per sounding key,
-    /// every footage that phase divided by two (exact, so the octaves are
-    /// phase-locked), each footage a PolyBLEP square or pulse, the footages
-    /// the voicing's tabs, the sum through the voicing's filter.
+    /// The transistor generator: a shared divider bank, one 16' phase per
+    /// pitch, each footage of a key the pitch an octave below the key shifted
+    /// up by the footage (16' = k-12, 8' = k, 4' = k+12, 2' = k+24). Each
+    /// distinct pulse width is a bank of per-pitch gain sums; a pitch no key
+    /// reaches stands still. The sum goes through the voicing's filter.
     ///
-    /// A key's level is its release times the voicing's taper; the release
-    /// itself is the shared envelope, updated by the caller after this pass.
+    /// The gain sums are built in the event path; this pass only steps the
+    /// pitches on a bank's active list and ramps the releasing sum over the
+    /// segment, as the tonewheel generator's wheel pass does.
     fn transistor_pass(&mut self, out: &mut [f32], pitch_vib: bool) {
+        if pitch_vib {
+            self.transistor_pass_impl::<true>(out);
+        } else {
+            self.transistor_pass_impl::<false>(out);
+        }
+    }
+
+    fn transistor_pass_impl<const VIB: bool>(&mut self, out: &mut [f32]) {
         let n = out.len();
-        let mut acc = [0.0f32; MAX_SEG];
+        let mut acc = [[0.0f32; 4]; MAX_SEG];
         let acc = &mut acc[..n];
         let vib = self.combo_vib;
-        let rc = self.release_coef;
-        let (b0, b1, b2, a1, a2) = (self.combo_filt[0], self.combo_filt[1], self.combo_filt[2], self.combo_filt[3], self.combo_filt[4]);
-        let (mut x1, mut x2, mut y1, mut y2) = (self.combo_fz[0], self.combo_fz[1], self.combo_fz[2], self.combo_fz[3]);
         // The pitch vibrato reads the same free-running LFO as the scanner; it
-        // is a phase-step ratio of about 0.6%, a fraction of a semitone.
-        let mut lfo = self.lfo_phase;
-        let footage = self.footage;
-        for i in 0..n {
-            let ratio = if pitch_vib {
+        // is a phase-step ratio of about 0.6%, a fraction of a semitone. Its
+        // ratio is the same for every pitch, so it is computed once per sample.
+        let mut ratio = [1.0f32; MAX_SEG];
+        if VIB {
+            let mut lfo = self.lfo_phase;
+            for r in ratio.iter_mut().take(n) {
                 let s = self.table[(lfo >> PHASE_SHIFT) as usize];
                 lfo = lfo.wrapping_add(self.lfo_inc);
-                1.0 + vib * s
-            } else {
-                1.0
-            };
-            let mut mix = 0.0f32;
-            let mut kbits = self.sounding;
-            while kbits != 0 {
-                let k = kbits.trailing_zeros() as usize;
-                kbits &= kbits - 1;
-                let key = self.combo[k];
-                let level = key.level;
-                if level == 0.0 {
-                    continue;
-                }
-                let inc = if pitch_vib { (key.inc as f32 * ratio) as u32 } else { key.inc };
-                let ph = key.phase.wrapping_add(inc);
-                self.combo[k].phase = ph;
-                let mut v = 0.0f32;
-                for f in 0..FOOTAGES {
-                    let ft = footage[f];
-                    if ft.level != 0.0 {
-                        v += ft.sample(ph, inc);
+                *r = 1.0 + vib * s;
+            }
+            self.lfo_phase = lfo;
+        }
+        let decay = self.release_coef.powi(n as i32);
+        let banks = self.combo_banks;
+        for b in 0..banks {
+            let n_active = self.combo_bank[b].n_active;
+            if n_active == 0 {
+                continue;
+            }
+            let edge = self.combo_bank[b].edge;
+            let mut active = [0u16; PITCH_COUNT];
+            active[..n_active].copy_from_slice(&self.combo_bank[b].active[..n_active]);
+            for chunk in active[..n_active].chunks(4) {
+                let mut ph = [0u32; 4];
+                let mut inc = [0u32; 4];
+                let mut gain = [0.0f32; 4];
+                let mut step = [0.0f32; 4];
+                for g in 0..4 {
+                    let p = match chunk.get(g) {
+                        Some(&a) => a as usize,
+                        None => 0,
+                    };
+                    if chunk.get(g).is_some() {
+                        ph[g] = self.combo_phase[p];
+                        inc[g] = self.combo_inc[p];
+                        gain[g] = self.combo_bank[b].gain_held[p] + self.combo_bank[b].gain_rel[p];
+                        step[g] = self.combo_bank[b].gain_rel[p] * (decay - 1.0) / n as f32;
                     }
                 }
-                mix += v * level;
-                // A released key fades with the shared release, per sample.
-                if self.held & (1u64 << k) == 0 {
-                    self.combo[k].level = level * rc;
+                for i in 0..n {
+                    let r = if VIB { ratio[i] } else { 1.0 };
+                    let mut near = 0u32;
+                    for g in 0..4 {
+                        let inc = if VIB { (inc[g] as f32 * r) as u32 } else { inc[g] };
+                        ph[g] = ph[g].wrapping_add(inc);
+                        // Both residuals look at the phase after the step, and
+                        // each straddles its edge: `polyblep` is nonzero within
+                        // one step of 0 or of 2^32.
+                        let d = ph[g].wrapping_sub(edge);
+                        let neg = inc.wrapping_neg();
+                        let lane_near = ph[g] < inc || ph[g] > neg || d < inc || d > neg;
+                        near |= lane_near as u32;
+                        let naive = if ph[g] < edge { 1.0 } else { -1.0 };
+                        let v = if lane_near {
+                            // Within one step of an edge: the PolyBLEP
+                            // residual. The polynomial is paid only on the
+                            // rare sample an edge falls in.
+                            let dt = inc as f32 * PHASE_SCALE;
+                            let rise = if ph[g] < inc {
+                                let x = ph[g] as f32 * PHASE_SCALE / dt;
+                                x + x - x * x - 1.0
+                            } else if ph[g] > neg {
+                                let x = (ph[g] as f32 * PHASE_SCALE - 1.0) / dt;
+                                x * x + x + x + 1.0
+                            } else {
+                                0.0
+                            };
+                            let fall = if d < inc {
+                                let x = d as f32 * PHASE_SCALE / dt;
+                                x + x - x * x - 1.0
+                            } else if d > neg {
+                                let x = (d as f32 * PHASE_SCALE - 1.0) / dt;
+                                x * x + x + x + 1.0
+                            } else {
+                                0.0
+                            };
+                            naive + rise - fall
+                        } else {
+                            naive
+                        };
+                        acc[i][g] += v * gain[g];
+                        gain[g] += step[g];
+                    }
+                    // `near` is the lanes' near-edge bits; the branch below is
+                    // per lane, so the compiler keeps the four lanes in
+                    // registers and the reduction is only a debug aid.
+                    let _ = near;
+                    #[cfg(test)]
+                    {
+                        self.combo_steps += 4;
+                    }
+                }
+                for g in 0..4 {
+                    if let Some(&a) = chunk.get(g) {
+                        self.combo_phase[a as usize] = ph[g];
+                    }
                 }
             }
-            // The voicing filter, Direct Form I.
+        }
+        // The voicing filter, Direct Form I.
+        let (b0, b1, b2, a1, a2) =
+            (self.combo_filt[0], self.combo_filt[1], self.combo_filt[2], self.combo_filt[3], self.combo_filt[4]);
+        let (mut x1, mut x2, mut y1, mut y2) =
+            (self.combo_fz[0], self.combo_fz[1], self.combo_fz[2], self.combo_fz[3]);
+        for i in 0..n {
+            let mix = (acc[i][0] + acc[i][1]) + (acc[i][2] + acc[i][3]);
             let y = b0 * mix + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
             x2 = x1;
             x1 = mix;
             y2 = y1;
             y1 = y;
-            acc[i] = y;
+            out[i] = y;
         }
         self.combo_fz = [x1, x2, y1, y2];
-        for (o, a) in out.iter_mut().zip(acc.iter()) {
-            *o = *a;
-        }
     }
 
     /// Render one block of `frames` stereo frames into `left` and `right`.
@@ -1015,6 +1170,14 @@ impl Engine {
             // the tonewheel engine.
             if d.generator == Generator::Transistor {
                 self.transistor_pass(out, d.pitch_vib);
+                // The releasing sums ramped down over the segment; decay them
+                // for the next one, as the wheel pass's releasing sum does.
+                let decay = self.release_coef.powi(n as i32);
+                for b in 0..self.combo_banks {
+                    for g in self.combo_bank[b].gain_rel.iter_mut() {
+                        *g *= decay;
+                    }
+                }
             } else {
                 // The percussion from the wheel is that wheel's gain, so its
                 // level is summed per wheel and the wheel pass plays it in
@@ -1078,8 +1241,14 @@ impl Engine {
                 if r1 < SILENCE {
                     let (taps, x) = self.key_taps(k, r1);
                     pool(&mut self.gain_rel, &mut self.rel_refs, &taps, &x, false);
+                    // The transistor generator's releasing gains leave with
+                    // the key, at the level the segment ramped them to.
+                    for f in 0..FOOTAGES {
+                        let p = k + 12 * f;
+                        let xr = self.footage_level[f] * self.key_taper[k] * r1;
+                        self.combo_bank[self.footage_bank[f]].pool(p, xr, false, false);
+                    }
                     self.release[k] = 0.0;
-                    self.combo[k].level = 0.0;
                     self.sounding &= !(1u64 << k);
                     if ended_count < MAX_ENDED {
                         self.ended[ended_count] = ((end - 1) as u32, k as u8);
@@ -1248,16 +1417,40 @@ impl Engine {
         (self.tap[k], x)
     }
 
+    /// The transistor generator's per-footage gain for key `k` at `level`:
+    /// the voicing's footage level times the key's level.
+    fn combo_taps(&self, k: usize, level: f32) -> ([usize; FOOTAGES], [f32; FOOTAGES]) {
+        let mut taps = [0usize; FOOTAGES];
+        let mut x = [0.0f32; FOOTAGES];
+        for f in 0..FOOTAGES {
+            taps[f] = k + 12 * f;
+            x[f] = self.footage_level[f] * level;
+        }
+        (taps, x)
+    }
+
     /// Move key `k` into the held sum (`on`, from the releasing sum if it was
     /// releasing) or from the held sum into the releasing sum at level 1.
     /// Events change the sums in place: a block with sixty-one note events at
     /// sixty-one offsets renders sixty-one segments.
-    ///
-    /// The transistor generator's keys carry their own level, so the wheel
-    /// sums leave them alone; only the key's level is updated.
     fn move_key(&mut self, k: usize, on: bool) {
         if on {
-            self.combo[k].level = self.key_taper[k];
+            if self.release[k] > 0.0 {
+                let (taps, xr) = self.combo_taps(k, self.key_taper[k] * self.release[k]);
+                for f in 0..FOOTAGES {
+                    self.combo_bank[self.footage_bank[f]].pool(taps[f], xr[f], false, false);
+                }
+            }
+            let (taps, x) = self.combo_taps(k, self.key_taper[k]);
+            for f in 0..FOOTAGES {
+                self.combo_bank[self.footage_bank[f]].pool(taps[f], x[f], true, true);
+            }
+        } else if !self.gains_dirty {
+            let (taps, x) = self.combo_taps(k, self.key_taper[k]);
+            for f in 0..FOOTAGES {
+                self.combo_bank[self.footage_bank[f]].pool(taps[f], x[f], false, true);
+                self.combo_bank[self.footage_bank[f]].pool(taps[f], x[f], true, false);
+            }
         }
         if self.gains_dirty {
             return;
@@ -1275,11 +1468,8 @@ impl Engine {
         }
     }
 
-    /// Rebuild both sums (a drawbar or a percussion take-over changed).
-    ///
-    /// The transistor generator's per-key level is rebuilt here too: it is
-    /// the key's release times the voicing's taper, so a held key keeps the
-    /// taper and a releasing key fades with its release.
+    /// Rebuild both sums (a drawbar or a percussion take-over changed), and
+    /// the transistor generator's per-pitch gain sums with them.
     fn build_gains(&mut self) {
         let (mut h, mut hr, mut r, mut rr) = ([0.0f32; NW], [0u8; NW], [0.0f32; NW], [0u8; NW]);
         let mut kbits = self.sounding | self.held;
@@ -1287,25 +1477,33 @@ impl Engine {
             let k = kbits.trailing_zeros() as usize;
             kbits &= kbits - 1;
             if self.held & (1u64 << k) != 0 {
-                self.combo[k].level = self.key_taper[k];
                 let (taps, x) = self.key_taps(k, 1.0);
                 pool(&mut h, &mut hr, &taps, &x, true);
             } else if self.release[k] > 0.0 {
-                self.combo[k].level = self.key_taper[k] * self.release[k];
                 let (taps, x) = self.key_taps(k, self.release[k]);
                 pool(&mut r, &mut rr, &taps, &x, true);
-            } else {
-                self.combo[k].level = 0.0;
             }
         }
-        // A key that is neither held nor sounding has no level.
-        let mut quiet = !(self.sounding | self.held) & ((1u64 << KEYS) - 1);
-        while quiet != 0 {
-            let k = quiet.trailing_zeros() as usize;
-            quiet &= quiet - 1;
-            self.combo[k].level = 0.0;
-        }
         (self.gain_held, self.held_refs, self.gain_rel, self.rel_refs) = (h, hr, r, rr);
+        for b in 0..MAX_BANKS {
+            self.combo_bank[b].clear();
+        }
+        let mut kbits = self.sounding | self.held;
+        while kbits != 0 {
+            let k = kbits.trailing_zeros() as usize;
+            kbits &= kbits - 1;
+            if self.held & (1u64 << k) != 0 {
+                let (taps, x) = self.combo_taps(k, self.key_taper[k]);
+                for f in 0..FOOTAGES {
+                    self.combo_bank[self.footage_bank[f]].pool(taps[f], x[f], true, true);
+                }
+            } else if self.release[k] > 0.0 {
+                let (taps, x) = self.combo_taps(k, self.key_taper[k] * self.release[k]);
+                for f in 0..FOOTAGES {
+                    self.combo_bank[self.footage_bank[f]].pool(taps[f], x[f], true, false);
+                }
+            }
+        }
         self.gains_dirty = false;
     }
 
@@ -2488,6 +2686,31 @@ mod tests {
             let near = e4.iter().any(|&j| j.abs_diff(i) <= 1);
             assert!(near, "an 8' edge at {i} is not a 4' edge");
         }
+    }
+
+    #[test]
+    fn the_transistor_cost_follows_the_pitches_not_the_keys() {
+        // One phase per pitch: the per-sample work grows with the number of
+        // distinct pitches the keys need (at most `PITCH_COUNT`), not with the
+        // number of keys times the four footages.
+        let (mut ten, p) = transistor([1.0; FOOTAGES], FilterShape::Bypass);
+        for k in 36..46 {
+            ten.note_on(k as u8, 1.0, 0);
+        }
+        let _ = render(&mut ten, &p, 512);
+        let ten_steps = ten.combo_steps;
+        assert!(ten_steps > 0, "the step counter never ran");
+
+        let (mut sixty, p) = transistor([1.0; FOOTAGES], FilterShape::Bypass);
+        for k in 36..97 {
+            sixty.note_on(k as u8, 1.0, 0);
+        }
+        let _ = render(&mut sixty, &p, 512);
+        let sixty_steps = sixty.combo_steps;
+        assert!(
+            sixty_steps < 3 * ten_steps,
+            "61 keys cost {sixty_steps} steps against 10 keys' {ten_steps}"
+        );
     }
 
     #[test]

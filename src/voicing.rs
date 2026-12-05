@@ -12,7 +12,7 @@
 //! Replace the values with measurements (or the service manual's voicing
 //! table) when they are available.
 
-use crate::wheels::{KEY_COUNT, WHEEL_COUNT};
+use crate::wheels::{OutOfRange, KEY_COUNT, WHEEL_COUNT};
 
 /// The footage tabs of the transistor (combo) generator: 16', 8', 4' and 2'.
 ///
@@ -254,6 +254,10 @@ pub struct Voicing<'a> {
     /// widths and the voicing filter. The voicing parameter selects one; both
     /// are prepared at `activate` so the switch allocates nothing.
     pub combo: [ComboVoicing; 2],
+    /// What the tonewheel generator plays for a key outside the manual
+    /// (C2-C7). The transistor generator always plays the nearest octave of
+    /// the manual: its footages have no pitches past it.
+    pub out_of_range: OutOfRange,
 }
 
 impl<'a> Default for Voicing<'a> {
@@ -267,6 +271,7 @@ impl<'a> Default for Voicing<'a> {
             sample_click: 0.0,
             clicks: None,
             combo: [ComboVoicing::vox_continental(), ComboVoicing::farfisa_compact()],
+            out_of_range: OutOfRange::Extend,
         }
     }
 }

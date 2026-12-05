@@ -22,8 +22,19 @@ and [docs/performance.md](docs/performance.md).
   stay coherent; a key is nine taps into the shared wheels, not nine
   oscillators. The drawbar-to-wheel map is the B-3 wheel-index offsets (16' =
   -12, 5 1/3' = +7, 8' = 0, 4' = +12, 2 2/3' = +19, 2' = +24, 1 3/5' = +28,
-  1 1/3' = +31, 1' = +36) and a tap past either end of the wheel range folds
-  back to the other end in wheel indices.
+  1 1/3' = +31, 1' = +36). A tap above the top wheel folds back down by
+  whole octaves, as the B-3's top footages do; the 16' of C2-D#2 reads four
+  extra wheels for C1-D#1 (the B-3's wheels 1-4, which the provisional tooth
+  table lacks), each the wheel an octave up at half its speed.
+- **Keys outside the manual.** The manual is C2-C7; every other MIDI note
+  plays too, by the voicing's `out_of_range` setting. **Extend** (the
+  default) goes on past the generator's ends with extra wheels built like
+  the real ones (an octave of the nearest real wheel of the same pitch class,
+  with its voicing), so each key sounds its own pitch and its drawbars fold
+  as the manual's do. **Fold** plays the nearest octave of the manual, as a
+  B-3 folds its footages back. The manual's own keys render bit for bit the
+  same in both (`tests/range_fingerprint.rs`). The transistor generator
+  always folds: its footage bank holds the manual's pitches only.
 - **Key click.** A short noise burst on each key-on and each key-off, at the
   Key Click level (0 = off, 0-10, default 3) times the share of the drawbars
   that are out. The default is a judgment call (no measured B3 click level
@@ -64,7 +75,7 @@ and [docs/performance.md](docs/performance.md).
 The architecture is real; the historical numbers behind it are not all in.
 
 - **Real:** the generator model (motor, gear pairs, tooth counts, per-wheel
-  phase, drawbar wheel-index offsets, foldback in wheel indices), the shared
+  phase, drawbar wheel-index offsets, octave foldback), the shared
   wheel phase, the percussion wheel taps and 1' take-over, the swept-delay
   scanner, the release and key-off click, the sample-offset event path, the
   parameter and state plumbing.
@@ -79,8 +90,8 @@ The architecture is real; the historical numbers behind it are not all in.
   from MIDI 36 up is within 2 cents). The motor speed of 20 rev/s is from the
   generator's specification (Hammond tonewheel generator service manual,
   generator/motor section; exact page and edition not verified offline).
-- **TODO(historical):** the foldback wheel assignments are the wrap-around
-  rule, not the B-3's exact table.
+- **TODO(historical):** the foldback is by whole octaves into the top
+  wheels, not checked against the B-3's exact table.
 - **TODO(historical):** percussion decay times (0.9 s fast, 3.0 s slow) and
   soft/normal levels (0.3/0.6) are placeholders, not service-manual values.
 - **TODO(historical):** the scanner rate (6.9 Hz), the V1-V3 sweep depths and
@@ -123,8 +134,7 @@ the chorus mix, the sample-offset event path, the silence cutoff, all 61 keys
 without stealing, a zero drawbar, foldback at both ends, the state round trip
 the state clamp, a key pressed again during its release (every key still
 ends), and the CLAP layer (the instance is its `clap_plugin`; NOTE_END
-carries the note-on's id, port and channel; keys outside the organ's range
-end at once).
+carries the note-on's id, port and channel).
 
 ## Benchmark
 

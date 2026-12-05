@@ -39,7 +39,7 @@
 use crate::simd::F4;
 use crate::params::{Params, KEY_CLICK, PERC_ENABLE, PERC_LEVEL, PERC_TRIGGER, VIBRATO};
 use crate::voicing::{Voicing, Wave, FOOTAGES};
-use crate::wheels::{perc_wheel, tap_wheel, wheel_freq, KEY_BASE, KEY_COUNT, WHEEL_COUNT};
+use crate::wheels::{perc_wheel, source_wheel, tap_wheel, wheel_freq, ALL_WHEELS, KEY_BASE, KEY_COUNT};
 
 pub const KEYS: usize = KEY_COUNT;
 pub const KEY_LOW: u8 = KEY_BASE;
@@ -377,7 +377,7 @@ pub struct Engine {
     /// The pitch vibrato's depth, as a fraction of the phase step.
     combo_vib: f32,
     table: [f32; TABLE_SIZE + 1],
-    wheel_inc: [u32; WHEEL_COUNT],
+    wheel_inc: [u32; ALL_WHEELS],
     /// Wheel oscillators (magic circle): the sine, its companion and the
     /// coefficient 2 sin(w/2). A wheel on a table leaves these at zero.
     osc_s: [f32; NW],
@@ -385,10 +385,10 @@ pub struct Engine {
     osc_e: [f32; NW],
     /// The band-limited single-cycle table of each wheel on a table, and its
     /// phase. A table wheel keeps the wheel's phase increment.
-    tab: [[f32; TABLE_POINTS + 1]; WHEEL_COUNT],
-    tab_phase: [u32; WHEEL_COUNT],
+    tab: [[f32; TABLE_POINTS + 1]; ALL_WHEELS],
+    tab_phase: [u32; ALL_WHEELS],
     /// True for a wheel whose waveform is a table.
-    is_table: [bool; WHEEL_COUNT],
+    is_table: [bool; ALL_WHEELS],
     /// True when any wheel is on a table.
     any_table: bool,
     /// True when any wheel leaks its quadrature signal.
@@ -507,13 +507,13 @@ impl Engine {
             combo_fz: [0.0; 4],
             combo_vib: 0.0,
             table: [0.0; TABLE_SIZE + 1],
-            wheel_inc: [0; WHEEL_COUNT],
+            wheel_inc: [0; ALL_WHEELS],
             osc_s: [0.0; NW],
             osc_c: [0.0; NW],
             osc_e: [0.0; NW],
-            tab: [[0.0; TABLE_POINTS + 1]; WHEEL_COUNT],
-            tab_phase: [0; WHEEL_COUNT],
-            is_table: [false; WHEEL_COUNT],
+            tab: [[0.0; TABLE_POINTS + 1]; ALL_WHEELS],
+            tab_phase: [0; ALL_WHEELS],
+            is_table: [false; ALL_WHEELS],
             any_table: false,
             any_leakage: false,
             leak: [0.0; NW],
@@ -582,22 +582,26 @@ impl Engine {
         self.resample_clicks(voicing);
         self.any_leakage = voicing.leakage.iter().any(|&l| l != 0.0);
         self.leak.fill(0.0);
-        self.leak[..WHEEL_COUNT].copy_from_slice(&voicing.leakage);
         self.wheel_level.fill(0.0);
-        self.wheel_level[..WHEEL_COUNT].copy_from_slice(&voicing.wheel_level);
+        // An extra wheel takes the voicing of the real wheel it is built from.
+        for w in 0..ALL_WHEELS {
+            let (src, _) = source_wheel(w);
+            self.leak[w] = voicing.leakage[src];
+            self.wheel_level[w] = voicing.wheel_level[src];
+        }
         self.key_taper.copy_from_slice(&voicing.key_taper);
         let mut any_table = false;
-        for w in 0..WHEEL_COUNT {
-            self.is_table[w] = !matches!(voicing.wave[w], Wave::Sine);
+        for w in 0..ALL_WHEELS {
+            self.is_table[w] = !matches!(voicing.wave[source_wheel(w).0], Wave::Sine);
             any_table |= self.is_table[w];
         }
         self.any_table = any_table;
         for i in 0..=TABLE_SIZE {
             self.table[i] = (2.0 * std::f64::consts::PI * i as f64 / TABLE_SIZE as f64).sin() as f32;
         }
-        for w in 0..WHEEL_COUNT {
+        for w in 0..ALL_WHEELS {
             self.wheel_inc[w] = ((wheel_freq(w) / sample_rate) * 4294967296.0) as u32;
-            if let Wave::Cycle(cycle) = &voicing.wave[w] {
+            if let Wave::Cycle(cycle) = &voicing.wave[source_wheel(w).0] {
                 band_limit(cycle, wheel_freq(w), sample_rate, &mut self.tab[w]);
             }
         }
@@ -752,7 +756,7 @@ impl Engine {
         self.osc_c.fill(0.0);
         self.osc_e.fill(0.0);
         self.tab_phase.fill(0);
-        for w in 0..WHEEL_COUNT {
+        for w in 0..ALL_WHEELS {
             if self.is_table[w] {
                 continue;
             }
@@ -1678,7 +1682,7 @@ impl Engine {
             if h[b..b + GROUP].iter().chain(&r[b..b + GROUP]).chain(&pc[b..b + GROUP]).all(|&g| g == 0.0) {
                 continue;
             }
-            if !(0..GROUP).any(|g| b + g < WHEEL_COUNT && is_table[b + g]) {
+            if !(0..GROUP).any(|g| b + g < ALL_WHEELS && is_table[b + g]) {
                 // No wheel of this group is on a table: the circle path.
                 let mut s = [F4::splat(0.0); 4];
                 let mut c = s;
@@ -1729,7 +1733,7 @@ impl Engine {
             for i in 0..n {
                 for g in 0..GROUP {
                     let w = b + g;
-                    let v = if w < WHEEL_COUNT && is_table[w] {
+                    let v = if w < ALL_WHEELS && is_table[w] {
                         let p = self.tab_phase[w];
                         self.tab_phase[w] = p.wrapping_add(self.wheel_inc[w]);
                         let idx = (p >> 24) as usize;
@@ -1775,7 +1779,7 @@ impl Engine {
     /// in 20 minutes without this; with it the drift stays below 1e-7.
     fn renormalise(&mut self) {
         for w in 0..NW {
-            if w < WHEEL_COUNT && self.is_table[w] {
+            if w < ALL_WHEELS && self.is_table[w] {
                 continue;
             }
             let (s, c, e) = (self.osc_s[w], self.osc_c[w], self.osc_e[w]);
@@ -2121,9 +2125,9 @@ mod tests {
     fn table_vs_circle(cycle: Vec<f32>, leak: f32) -> f32 {
         let wheel = crate::wheels::tap_wheel(60, 2);
         let mut tv = Voicing::default();
-        tv.leakage = [leak; WHEEL_COUNT];
+        tv.leakage = [leak; crate::wheels::WHEEL_COUNT];
         let mut cv = Voicing::default();
-        cv.leakage = [leak; WHEEL_COUNT];
+        cv.leakage = [leak; crate::wheels::WHEEL_COUNT];
         tv.wave[wheel] = Wave::Cycle(cycle);
         let p = only_drawbar(2);
         p.set(crate::params::KEY_CLICK, 0);
@@ -2672,6 +2676,35 @@ mod tests {
         e.note_on(96, 1.0, 0);
         e.note_on(36, 1.0, 0);
         assert!(render(&mut e, &p, 64).iter().any(|&x| x.abs() > 1e-4));
+    }
+
+    /// The level of `x` above about 3 kHz against its whole level, in dB: a
+    /// fourth difference passes 6 kHz at -9 dB and 500 Hz at -94 dB.
+    fn high_band_db(x: &[f32]) -> f64 {
+        let d: Vec<f32> = x.windows(5).map(|w| w[4] - 4.0 * w[3] + 6.0 * w[2] - 4.0 * w[1] + w[0]).collect();
+        20.0 * (rms(&d) as f64 / rms(x) as f64).log10()
+    }
+
+    #[test]
+    fn the_lowest_keys_carry_no_high_wheel() {
+        // oscairn/organ#2: C2-D#2 had a piercing harmonic. Their 16' asked
+        // for wheels below the generator and the foldback wrapped to the top
+        // four wheels (6.3-7.3 kHz) at full drawbar level. Each of those keys
+        // must sound like the keys above it: no drawbar reaches past 500 Hz.
+        for bars in ["888888888", "888000000", "008000000"] {
+            let mut p = Params::new();
+            for (d, c) in bars.chars().enumerate() {
+                p.set(d, c.to_digit(10).unwrap());
+            }
+            p.set(crate::params::KEY_CLICK, 0);
+            for key in 36u8..=43 {
+                let mut e = engine();
+                e.note_on(key, 1.0, 0);
+                let l = render(&mut e, &p, 8192);
+                let db = high_band_db(&l[2048..]);
+                assert!(db < -60.0, "drawbars {bars} key {key}: high band at {db:.1} dB");
+            }
+        }
     }
 
     #[test]

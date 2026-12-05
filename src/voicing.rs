@@ -407,7 +407,7 @@ impl<'a> Voicing<'a> {
             // the fundamental and 0 for harmonics 1..11 (src/tonegen.c:318-321).
             wave: std::array::from_fn(|_| Wave::Sine),
             // Today's noise click, unchanged: no source gives a B3 click
-            // level (README.md:26-29; the XK default is `Keyclick Level:Off`,
+            // level (README.md:27-30; the XK default is `Keyclick Level:Off`,
             // research/clonewheel-research/docs/hammond-dsp-progress.md:808).
             noise_click: 1.0,
             // No sampled clicks: the samplepack crate is not in the offline
@@ -424,7 +424,7 @@ impl<'a> Voicing<'a> {
     /// XK-7, not the B3 and the C3 (research/clonewheel-research/docs/hammond-parameters-and-model.md:50-57),
     /// and where they name both it is as one behavior, "the 8th harmonic
     /// Drawbar (1') is canceled ... (B-3/C-3/RT-3)"
-    /// (research/clonewheel-research/notes/robbing-and-perc-cancel.md:13-14).
+    /// (research/clonewheel-research/notes/robbing-and-perc-cancel.md:34).
     /// So this is the B3 voicing.
     pub fn hammond_c3() -> Self {
         Self::hammond_b3()

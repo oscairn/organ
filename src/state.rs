@@ -6,15 +6,16 @@
 //! another. Loading a state with a bad magic or an unknown version fails.
 //!
 //! Version 1 has the first sixteen parameters (no percussion source), version
-//! 2 the first seventeen (no Key Click) and version 3 the first eighteen (no
-//! generator type or voicing choice); each loads with the parameters it lacks
-//! at their defaults (Key Click at 3), so an older state comes up as the
-//! tonewheel organ.
+//! 2 the first seventeen (no Key Click), version 3 the first eighteen (no
+//! generator type or voicing choice) and version 4 the first twenty (no
+//! out-of-range mode); each loads with the parameters it lacks at their
+//! defaults (Key Click at 3, Out of Range at Extend), so an older state comes
+//! up as the tonewheel organ.
 
 use crate::params::{INFO, PARAM_COUNT};
 
 pub const MAGIC: [u8; 4] = *b"ORG1";
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 pub const STATE_SIZE: usize = 4 + 4 + 4 * PARAM_COUNT;
 /// Parameters in a version 1 state.
 const V1_PARAMS: usize = 16;
@@ -22,6 +23,8 @@ const V1_PARAMS: usize = 16;
 const V2_PARAMS: usize = 17;
 /// Parameters in a version 3 state (no generator type or voicing choice).
 const V3_PARAMS: usize = 18;
+/// Parameters in a version 4 state (no out-of-range mode).
+const V4_PARAMS: usize = 20;
 
 /// Serialize parameters into `out`. Returns the number of bytes written.
 pub fn save(params: &[u32; PARAM_COUNT], out: &mut [u8; STATE_SIZE]) {
@@ -43,6 +46,7 @@ pub fn load(bytes: &[u8]) -> Option<[u32; PARAM_COUNT]> {
         1 => V1_PARAMS,
         2 => V2_PARAMS,
         3 => V3_PARAMS,
+        4 => V4_PARAMS,
         VERSION => PARAM_COUNT,
         _ => return None,
     };
@@ -129,6 +133,24 @@ mod tests {
         assert_eq!(got[crate::params::VOICING], INFO[crate::params::VOICING].default);
         assert_eq!(got[crate::params::VOICING], 0);
         assert_eq!(got[crate::params::GENERATOR], 0);
+        assert_eq!(load(&buf[..buf.len() - 1]), None);
+    }
+
+    #[test]
+    fn a_version_4_state_loads_with_out_of_range_at_its_default() {
+        // A state saved before the out-of-range mode existed: twenty values.
+        // The parameter it lacks loads at Extend, the Voicing default.
+        let mut buf = Vec::from(MAGIC);
+        buf.extend(4u32.to_le_bytes());
+        for i in 0..V4_PARAMS as u32 {
+            buf.extend((i + 1).to_le_bytes());
+        }
+        let got = load(&buf).expect("version 4 state rejected");
+        for i in 0..V4_PARAMS {
+            assert_eq!(got[i], i as u32 + 1);
+        }
+        assert_eq!(got[crate::params::OUT_OF_RANGE], INFO[crate::params::OUT_OF_RANGE].default);
+        assert_eq!(got[crate::params::OUT_OF_RANGE], 0);
         assert_eq!(load(&buf[..buf.len() - 1]), None);
     }
 

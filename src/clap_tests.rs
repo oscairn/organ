@@ -339,3 +339,40 @@ fn key_click_follows_its_level_and_sits_under_the_tone_by_default() {
     assert!(cd > 0.0 && cmax > 2.0 * cd);
     assert!(db(tone_peak / cd) > 12.0, "default click not well under the tone");
 }
+
+#[test]
+fn out_of_range_folds_a_key_below_the_manual_or_extends_it() {
+    // oscairn/organ#2: MIDI 24 (C1) on the 8' drawbar. Fold plays it at C2's
+    // (MIDI 36) pitch, Extend at its own, an octave lower.
+    let take = |mode: f64| {
+        let mut h = Host::new();
+        let mut evs = drawbars("002000000");
+        evs.push(param(KEY_CLICK, 0.0));
+        evs.push(param(OUT_OF_RANGE, mode));
+        h.run(0.1, evs);
+        h.run(1.0, vec![on(24, 0)])
+    };
+    let extended = take(0.0);
+    let folded = take(1.0);
+    let (f24, f36) = (crate::wheels::tap_freq(24, 2), crate::wheels::tap_freq(36, 2));
+    let (e24, e36) = (tone(win(&extended, 0.2, 0.9), f24), tone(win(&extended, 0.2, 0.9), f36));
+    let (o24, o36) = (tone(win(&folded, 0.2, 0.9), f24), tone(win(&folded, 0.2, 0.9), f36));
+    assert!(e24 > 10.0 * e36, "Extend: MIDI 24 at {e24} does not sound its own pitch over {e36}");
+    assert!(o36 > 10.0 * o24, "Fold: MIDI 24 at {o36} does not sound MIDI 36's pitch over {o24}");
+}
+
+#[test]
+fn a_key_held_through_an_out_of_range_change_still_ends() {
+    // The change rebuilds the tap table while the key sounds; the key must
+    // still reach silence and be reported ended.
+    let mut h = Host::new();
+    h.run(0.05, drawbars("888000000"));
+    h.run(0.5, vec![on(24, 0)]);
+    let mut evs = vec![param(KEY_CLICK, 0.0)];
+    evs.push(param(OUT_OF_RANGE, 1.0));
+    h.run(0.1, evs);
+    h.run(0.1, vec![off(24, 0)]);
+    let tail = h.run(2.0, Vec::new());
+    let quiet = win(&tail, 1.5, 2.0);
+    assert!(quiet.iter().all(|&v| v == 0.0), "a held key did not end after the change: peak {}", peak(quiet));
+}

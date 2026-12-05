@@ -28,8 +28,8 @@ and [docs/performance.md](docs/performance.md).
   wheel-index offsets (16' = -12, 5 1/3' = +7, 8' = 0, 4' = +12,
   2 2/3' = +19, 2' = +24, 1 3/5' = +28, 1 1/3' = +31, 1' = +36). A tap above
   the top wheel folds back down by whole octaves, as the B-3's top footages
-  do; the 16' of C2-D#2 reads the four extra wheels for C1-D#1 (MIDI 24-27),
-  each the wheel an octave up at half its speed.
+  do; the 16' of C2-D#2 reads the real wheels C1-D#1 (the B-3's wheels
+  1-4).
 - **Keys outside the manual.** The manual is C2-C7; every other MIDI note
   plays too, by the voicing's `out_of_range` setting. **Extend** (the
   default) goes on past the generator's ends with extra wheels built like

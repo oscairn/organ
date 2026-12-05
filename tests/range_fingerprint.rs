@@ -55,10 +55,12 @@ fn render_manual(voicing: &Voicing) -> u64 {
     checksum(&all)
 }
 
-/// Recorded before keys outside C2-C7 could sound. Windows renders differently
-/// in the last bits (its runtime's sin fills the tables, see
-/// `tests/fingerprint.rs`), so it has its own value.
-const WANT: u64 = if cfg!(target_os = "windows") { 3526428906077231709 } else { 18063152015284023925 };
+/// Recorded before keys outside C2-C7 could sound. Re-recorded when the wheel
+/// frequencies became the B-3's real gear ratios and tooth counts
+/// (oscairn/organ#2): the tonewheel generator's samples changed. Windows
+/// renders differently in the last bits (its runtime's sin fills the tables,
+/// see `tests/fingerprint.rs`), so it has its own value.
+const WANT: u64 = if cfg!(target_os = "windows") { 3526428906077231709 } else { 10940488523881433789 };
 
 #[test]
 fn the_manual_renders_as_before() {

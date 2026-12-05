@@ -18,14 +18,18 @@ and [docs/performance.md](docs/performance.md).
   20 rev/s motor, twelve driving/driven gear pairs and ninety-one toothed
   wheels (2..192 teeth); a wheel's frequency is
   `teeth * 20 * driver / driven`, which is slightly off equal temperament.
-  There is **one oscillator per wheel**, so keys that tap the same wheel
-  stay coherent; a key is nine taps into the shared wheels, not nine
-  oscillators. The drawbar-to-wheel map is the B-3 wheel-index offsets (16' =
-  -12, 5 1/3' = +7, 8' = 0, 4' = +12, 2 2/3' = +19, 2' = +24, 1 3/5' = +28,
-  1 1/3' = +31, 1' = +36). A tap above the top wheel folds back down by
-  whole octaves, as the B-3's top footages do; the 16' of C2-D#2 reads four
-  extra wheels for C1-D#1 (the B-3's wheels 1-4, which the provisional tooth
-  table lacks), each the wheel an octave up at half its speed.
+  The twelve pairs are the published Hammond ratios (C 85/104, C# 71/82,
+  D 67/73, D# 35/36, E 69/67, F 12/11, F# 37/32, G 49/40, G# 48/37, A 11/8,
+  A# 67/46, B 54/35) and the wheels are C1..F#8 with 2, 4, 8, 16, 32, 64 and
+  128 teeth for C1-B7 and 192 for C8-F#8, as the B-3's are (setBfree
+  `src/tonegen.c:144-157,1449-1463`). There is **one oscillator per wheel**,
+  so keys that tap the same wheel stay coherent; a key is nine taps into the
+  shared wheels, not nine oscillators. The drawbar-to-wheel map is the B-3
+  wheel-index offsets (16' = -12, 5 1/3' = +7, 8' = 0, 4' = +12,
+  2 2/3' = +19, 2' = +24, 1 3/5' = +28, 1 1/3' = +31, 1' = +36). A tap above
+  the top wheel folds back down by whole octaves, as the B-3's top footages
+  do; the 16' of C2-D#2 reads the four extra wheels for C1-D#1 (MIDI 24-27),
+  each the wheel an octave up at half its speed.
 - **Keys outside the manual.** The manual is C2-C7; every other MIDI note
   plays too, by the voicing's `out_of_range` setting. **Extend** (the
   default) goes on past the generator's ends with extra wheels built like
@@ -79,17 +83,14 @@ The architecture is real; the historical numbers behind it are not all in.
   wheel phase, the percussion wheel taps and 1' take-over, the swept-delay
   scanner, the release and key-off click, the sample-offset event path, the
   parameter and state plumbing.
-- **TODO(historical):** the twelve gear pairs (`GEAR_TEETH`) and the
-  ninety-one wheel tooth counts (`WHEEL_TEETH`) are a provisional
-  reconstruction, not the service-manual numbers. Each wheel's gear pair and
-  tooth count is the best approximation of its nominal equal-tempered pitch
-  (MIDI 28..=118) that can be built from the twelve ratios with 2..=192 teeth;
-  the twelve ratios are the best rational approximations of the twelve
-  equal-tempered semitones with both counts at most 63. The result is slightly
-  off equal temperament (worst wheel 51 cents flat, the lowest; every wheel
-  from MIDI 36 up is within 2 cents). The motor speed of 20 rev/s is from the
-  generator's specification (Hammond tonewheel generator service manual,
-  generator/motor section; exact page and edition not verified offline).
+- **Real:** the twelve gear pairs (`GEAR_TEETH`) and the ninety-one wheel
+  tooth counts (`WHEEL_TEETH`) are the published Hammond ratios (setBfree
+  `src/tonegen.c:144-157`) and the B-3's tooth counts (2, 4, 8, 16, 32, 64
+  and 128 for C1-B7, 192 for C8-F#8; setBfree `src/tonegen.c:1451-1455`), at
+  the generator's 20 rev/s shaft speed (`src/tonegen.c:1463`). The twelve
+  ratios are a semitone apart, so no two adjacent keys are closer than 90
+  cents; the A wheel is exact at 20 rev/s (440.0 Hz), the other pitch classes
+  are a few cents off equal temperament (worst wheel 2.0 cents).
 - **TODO(historical):** the foldback is by whole octaves into the top
   wheels, not checked against the B-3's exact table.
 - **TODO(historical):** percussion decay times (0.9 s fast, 3.0 s slow) and
@@ -102,7 +103,8 @@ The architecture is real; the historical numbers behind it are not all in.
 - **Not done:** the rotary speaker (no Doppler, no horn/drum, no
   acceleration); no `oscairn.*` extensions (UI hints, memory, voice budget),
   no GUI, no preset discovery; no oversampling (the wheels are pure sines,
-  the highest at 7.25 kHz).
+  the highest at 5.9 kHz); the B-3's complex-tone wheels 1-12 (oscairn/organ#2)
+  have no sourced waveform, so the voicing stays uniform.
 
 ## Build
 

@@ -562,6 +562,7 @@ fn choice_names(id: clap_id) -> Option<[&'static str; 2]> {
         PERC_SOURCE => ["Wheel", "Oscillator"],
         GENERATOR => ["Tonewheel", "Transistor"],
         VOICING => ["Vox Continental", "Farfisa Compact"],
+        OUT_OF_RANGE => ["Extend", "Fold"],
         _ => return None,
     })
 }

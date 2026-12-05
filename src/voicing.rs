@@ -244,9 +244,10 @@ pub struct Voicing<'a> {
     pub sample_click: f32,
     /// The recorded key clicks, or `None` for none.
     pub clicks: Option<&'a dyn ClickBank>,
-    /// The transistor (combo) generator's voicing: footage tabs, pulse
-    /// widths and the voicing filter.
-    pub combo: ComboVoicing,
+    /// The transistor (combo) generator's two voicings: footage tabs, pulse
+    /// widths and the voicing filter. The voicing parameter selects one; both
+    /// are prepared at `activate` so the switch allocates nothing.
+    pub combo: [ComboVoicing; 2],
 }
 
 impl<'a> Default for Voicing<'a> {
@@ -259,7 +260,7 @@ impl<'a> Default for Voicing<'a> {
             noise_click: 1.0,
             sample_click: 0.0,
             clicks: None,
-            combo: ComboVoicing::default(),
+            combo: [ComboVoicing::vox_continental(), ComboVoicing::farfisa_compact()],
         }
     }
 }

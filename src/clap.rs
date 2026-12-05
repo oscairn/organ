@@ -580,6 +580,7 @@ fn choice_names(id: clap_id) -> Option<[&'static str; 2]> {
         PERC_TRIGGER => ["Single", "Multi"],
         PERC_SOURCE => ["Wheel", "Oscillator"],
         GENERATOR => ["Tonewheel", "Transistor"],
+        VOICING => ["Vox Continental", "Farfisa Compact"],
         _ => return None,
     })
 }
@@ -1005,6 +1006,21 @@ mod tests {
         inst.for_each_note_end(|ev| ends.push((ev.note_id, ev.key)));
         assert_eq!(ends, [(11, 10), (12, 10)]);
         unsafe { plugin_destroy(p) };
+    }
+
+    #[test]
+    fn the_voicing_text_round_trips() {
+        let id = crate::params::VOICING as clap_id;
+        for (text, value) in [("Vox Continental", 0.0), ("Farfisa Compact", 1.0)] {
+            let text = std::ffi::CString::new(text).unwrap();
+            let mut out = 0.0f64;
+            assert!(unsafe { params_text_to_value(std::ptr::null(), id, text.as_ptr(), &mut out) });
+            assert_eq!(out, value);
+            let mut buf = [0 as c_char; 32];
+            assert!(unsafe { params_value_to_text(std::ptr::null(), id, value, buf.as_mut_ptr(), buf.len() as u32) });
+            let got = unsafe { CStr::from_ptr(buf.as_ptr()) }.to_str().unwrap();
+            assert_eq!(got, text.to_str().unwrap());
+        }
     }
 
     #[test]

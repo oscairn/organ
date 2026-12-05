@@ -51,6 +51,14 @@ fn render_allocates_nothing() {
             p.set(oscairn_organ::params::GENERATOR, 1);
             p.set(oscairn_organ::params::VIBRATO, 7);
         }
+        // The voicing choice is read in the render path and switches the
+        // prepared voicings without allocating.
+        if b == 250 {
+            p.set(oscairn_organ::params::VOICING, 1);
+        }
+        if b == 300 {
+            p.set(oscairn_organ::params::VOICING, 0);
+        }
         for k in 0..20u8 {
             if (b + k as u32) % 7 == 0 {
                 e.note_on(36 + k * 3, 1.0, k as u32 * 5);

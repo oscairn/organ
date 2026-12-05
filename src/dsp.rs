@@ -38,7 +38,7 @@
 
 use crate::simd::F4;
 use crate::params::{Params, PERC_ENABLE, PERC_LEVEL, PERC_TRIGGER, VIBRATO};
-use crate::voicing::{ComboVoicing, Filter, Voicing, Wave, FOOTAGES};
+use crate::voicing::{Voicing, Wave, FOOTAGES};
 use crate::wheels::{perc_wheel, tap_wheel, wheel_freq, KEY_BASE, KEY_COUNT, WHEEL_COUNT};
 
 pub const KEYS: usize = KEY_COUNT;
@@ -345,21 +345,23 @@ pub struct Engine {
     /// by the octave, so the octaves are phase-locked exactly.
     combo_phase: [u32; PITCH_COUNT],
     combo_inc: [u32; PITCH_COUNT],
-    /// One bank per distinct pulse width.
-    combo_bank: [ComboBank; MAX_BANKS],
-    /// The number of banks the selected voicing uses.
-    combo_banks: usize,
-    /// The bank each footage reads.
-    footage_bank: [usize; FOOTAGES],
-    /// The voicing's per-footage level, before the drawbars.
-    combo_level: [f32; FOOTAGES],
+    /// One bank per distinct pulse width, for both voicings.
+    combo_bank: [[ComboBank; MAX_BANKS]; 2],
+    /// The number of banks each voicing uses.
+    combo_banks: [usize; 2],
+    /// The bank each footage reads, per voicing.
+    footage_bank: [[usize; FOOTAGES]; 2],
+    /// The voicing's per-footage level, before the drawbars, per voicing.
+    combo_level: [[f32; FOOTAGES]; 2],
     /// The footage levels in use: the voicing's level times the footage
     /// drawbar. Rebuilt when a footage drawbar moves.
     footage_level: [f32; FOOTAGES],
     /// The footage drawbar levels last applied.
     footage: [f32; FOOTAGES],
-    /// The voicing filter's coefficients: b0, b1, b2, a1, a2.
-    combo_filt: [f32; 5],
+    /// The voicing in use: 0 or 1.
+    voicing: usize,
+    /// The voicing filter's coefficients, per voicing: b0, b1, b2, a1, a2.
+    combo_filt: [[f32; 5]; 2],
     /// The voicing filter's state: x1, x2, y1, y2.
     combo_fz: [f32; 4],
     /// The pitch vibrato's depth, as a fraction of the phase step.
@@ -484,13 +486,14 @@ impl Engine {
             generator: Generator::Tonewheel,
             combo_phase: [0; PITCH_COUNT],
             combo_inc: [0; PITCH_COUNT],
-            combo_bank: std::array::from_fn(|_| ComboBank::new()),
-            combo_banks: 0,
-            footage_bank: [0; FOOTAGES],
-            combo_level: [0.0; FOOTAGES],
+            combo_bank: std::array::from_fn(|_| std::array::from_fn(|_| ComboBank::new())),
+            combo_banks: [0; 2],
+            footage_bank: [[0; FOOTAGES]; 2],
+            combo_level: [[0.0; FOOTAGES]; 2],
             footage_level: [0.0; FOOTAGES],
             footage: [0.0; FOOTAGES],
-            combo_filt: Filter::bypass().into(),
+            voicing: 0,
+            combo_filt: [[0.0; 5]; 2],
             combo_fz: [0.0; 4],
             combo_vib: 0.0,
             table: [0.0; TABLE_SIZE + 1],
@@ -602,35 +605,39 @@ impl Engine {
                 self.perc_c0[k][h] = (om.sin() / e) as f32;
             }
         }
-        // The transistor generator's constants: the footage tabs, the voicing
-        // filter and the pitch vibrato's depth. The pulse widths are banks: a
-        // pitch can serve footages of different widths, so each distinct width
-        // gets its own gain sums; the phases are shared, so the banks stay
-        // phase-locked.
-        let mut bank_edge = [0u32; MAX_BANKS];
-        let mut bank_of = [0usize; FOOTAGES];
-        let mut banks = 0usize;
+        // The transistor generator's constants: both voicings' footage tabs,
+        // filters and pulse-width banks, and the pitch vibrato's depth. The
+        // phases are shared, so the banks stay phase-locked; a voicing switch
+        // only changes which bank a footage reads and the filter.
+        for v in 0..2 {
+            let mut bank_edge = [0u32; MAX_BANKS];
+            let mut bank_of = [0usize; FOOTAGES];
+            let mut banks = 0usize;
+            for f in 0..FOOTAGES {
+                let width = voicing.combo[v].pulse[f].clamp(0.01, 0.99);
+                let edge = (width * 4294967296.0) as u32;
+                let mut b = 0;
+                while b < banks && bank_edge[b] != edge {
+                    b += 1;
+                }
+                if b == banks {
+                    bank_edge[b] = edge;
+                    banks += 1;
+                }
+                bank_of[f] = b;
+                self.combo_level[v][f] = voicing.combo[v].level[f];
+            }
+            for b in 0..banks {
+                self.combo_bank[v][b].edge = bank_edge[b];
+            }
+            self.combo_banks[v] = banks;
+            self.footage_bank[v] = bank_of;
+            self.combo_filt[v] = voicing.combo[v].filter.at(sample_rate).into();
+        }
+        self.voicing = 0;
         for f in 0..FOOTAGES {
-            let width = voicing.combo.pulse[f].clamp(0.01, 0.99);
-            let edge = (width * 4294967296.0) as u32;
-            let mut b = 0;
-            while b < banks && bank_edge[b] != edge {
-                b += 1;
-            }
-            if b == banks {
-                bank_edge[b] = edge;
-                banks += 1;
-            }
-            bank_of[f] = b;
-            self.combo_level[f] = voicing.combo.level[f];
-            self.footage_level[f] = voicing.combo.level[f] * self.footage[f];
+            self.footage_level[f] = self.combo_level[0][f] * self.footage[f];
         }
-        for b in 0..banks {
-            self.combo_bank[b].edge = bank_edge[b];
-        }
-        self.combo_banks = banks;
-        self.footage_bank = bank_of;
-        self.combo_filt = voicing.combo.filter.at(sample_rate).into();
         self.combo_vib = 0.006;
         // One 16' phase per pitch. A pitch's step is its pitch class's lowest
         // octave's step shifted left by the octave, so the phase of a pitch is
@@ -757,8 +764,10 @@ impl Engine {
         self.sounding = 0;
         self.release.fill(0.0);
         self.combo_phase.fill(0);
-        for b in 0..MAX_BANKS {
-            self.combo_bank[b].clear();
+        for v in 0..2 {
+            for b in 0..MAX_BANKS {
+                self.combo_bank[v][b].clear();
+            }
         }
         self.combo_fz.fill(0.0);
         // A reset is a power-up: the tonewheel generator is selected, whatever
@@ -926,11 +935,29 @@ impl Engine {
         }
         if d.footage != self.footage {
             self.footage = d.footage;
-            for f in 0..FOOTAGES {
-                self.footage_level[f] = self.combo_level[f] * d.footage[f];
-            }
+            self.rebuild_footage_level();
             self.gains_dirty = true;
         }
+    }
+
+    /// Rebuild the footage levels in use from the voicing in use and the
+    /// footage drawbars.
+    fn rebuild_footage_level(&mut self) {
+        for f in 0..FOOTAGES {
+            self.footage_level[f] = self.combo_level[self.voicing][f] * self.footage[f];
+        }
+    }
+
+    /// Follow the voicing parameter. Both voicings are prepared at `activate`,
+    /// so the switch only changes the bank a footage reads, the filter and the
+    /// footage levels; the gain sums are rebuilt in the event path.
+    fn sync_voicing(&mut self, voicing: usize) {
+        if voicing == self.voicing {
+            return;
+        }
+        self.voicing = voicing;
+        self.rebuild_footage_level();
+        self.gains_dirty = true;
     }
 
     /// Add the key click noise to `out`, four samples per generator step.
@@ -990,8 +1017,10 @@ impl Engine {
         }
         self.generator = d.generator;
         self.combo_phase.fill(0);
-        for b in 0..MAX_BANKS {
-            self.combo_bank[b].clear();
+        for v in 0..2 {
+            for b in 0..MAX_BANKS {
+                self.combo_bank[v][b].clear();
+            }
         }
         self.combo_fz.fill(0.0);
         self.gains_dirty = true;
@@ -1042,15 +1071,16 @@ impl Engine {
             self.lfo_phase = lfo;
         }
         let decay = self.release_coef.powi(n as i32);
-        let banks = self.combo_banks;
+        let banks = self.combo_banks[self.voicing];
         for b in 0..banks {
-            let n_active = self.combo_bank[b].n_active;
+            let n_active = self.combo_bank[self.voicing][b].n_active;
             if n_active == 0 {
                 continue;
             }
-            let edge = self.combo_bank[b].edge;
+            let bank = &self.combo_bank[self.voicing][b];
+            let edge = bank.edge;
             let mut active = [0u16; PITCH_COUNT];
-            active[..n_active].copy_from_slice(&self.combo_bank[b].active[..n_active]);
+            active[..n_active].copy_from_slice(&bank.active[..n_active]);
             for chunk in active[..n_active].chunks(4) {
                 let mut ph = [0u32; 4];
                 let mut inc = [0u32; 4];
@@ -1064,8 +1094,8 @@ impl Engine {
                     if chunk.get(g).is_some() {
                         ph[g] = self.combo_phase[p];
                         inc[g] = self.combo_inc[p];
-                        gain[g] = self.combo_bank[b].gain_held[p] + self.combo_bank[b].gain_rel[p];
-                        step[g] = self.combo_bank[b].gain_rel[p] * (decay - 1.0) / n as f32;
+                        gain[g] = bank.gain_held[p] + bank.gain_rel[p];
+                        step[g] = bank.gain_rel[p] * (decay - 1.0) / n as f32;
                     }
                 }
                 for i in 0..n {
@@ -1129,8 +1159,8 @@ impl Engine {
             }
         }
         // The voicing filter, Direct Form I.
-        let (b0, b1, b2, a1, a2) =
-            (self.combo_filt[0], self.combo_filt[1], self.combo_filt[2], self.combo_filt[3], self.combo_filt[4]);
+        let f = &self.combo_filt[self.voicing];
+        let (b0, b1, b2, a1, a2) = (f[0], f[1], f[2], f[3], f[4]);
         let (mut x1, mut x2, mut y1, mut y2) =
             (self.combo_fz[0], self.combo_fz[1], self.combo_fz[2], self.combo_fz[3]);
         for i in 0..n {
@@ -1165,6 +1195,7 @@ impl Engine {
         // filter; a drawbar move rebuilds the held keys' wheel gains.
         self.sync_generator(&d);
         self.sync_drawbars(&d);
+        self.sync_voicing(params.get(crate::params::VOICING).min(1) as usize);
         let lfo_inc = self.lfo_inc;
         let mut lfo_phase = self.lfo_phase;
         let mut delay_pos = self.delay_pos;
@@ -1179,6 +1210,7 @@ impl Engine {
                 if self.apply(t, params) {
                     d = Derived::new(params, self.perc_coef);
                     self.sync_drawbars(&d);
+                    self.sync_voicing(params.get(crate::params::VOICING).min(1) as usize);
                 }
             }
             // The segment runs to the next event, the block end or MAX_SEG.
@@ -1201,8 +1233,8 @@ impl Engine {
                 // The releasing sums ramped down over the segment; decay them
                 // for the next one, as the wheel pass's releasing sum does.
                 let decay = self.release_coef.powi(n as i32);
-                for b in 0..self.combo_banks {
-                    for g in self.combo_bank[b].gain_rel.iter_mut() {
+                for b in 0..self.combo_banks[self.voicing] {
+                    for g in self.combo_bank[self.voicing][b].gain_rel.iter_mut() {
                         *g *= decay;
                     }
                 }
@@ -1274,7 +1306,7 @@ impl Engine {
                     for f in 0..FOOTAGES {
                         let p = k + 12 * f;
                         let xr = self.footage_level[f] * self.key_taper[k] * r1;
-                        self.combo_bank[self.footage_bank[f]].pool(p, xr, false, false);
+                        self.combo_bank[self.voicing][self.footage_bank[self.voicing][f]].pool(p, xr, false, false);
                     }
                     self.release[k] = 0.0;
                     self.sounding &= !(1u64 << k);
@@ -1466,18 +1498,21 @@ impl Engine {
             if self.release[k] > 0.0 {
                 let (taps, xr) = self.combo_taps(k, self.key_taper[k] * self.release[k]);
                 for f in 0..FOOTAGES {
-                    self.combo_bank[self.footage_bank[f]].pool(taps[f], xr[f], false, false);
+                    let bank = self.footage_bank[self.voicing][f];
+                    self.combo_bank[self.voicing][bank].pool(taps[f], xr[f], false, false);
                 }
             }
             let (taps, x) = self.combo_taps(k, self.key_taper[k]);
             for f in 0..FOOTAGES {
-                self.combo_bank[self.footage_bank[f]].pool(taps[f], x[f], true, true);
+                let bank = self.footage_bank[self.voicing][f];
+                self.combo_bank[self.voicing][bank].pool(taps[f], x[f], true, true);
             }
         } else if !self.gains_dirty {
             let (taps, x) = self.combo_taps(k, self.key_taper[k]);
             for f in 0..FOOTAGES {
-                self.combo_bank[self.footage_bank[f]].pool(taps[f], x[f], false, true);
-                self.combo_bank[self.footage_bank[f]].pool(taps[f], x[f], true, false);
+                let bank = self.footage_bank[self.voicing][f];
+                self.combo_bank[self.voicing][bank].pool(taps[f], x[f], false, true);
+                self.combo_bank[self.voicing][bank].pool(taps[f], x[f], true, false);
             }
         }
         if self.gains_dirty {
@@ -1513,8 +1548,11 @@ impl Engine {
             }
         }
         (self.gain_held, self.held_refs, self.gain_rel, self.rel_refs) = (h, hr, r, rr);
+        // Only the voicing in use is rebuilt; the other one's sums are stale
+        // until it is selected, and `sync_voicing` marks the gains dirty then.
+        let v = self.voicing;
         for b in 0..MAX_BANKS {
-            self.combo_bank[b].clear();
+            self.combo_bank[v][b].clear();
         }
         let mut kbits = self.sounding | self.held;
         while kbits != 0 {
@@ -1523,12 +1561,12 @@ impl Engine {
             if self.held & (1u64 << k) != 0 {
                 let (taps, x) = self.combo_taps(k, self.key_taper[k]);
                 for f in 0..FOOTAGES {
-                    self.combo_bank[self.footage_bank[f]].pool(taps[f], x[f], true, true);
+                    self.combo_bank[v][self.footage_bank[v][f]].pool(taps[f], x[f], true, true);
                 }
             } else if self.release[k] > 0.0 {
                 let (taps, x) = self.combo_taps(k, self.key_taper[k] * self.release[k]);
                 for f in 0..FOOTAGES {
-                    self.combo_bank[self.footage_bank[f]].pool(taps[f], x[f], true, false);
+                    self.combo_bank[v][self.footage_bank[v][f]].pool(taps[f], x[f], true, false);
                 }
             }
         }
@@ -1833,7 +1871,7 @@ mod tests {
         e
     }
 
-    use crate::voicing::{ClickBank, FilterShape, MemoryClickBank};
+    use crate::voicing::{FilterShape, MemoryClickBank};
 
     /// A bank with one clip per key and kind, at `rate`.
     fn bank(rate: f64, on: f32, off: f32) -> MemoryClickBank {
@@ -2628,9 +2666,11 @@ mod tests {
     /// and the given filter.
     fn combo_voicing(levels: [f32; FOOTAGES], filter: FilterShape) -> Voicing<'static> {
         let mut v = Voicing::default();
-        v.combo.level = levels;
-        v.combo.pulse = [0.5; FOOTAGES];
-        v.combo.filter = filter;
+        for combo in v.combo.iter_mut() {
+            combo.level = levels;
+            combo.pulse = [0.5; FOOTAGES];
+            combo.filter = filter;
+        }
         v
     }
 
@@ -2772,6 +2812,43 @@ mod tests {
         let x = render(&mut e, &p, 4096);
         let et = 440.0 * 2f64.powf((60.0 - 69.0) / 12.0);
         assert!(hann_energy_at(&x, et) > 0.0, "the drawbar move did not reach the held key");
+    }
+
+    #[test]
+    fn the_voicing_parameter_selects_the_voicing() {
+        // The two voicings differ in tab level, pulse width and filter, so the
+        // same key and drawbars sound different under each. Both are prepared
+        // at `activate`, so the switch is a parameter read.
+        let v = Voicing::default();
+        let mut p = Params::new();
+        p.set(crate::params::GENERATOR, 1);
+        let mut q = Params::new();
+        q.set(crate::params::GENERATOR, 1);
+        q.set(crate::params::VOICING, 1);
+        let mut vox = Engine::new();
+        vox.activate(48000.0, &v);
+        let mut farfisa = Engine::new();
+        farfisa.activate(48000.0, &v);
+        vox.note_on(60, 1.0, 0);
+        farfisa.note_on(60, 1.0, 0);
+        let a = render(&mut vox, &p, 4096);
+        let b = render(&mut farfisa, &q, 4096);
+        assert_ne!(a, b, "the voicing parameter did not change the sound");
+
+        // A switch mid-note reaches the held key: the engine that switched
+        // differs from the one that did not.
+        let mut e = Engine::new();
+        e.activate(48000.0, &v);
+        let mut f = Engine::new();
+        f.activate(48000.0, &v);
+        e.note_on(60, 1.0, 0);
+        f.note_on(60, 1.0, 0);
+        let _ = render(&mut e, &p, 1024);
+        let _ = render(&mut f, &p, 1024);
+        e.param(crate::params::VOICING as u32, 1.0, 0);
+        let switched = render(&mut e, &p, 4096);
+        let held = render(&mut f, &p, 4096);
+        assert_ne!(switched, held, "a voicing switch did not reach the held key");
     }
 
     #[test]

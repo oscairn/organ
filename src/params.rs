@@ -6,7 +6,7 @@
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
-pub const PARAM_COUNT: usize = 18;
+pub const PARAM_COUNT: usize = 19;
 
 pub const DRAWBAR_BASE: usize = 0;
 pub const PERC_ENABLE: usize = 9;
@@ -22,6 +22,9 @@ pub const PERC_SOURCE: usize = 16; // 0 = the wheel, 1 = a separate oscillator
 // The generator type: 0 = tonewheel, 1 = transistor. States saved before it
 // existed load as tonewheel.
 pub const GENERATOR: usize = 17;
+// The transistor generator's voicing: 0 = Vox Continental, 1 = Farfisa Compact.
+// States saved before it existed load as the first voicing.
+pub const VOICING: usize = 18;
 
 pub const VOLUME_MAX: u32 = 1_000_000;
 pub const VIBRATO_MODES: u32 = 7; // V1-V3, C1-C3, 7 = the transistor's pitch vibrato (0 = off)
@@ -76,6 +79,7 @@ pub const INFO: [ParamInfo; PARAM_COUNT] = [
     ParamInfo { id: VOLUME as u32, name: "Volume", min: 0.0, max: 1.0, default: 700_000, stepped: false },
     ParamInfo { id: PERC_SOURCE as u32, name: "Percussion Source", min: 0.0, max: 1.0, default: 0, stepped: true },
     ParamInfo { id: GENERATOR as u32, name: "Generator Type", min: 0.0, max: 1.0, default: 0, stepped: true },
+    ParamInfo { id: VOICING as u32, name: "Voicing", min: 0.0, max: 1.0, default: 0, stepped: true },
 ];
 
 /// The live parameter block. Written by the main thread, read by the audio
@@ -154,5 +158,8 @@ mod tests {
         assert_eq!(INFO[14].name, "Vibrato/Chorus");
         assert_eq!(INFO[15].name, "Volume");
         assert_eq!(INFO[PERC_SOURCE].name, "Percussion Source");
+        assert_eq!(INFO[GENERATOR].name, "Generator Type");
+        assert_eq!(INFO[VOICING].name, "Voicing");
+        assert_eq!(PARAM_COUNT, 19);
     }
 }

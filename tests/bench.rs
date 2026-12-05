@@ -149,7 +149,10 @@ fn bench_idle() -> f64 {
 /// The transistor generator, every tab out (the Farfisa-style voicing).
 fn transistor_voicing() -> oscairn_organ::voicing::Voicing<'static> {
     let mut v = oscairn_organ::voicing::Voicing::default();
-    v.combo = oscairn_organ::voicing::ComboVoicing::farfisa_compact();
+    v.combo = [
+        oscairn_organ::voicing::ComboVoicing::vox_continental(),
+        oscairn_organ::voicing::ComboVoicing::farfisa_compact(),
+    ];
     v
 }
 

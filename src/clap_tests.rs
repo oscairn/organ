@@ -370,7 +370,10 @@ fn a_key_held_through_an_out_of_range_change_still_ends() {
     h.run(0.5, vec![on(24, 0)]);
     let mut evs = vec![param(KEY_CLICK, 0.0)];
     evs.push(param(OUT_OF_RANGE, 1.0));
-    h.run(0.1, evs);
+    let during = h.run(0.1, evs);
+    // The key is still sounding after the change: the tap table is rebuilt,
+    // not the engine.
+    assert!(peak(win(&during, 0.05, 0.1)) > 1e-4, "the change cut the held key");
     h.run(0.1, vec![off(24, 0)]);
     let tail = h.run(2.0, Vec::new());
     let quiet = win(&tail, 1.5, 2.0);

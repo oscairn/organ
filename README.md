@@ -43,14 +43,15 @@ and [docs/performance.md](docs/performance.md).
   at the start of the block.
 - **Parameters.** All sound-relevant settings are CLAP parameters: nine
   drawbars (0-8 steps), percussion enable, harmonic, decay, level, trigger and
-  source, vibrato mode, volume and key click. `text_to_value` parses the same text
-  `value_to_text` writes.
+  source, vibrato mode, volume, key click, generator type and voicing.
+  `text_to_value` parses the same text `value_to_text` writes.
 - **State.** A versioned, fixed-size, little-endian byte format (`ORG1`,
-  version 3, one `u32` per parameter), saved and loaded through `clap.state`.
-  A version 1 state (no percussion source) or version 2 state (no Key Click)
-  loads with what it lacks at its default. Every value is clamped on load.
-  Parameter ids never move: the percussion source, added later, is id 16 and
-  Key Click is id 17.
+  version 4, one `u32` per parameter), saved and loaded through `clap.state`.
+  A version 1 state (no percussion source), version 2 state (no Key Click) or
+  version 3 state (no generator type or voicing) loads with what it lacks at
+  its default. Every value is clamped on load. Parameter ids never move: the
+  percussion source, added later, is id 16, Key Click id 17, the generator
+  type id 18 and the transistor generator's voicing id 19.
 - **Real-time safe.** `process` does no allocation, no locks and no file
   access; the scanner's wavetable, the wheel and percussion oscillators and
   the tap table are filled in `activate`.

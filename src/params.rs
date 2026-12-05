@@ -6,7 +6,7 @@
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
-pub const PARAM_COUNT: usize = 18;
+pub const PARAM_COUNT: usize = 20;
 
 pub const DRAWBAR_BASE: usize = 0;
 pub const PERC_ENABLE: usize = 9;
@@ -20,9 +20,15 @@ pub const VOLUME: usize = 15;
 // move, or host automation and saved states point at the wrong parameter.
 pub const PERC_SOURCE: usize = 16; // 0 = the wheel, 1 = a separate oscillator
 pub const KEY_CLICK: usize = 17; // 0 = off .. KEY_CLICK_MAX
+// The generator type: 0 = tonewheel, 1 = transistor. States saved before it
+// existed load as tonewheel.
+pub const GENERATOR: usize = 18;
+// The transistor generator's voicing: 0 = Vox Continental, 1 = Farfisa Compact.
+// States saved before it existed load as the first voicing.
+pub const VOICING: usize = 19;
 
 pub const VOLUME_MAX: u32 = 1_000_000;
-pub const VIBRATO_MODES: u32 = 6; // V1-V3, C1-C3 (0 = off)
+pub const VIBRATO_MODES: u32 = 7; // V1-V3, C1-C3, 7 = the transistor's pitch vibrato (0 = off)
 
 /// Parameter metadata for the host: id, name, min, max, default, stepped.
 pub struct ParamInfo {
@@ -74,6 +80,8 @@ pub const INFO: [ParamInfo; PARAM_COUNT] = [
     ParamInfo { id: VOLUME as u32, name: "Volume", min: 0.0, max: 1.0, default: 700_000, stepped: false },
     ParamInfo { id: PERC_SOURCE as u32, name: "Percussion Source", min: 0.0, max: 1.0, default: 0, stepped: true },
     ParamInfo { id: KEY_CLICK as u32, name: "Key Click", min: 0.0, max: 10.0, default: 3, stepped: true },
+    ParamInfo { id: GENERATOR as u32, name: "Generator Type", min: 0.0, max: 1.0, default: 0, stepped: true },
+    ParamInfo { id: VOICING as u32, name: "Voicing", min: 0.0, max: 1.0, default: 0, stepped: true },
 ];
 
 /// The live parameter block. Written by the main thread, read by the audio
@@ -152,5 +160,8 @@ mod tests {
         assert_eq!(INFO[14].name, "Vibrato/Chorus");
         assert_eq!(INFO[15].name, "Volume");
         assert_eq!(INFO[PERC_SOURCE].name, "Percussion Source");
+        assert_eq!(INFO[GENERATOR].name, "Generator Type");
+        assert_eq!(INFO[VOICING].name, "Voicing");
+        assert_eq!(PARAM_COUNT, 20);
     }
 }

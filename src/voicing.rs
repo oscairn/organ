@@ -341,3 +341,137 @@ mod tests {
         }
     }
 }
+
+/// setBfree's `dBToGain` (src/tonegen.c:338-342): `pow (10.0, (dB / 20.0))`.
+fn db_to_gain(db: f64) -> f64 {
+    10.0f64.powf(db / 20.0)
+}
+
+/// The 8' bus column of setBfree's default taper model, in dB, by key index
+/// (0 = the manual's low C, 60 = its high C): `taperMinusTwo` below key 17,
+/// `taperMinusOne` below 22, `taperReference` below 37, `taperPlusOne` below
+/// 49 and `taperPlusTwo` above (the `case 2:` arm of `taperingModel`,
+/// src/tonegen.c:565-577; the five dB values are src/tonegen.c:132-137).
+fn b3_taper_db(key: usize) -> f64 {
+    if key < 17 {
+        -7.0
+    } else if key < 22 {
+        -3.5
+    } else if key < 37 {
+        0.0
+    } else if key < 49 {
+        3.5
+    } else {
+        7.0
+    }
+}
+
+impl<'a> Voicing<'a> {
+    /// The Hammond B3 voicing.
+    ///
+    /// The key taper is setBfree's default taper model, cited by file and
+    /// line; everything else is the default voicing. The research documents
+    /// give no per-wheel level, no per-wheel leakage and no taper of their
+    /// own: the XK firmware's leakage is one parameter, not a table
+    /// (`DispFuncOrganVoiceLeakageLevel`,
+    /// research/clonewheel-research/docs/hammond-parameters-and-model.md:167),
+    /// its default is `Leakage Level:Off`
+    /// (research/clonewheel-research/docs/hammond-dsp-progress.md:808), and
+    /// "Wheel frequencies, foldback and leakage: no table, no xref"
+    /// (research/clonewheel-research/docs/hammond-dsp-progress.md:939).
+    /// setBfree's -40 dB compartment crosstalk (src/tonegen.c:311, 847-864)
+    /// mixes a wheel's compartment partner into its terminal; this engine's
+    /// `leakage` is the wheel's own signal in quadrature, a different
+    /// quantity, so it is not used for it and the wheel levels and leakage
+    /// stay the default's.
+    pub fn hammond_b3() -> Self {
+        Voicing {
+            // The 8' bus column of the default taper (src/tonegen.c:565-577),
+            // converted from its dB values (src/tonegen.c:132-137). setBfree
+            // tapers per key and bus; the engine applies one gain to a key's
+            // whole tap set (`key_taper` in src/dsp.rs), so the 8' bus, the
+            // reference tap, is the column used.
+            key_taper: std::array::from_fn(|k| db_to_gain(b3_taper_db(k)) as f32),
+            ..Self::default()
+        }
+    }
+
+    /// The Hammond C3 voicing.
+    ///
+    /// The sources name no difference between the B3 and the C3 that this
+    /// engine can express: the research documents compare the XK-4 and the
+    /// XK-7, not the B3 and the C3 (research/clonewheel-research/docs/hammond-parameters-and-model.md:50-57),
+    /// and where they name both it is as one behavior, "the 8th harmonic
+    /// Drawbar (1') is canceled ... (B-3/C-3/RT-3)"
+    /// (research/clonewheel-research/notes/robbing-and-perc-cancel.md:34).
+    /// So this is the B3 voicing.
+    pub fn hammond_c3() -> Self {
+        Self::hammond_b3()
+    }
+}
+
+#[cfg(test)]
+mod hammond_tests {
+    use super::*;
+    use crate::dsp::Engine;
+    use crate::params::Params;
+
+    #[test]
+    fn b3_tables_have_the_right_length_and_are_finite() {
+        let v = Voicing::hammond_b3();
+        assert_eq!(v.wheel_level.len(), WHEEL_COUNT);
+        assert_eq!(v.leakage.len(), WHEEL_COUNT);
+        assert_eq!(v.key_taper.len(), KEY_COUNT);
+        assert!(v.wheel_level.iter().all(|x| x.is_finite()));
+        assert!(v.leakage.iter().all(|x| x.is_finite()));
+        assert!(v.key_taper.iter().all(|x| x.is_finite()));
+    }
+
+    #[test]
+    fn b3_spot_values_match_the_sources() {
+        let v = Voicing::hammond_b3();
+        // No sourced wheel level or leakage: the default's.
+        let d = Voicing::default();
+        assert_eq!(v.wheel_level, d.wheel_level);
+        assert_eq!(v.leakage, d.leakage);
+        // key_taper: the 8' bus column (tonegen.c:565-577), in dB
+        // (tonegen.c:132-137).
+        assert_eq!(v.key_taper[0], db_to_gain(-7.0) as f32);
+        assert_eq!(v.key_taper[16], db_to_gain(-7.0) as f32);
+        assert_eq!(v.key_taper[17], db_to_gain(-3.5) as f32);
+        assert_eq!(v.key_taper[22], db_to_gain(0.0) as f32);
+        assert_eq!(v.key_taper[37], db_to_gain(3.5) as f32);
+        assert_eq!(v.key_taper[48], db_to_gain(3.5) as f32);
+        assert_eq!(v.key_taper[49], db_to_gain(7.0) as f32);
+        assert_eq!(v.key_taper[60], db_to_gain(7.0) as f32);
+    }
+
+    #[test]
+    fn b3_render_differs_from_the_default_voicing() {
+        let mut a = Engine::new();
+        a.activate(48000.0, &Voicing::hammond_b3());
+        let mut b = Engine::new();
+        b.activate(48000.0, &Voicing::default());
+        let p = Params::new();
+        let (mut al, mut ar) = ([0.0f32; 128], [0.0f32; 128]);
+        let (mut bl, mut br) = ([0.0f32; 128], [0.0f32; 128]);
+        // MIDI 36 is the manual's low C, key 0, where the 8' taper is -7 dB;
+        // key 60 (index 24) sits in the taper's 0 dB span.
+        a.note_on(36, 1.0, 0);
+        b.note_on(36, 1.0, 0);
+        a.render(&p, &mut al, &mut ar);
+        b.render(&p, &mut bl, &mut br);
+        assert!(al.iter().zip(bl.iter()).any(|(x, y)| x != y), "the B3 voicing renders the same as the default");
+    }
+
+    #[test]
+    fn c3_is_the_b3_voicing() {
+        let a = Voicing::hammond_b3();
+        let b = Voicing::hammond_c3();
+        assert_eq!(a.wheel_level, b.wheel_level);
+        assert_eq!(a.leakage, b.leakage);
+        assert_eq!(a.key_taper, b.key_taper);
+        assert_eq!(a.noise_click, b.noise_click);
+        assert_eq!(a.sample_click, b.sample_click);
+    }
+}

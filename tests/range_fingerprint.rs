@@ -59,8 +59,9 @@ fn render_manual(voicing: &Voicing) -> u64 {
 /// frequencies became the B-3's real gear ratios and tooth counts
 /// (oscairn/organ#2): the tonewheel generator's samples changed. Windows
 /// renders differently in the last bits (its runtime's sin fills the tables,
-/// see `tests/fingerprint.rs`), so it has its own value.
-const WANT: u64 = if cfg!(target_os = "windows") { 3526428906077231709 } else { 10940488523881433789 };
+/// see `tests/fingerprint.rs`), so it has its own value, re-recorded from
+/// CI's output with the new wheels.
+const WANT: u64 = if cfg!(target_os = "windows") { 14987126161394499609 } else { 10940488523881433789 };
 
 #[test]
 fn the_manual_renders_as_before() {

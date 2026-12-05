@@ -4,10 +4,12 @@
 //! `jsonschema` is not in the offline cargo cache, so the schema's own
 //! constraints are checked by hand here, against the real
 //! `docs/layout-file.schema.json` read from the host checkout: every keyword
-//! the schema uses is applied to every node of every layout file.
+//! that file uses (`$ref`, `const`, `enum`, `type`, `required`, `properties`,
+//! `additionalProperties`, `items`, `minItems`, `minimum`, `maximum`,
+//! `exclusiveMinimum`, `oneOf`) is applied to every node of every layout file.
 
 use oscairn_organ::params::{INFO, PARAM_COUNT};
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 /// The host's schema, read from the read-only host checkout.
 const SCHEMA: &str = "/Users/jacob/Projects/OpenSynthProject/oscairn/docs/layout-file.schema.json";
@@ -17,15 +19,30 @@ const LAYOUTS: [&str; 2] = ["Layouts/organ.json", "Layouts/organ-compact.json"];
 
 /// A JSON Schema subset validator: the keywords `docs/layout-file.schema.json`
 /// uses, applied to a node. Returns the problems found.
-fn validate(schema: &Value, node: &Value, path: &str, out: &mut Vec<String>) {
+fn validate(root: &Value, schema: &Value, node: &Value, path: &str, out: &mut Vec<String>) {
     let Some(obj) = schema.as_object() else { return };
+    if let Some(reference) = obj.get("$ref").and_then(Value::as_str) {
+        let Some(rest) = reference.strip_prefix("#/") else {
+            out.push(format!("{path}: $ref {reference} is not local"));
+            return;
+        };
+        let mut target = root;
+        for part in rest.split('/') {
+            let Some(next) = target.get(part) else {
+                out.push(format!("{path}: $ref {reference} does not resolve"));
+                return;
+            };
+            target = next;
+        }
+        validate(root, target, node, path, out);
+        return;
+    }
     if let Some(expected) = obj.get("const") {
         if node != expected {
             out.push(format!("{path}: expected const {expected}, got {node}"));
         }
     }
-    if let Some(allowed) = obj.get("enum") {
-        let Some(allowed) = allowed.as_array() else { return };
+    if let Some(allowed) = obj.get("enum").and_then(Value::as_array) {
         if !allowed.contains(node) {
             out.push(format!("{path}: {node} is not one of {allowed:?}"));
         }
@@ -76,6 +93,18 @@ fn validate(schema: &Value, node: &Value, path: &str, out: &mut Vec<String>) {
     if obj.get("exclusiveMinimum").and_then(Value::as_f64).is_some_and(|min| node.as_f64().is_some_and(|v| v <= min)) {
         out.push(format!("{path}: {node} is not above the exclusive minimum"));
     }
+    if let Some(min) = obj.get("minItems").and_then(Value::as_u64) {
+        if node.as_array().is_some_and(|a| (a.len() as u64) < min) {
+            out.push(format!("{path}: fewer than {min} items"));
+        }
+    }
+    if let Some(items) = obj.get("items") {
+        if let Some(array) = node.as_array() {
+            for (i, item) in array.iter().enumerate() {
+                validate(root, items, item, &format!("{path}[{i}]"), out);
+            }
+        }
+    }
     let Some(map) = node.as_object() else { return };
     if let Some(required) = obj.get("required").and_then(Value::as_array) {
         for key in required.iter().filter_map(Value::as_str) {
@@ -92,28 +121,19 @@ fn validate(schema: &Value, node: &Value, path: &str, out: &mut Vec<String>) {
             }
         }
     }
-    if let Some(items) = obj.get("items") {
-        if let Some(array) = node.as_array() {
-            for (i, item) in array.iter().enumerate() {
-                validate(items, item, &format!("{path}[{i}]"), out);
-            }
-        }
-    }
     for (key, sub) in props.into_iter().flatten() {
         if let Some(value) = map.get(key) {
-            validate(sub, value, &format!("{path}.{key}"), out);
+            validate(root, sub, value, &format!("{path}.{key}"), out);
         }
     }
-    // oneOf: exactly one branch must match. A branch that fails only on a
-    // nested node is not counted here; the layouts use oneOf only for
-    // parameter references and visibility rules, whose branches differ at the
-    // top level, so a top-level check is enough to tell them apart.
+    // oneOf: exactly one branch must match. The branches differ at the top
+    // level, so a branch that produces no problem is a match.
     if let Some(branches) = obj.get("oneOf").and_then(Value::as_array) {
         let matched = branches
             .iter()
             .filter(|branch| {
                 let mut probe = Vec::new();
-                validate(branch, node, path, &mut probe);
+                validate(root, branch, node, path, &mut probe);
                 probe.is_empty()
             })
             .count();
@@ -121,7 +141,6 @@ fn validate(schema: &Value, node: &Value, path: &str, out: &mut Vec<String>) {
             out.push(format!("{path}: {matched} oneOf branches match"));
         }
     }
-    let _ = Map::<String, Value>::new();
 }
 
 /// Every parameter a layout names, and every element that names one.
@@ -129,20 +148,16 @@ fn check_layout(name: &str, schema: &Value) -> Vec<String> {
     let text = std::fs::read_to_string(name).expect("layout file missing");
     let node: Value = serde_json::from_str(&text).expect("layout is not JSON");
     let mut out = Vec::new();
-    validate(schema, &node, name, &mut out);
+    validate(schema, schema, &node, name, &mut out);
 
-    // The parameter ids the file names, and the pages they are on.
+    // The parameter ids the file names.
     let mut named = std::collections::BTreeSet::new();
     let pages = node.get("pages").and_then(Value::as_array).cloned().unwrap_or_default();
     for (p, page) in pages.iter().enumerate() {
         let elements = page.get("elements").and_then(Value::as_array).cloned().unwrap_or_default();
         for (e, element) in elements.iter().enumerate() {
             let path = format!("{name} page {p} element {e}");
-            let kind = element.get("element").and_then(Value::as_str).unwrap_or("");
-            if !matches!(kind, "knob" | "slider" | "switch" | "list" | "label" | "image" | "view" | "table" | "detail") {
-                out.push(format!("{path}: element kind {kind} is not one the format defines"));
-            }
-            if let Some(reference) = element.get("parameter") {
+            for reference in [element.get("parameter"), element.get("visible").and_then(|v| v.get("parameter"))].into_iter().flatten() {
                 match reference.get("id").and_then(Value::as_u64) {
                     Some(id) => {
                         named.insert(id);
@@ -151,19 +166,6 @@ fn check_layout(name: &str, schema: &Value) -> Vec<String> {
                         }
                     }
                     None => out.push(format!("{path}: parameter reference has no id: {reference}")),
-                }
-            }
-            if let Some(visible) = element.get("visible") {
-                if let Some(reference) = visible.get("parameter") {
-                    match reference.get("id").and_then(Value::as_u64) {
-                        Some(id) => {
-                            named.insert(id);
-                            if id as usize >= PARAM_COUNT {
-                                out.push(format!("{path}: visible parameter {id} is not in INFO"));
-                            }
-                        }
-                        None => out.push(format!("{path}: visible reference has no id: {reference}")),
-                    }
                 }
             }
         }

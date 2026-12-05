@@ -37,6 +37,11 @@
 //! wheels for C1-D#1, which the B-3's lowest manual octave reads for its 16'
 //! drawbar. Those four are extra wheels after the ninety-one (`EXTRA_WHEELS`),
 //! each the wheel an octave up at half its speed, with that wheel's voicing.
+//!
+//! Keys outside the manual (C2-C7) play by the voicing's `OutOfRange` rule
+//! (`key_wheel`): extend continues the generator with more extra wheels, down
+//! to MIDI 0 and up to 127, built the same way; fold plays the nearest octave
+//! of the manual. The manual's own keys tap the same wheels either way.
 
 /// Number of tonewheels in the generator.
 pub const WHEEL_COUNT: usize = 91;
@@ -129,20 +134,68 @@ pub const LADDER_LOW: i32 = 24;
 /// The top wheel's MIDI note.
 pub const LADDER_HIGH: i32 = WHEEL_MIDI_BASE as i32 + WHEEL_COUNT as i32 - 1;
 
-/// Wheels after the ninety-one real ones: C1-D#1 (MIDI 24-27), see the module
-/// notes.
-pub const EXTRA_WHEELS: usize = (WHEEL_MIDI_BASE as i32 - LADDER_LOW) as usize;
+/// Wheels after the ninety-one real ones, one for every other MIDI pitch:
+/// C1-D#1 (MIDI 24-27, see the module notes), then MIDI 0-23 and 119-127 for
+/// the keys outside the manual. The order keeps the first ninety-five where
+/// they were, so the manual's keys sum their wheels in the same order.
+pub const EXTRA_WHEELS: usize = 128 - WHEEL_COUNT;
 
 /// Every wheel the engine runs: the real ones, then the extra ones.
 pub const ALL_WHEELS: usize = WHEEL_COUNT + EXTRA_WHEELS;
 
-/// The wheel that sounds MIDI pitch `m` (`LADDER_LOW..=LADDER_HIGH`).
+/// The wheel that sounds MIDI pitch `m` (0..=127).
 pub fn pitch_wheel(m: i32) -> usize {
-    if m >= WHEEL_MIDI_BASE as i32 {
-        (m - WHEEL_MIDI_BASE as i32) as usize
-    } else {
-        WHEEL_COUNT + (m - LADDER_LOW) as usize
+    match m {
+        _ if m >= WHEEL_MIDI_BASE as i32 && m <= LADDER_HIGH => (m - WHEEL_MIDI_BASE as i32) as usize,
+        _ if m >= LADDER_LOW && m < WHEEL_MIDI_BASE as i32 => WHEEL_COUNT + (m - LADDER_LOW) as usize,
+        _ if m < LADDER_LOW => WHEEL_COUNT + EXTRA_LOW + m as usize,
+        _ => m as usize,
     }
+}
+
+/// C1-D#1, the first extra wheels.
+const EXTRA_LOW: usize = (WHEEL_MIDI_BASE as i32 - LADDER_LOW) as usize;
+
+/// The MIDI pitch a wheel sounds (the inverse of `pitch_wheel`).
+pub fn wheel_midi(wheel: usize) -> i32 {
+    match wheel {
+        _ if wheel < WHEEL_COUNT => WHEEL_MIDI_BASE as i32 + wheel as i32,
+        _ if wheel < WHEEL_COUNT + EXTRA_LOW => LADDER_LOW + (wheel - WHEEL_COUNT) as i32,
+        _ if wheel < WHEEL_COUNT + EXTRA_LOW + LADDER_LOW as usize => (wheel - WHEEL_COUNT - EXTRA_LOW) as i32,
+        _ => wheel as i32,
+    }
+}
+
+/// What a key outside the manual (C2-C7) plays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum OutOfRange {
+    /// The generator goes on past its ends with extra wheels built like the
+    /// real ones (an octave of the nearest real wheel of the same pitch
+    /// class, with its voicing): every key sounds its own pitch. The drawbars
+    /// fold as the manual's do, against a generator that reaches the key (and
+    /// its 16' below the bottom).
+    #[default]
+    Extend,
+    /// The key plays the nearest octave of the manual, as the B-3 folds its
+    /// footages back at the ends.
+    Fold,
+}
+
+/// The wheel key `key` (any MIDI note) taps `offset` wheels from its own.
+pub fn key_wheel(key: u8, offset: i32, mode: OutOfRange) -> usize {
+    let (lowest, highest) = (KEY_BASE as i32, KEY_BASE as i32 + KEY_COUNT as i32 - 1);
+    let mut key = key as i32;
+    let (mut low, mut high) = (LADDER_LOW, LADDER_HIGH);
+    if key < lowest || key > highest {
+        match mode {
+            OutOfRange::Fold => key = fold_pitch(key, lowest, highest),
+            OutOfRange::Extend => {
+                low = (key - 12).clamp(0, LADDER_LOW);
+                high = key.max(LADDER_HIGH);
+            }
+        }
+    }
+    pitch_wheel(fold_pitch(key + offset, low, high))
 }
 
 /// The real wheel a wheel is built from and the octaves between them: an
@@ -151,7 +204,7 @@ pub fn source_wheel(wheel: usize) -> (usize, i32) {
     if wheel < WHEEL_COUNT {
         return (wheel, 0);
     }
-    let m = LADDER_LOW + (wheel - WHEEL_COUNT) as i32;
+    let m = wheel_midi(wheel);
     let src = fold_pitch(m, WHEEL_MIDI_BASE as i32, LADDER_HIGH);
     ((src - WHEEL_MIDI_BASE as i32) as usize, (m - src) / 12)
 }
@@ -172,7 +225,7 @@ pub fn fold_pitch(mut m: i32, low: i32, high: i32) -> i32 {
 
 /// The wheel a key's drawbar taps. `key` is a MIDI note, `drawbar` is 0..8.
 pub fn tap_wheel(key: u8, drawbar: usize) -> usize {
-    pitch_wheel(fold_pitch(key as i32 + DRAWBAR_OFFSET[drawbar], LADDER_LOW, LADDER_HIGH))
+    key_wheel(key, DRAWBAR_OFFSET[drawbar], OutOfRange::Extend)
 }
 
 /// The wheel the percussion taps for a key: the 4' wheel (second harmonic) or
@@ -183,7 +236,7 @@ pub fn perc_wheel(key: u8, third_harmonic: bool) -> usize {
     } else {
         PERC_SECOND_OFFSET
     };
-    pitch_wheel(fold_pitch(key as i32 + offset, LADDER_LOW, LADDER_HIGH))
+    key_wheel(key, offset, OutOfRange::Extend)
 }
 
 /// The frequency a key's drawbar actually sounds (the tapped wheel).
@@ -271,6 +324,49 @@ mod tests {
                 assert!(got <= want && got >= LADDER_HIGH - 11 || got == want, "key {key} drawbar {d}");
             }
         }
+    }
+
+    #[test]
+    fn every_pitch_has_one_wheel() {
+        let mut seen = [false; ALL_WHEELS];
+        for m in 0..128 {
+            let w = pitch_wheel(m);
+            assert_eq!(wheel_midi(w), m);
+            assert!(!seen[w], "pitch {m}");
+            seen[w] = true;
+            // An extra wheel is an octave of a real one, in tune with it.
+            let (src, oct) = source_wheel(w);
+            assert!(src < WHEEL_COUNT);
+            assert_eq!(wheel_midi(src) + 12 * oct, m);
+        }
+        assert!(wheel_freq(pitch_wheel(127)) < 13_000.0);
+    }
+
+    #[test]
+    fn keys_outside_the_manual_extend_or_fold() {
+        let manual = KEY_BASE..KEY_BASE + KEY_COUNT as u8;
+        for key in 0u8..128 {
+            for d in 0..9 {
+                let (o, ext, fold) = (DRAWBAR_OFFSET[d], key_wheel(key, DRAWBAR_OFFSET[d], OutOfRange::Extend), key_wheel(key, DRAWBAR_OFFSET[d], OutOfRange::Fold));
+                if manual.contains(&key) {
+                    assert_eq!(ext, fold, "key {key} drawbar {d}");
+                    continue;
+                }
+                // Fold: the same wheel as the key's octave inside the manual.
+                let inside = fold_pitch(key as i32, KEY_BASE as i32, KEY_BASE as i32 + 60) as u8;
+                assert_eq!(fold, key_wheel(inside, o, OutOfRange::Extend));
+                // Extend: the 8' is the key's own pitch, every drawbar is in
+                // the pitch class it asks for.
+                assert_eq!((wheel_midi(ext) - key as i32 - o).rem_euclid(12), 0);
+                if d == 2 {
+                    assert_eq!(wheel_midi(ext), key as i32);
+                }
+            }
+        }
+        // Below the manual the 16' goes on down: B1's is B0.
+        assert_eq!(wheel_midi(key_wheel(35, -12, OutOfRange::Extend)), 23);
+        // Above the generator the 1' folds down to the key's own octave.
+        assert_eq!(wheel_midi(key_wheel(127, 36, OutOfRange::Extend)), 127);
     }
 
     #[test]

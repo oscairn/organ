@@ -39,10 +39,17 @@
 use crate::simd::F4;
 use crate::params::{Params, KEY_CLICK, PERC_ENABLE, PERC_LEVEL, PERC_TRIGGER, VIBRATO};
 use crate::voicing::{Voicing, Wave, FOOTAGES};
-use crate::wheels::{perc_wheel, source_wheel, tap_wheel, wheel_freq, ALL_WHEELS, KEY_BASE, KEY_COUNT};
+use crate::wheels::{
+    fold_pitch, key_wheel, source_wheel, wheel_freq, ALL_WHEELS, DRAWBAR_OFFSET, KEY_BASE, KEY_COUNT, PERC_SECOND_OFFSET,
+    PERC_THIRD_OFFSET,
+};
 
-pub const KEYS: usize = KEY_COUNT;
-pub const KEY_LOW: u8 = KEY_BASE;
+/// Every MIDI note is a key: the manual's sixty-one and the keys outside it
+/// (oscairn/organ#2). Key `k` is MIDI note `KEY_LOW + k`.
+pub const KEYS: usize = 128;
+pub const KEY_LOW: u8 = 0;
+/// One bit per key.
+type KeySet = u128;
 const TAPS: usize = 9;
 const TABLE_BITS: u32 = 11;
 const TABLE_SIZE: usize = 1 << TABLE_BITS; // 2048
@@ -51,7 +58,8 @@ const PHASE_SHIFT: u32 = 32 - TABLE_BITS; // 21
 // every drawbar out peaks just under full scale.
 const OUT_SCALE: f32 = 0.22;
 /// Wheels padded to a whole number of SIMD groups; the pad wheels are silent.
-const NW: usize = 96;
+const NW: usize = 128;
+const _: () = assert!(NW >= ALL_WHEELS && NW % 16 == 0);
 /// Wheels per group: four lanes of four, so four independent recursions
 /// hide the multiply latency on an in-order core without spilling registers.
 const GROUP: usize = 16;
@@ -80,6 +88,15 @@ const COMBO_LANES: usize = 4;
 /// The drawbar each footage tab reads: 16', 8', 4' and 2' are drawbars 0, 2,
 /// 3 and 5. The other four drawbars (1, 4, 6, 7, 8) are the tonewheel's.
 const FOOTAGE_DRAWBAR: [usize; FOOTAGES] = [0, 2, 3, 5];
+
+/// The transistor generator's key for key `k`: its offset into the manual,
+/// a key outside it folded to the nearest octave inside (the bank holds the
+/// pitches of the manual's footages only).
+#[inline]
+fn combo_key(k: usize) -> usize {
+    let (low, high) = (KEY_BASE as i32, KEY_BASE as i32 + KEY_COUNT as i32 - 1);
+    (fold_pitch(KEY_LOW as i32 + k as i32, low, high) - low) as usize
+}
 
 /// One pulse-width bank of the transistor generator: the falling edge's phase
 /// and the per-pitch gain sums.
@@ -423,16 +440,16 @@ pub struct Engine {
     gain_drawbars: [f32; TAPS],
     /// The wheel each key's drawbar taps.
     tap: [[usize; TAPS]; KEYS],
-    held: u64,
+    held: KeySet,
     /// Sustain pedal (MIDI CC64): while it is down a note-off holds the key's
     /// release at 1.0 instead of starting it.
     sustain: bool,
     /// Bit k set while key k's note-off is held by the pedal.
-    sustained: u64,
+    sustained: KeySet,
     /// Bit k set while key k is held or its release is still sounding.
     /// A key whose percussion is frozen above the cutoff is not in this set:
     /// percussion only decays while the key is held or releasing.
-    sounding: u64,
+    sounding: KeySet,
     /// Release gain per key: 1.0 while held, decaying to 0 after note-off.
     release: [f32; KEYS],
     /// Amplitude of all key clicks together. Every click is white noise with
@@ -464,6 +481,8 @@ pub struct Engine {
     perc_c0: [[f32; 2]; KEYS],
     /// Percussion phase increment per key, indexed by third-harmonic flag.
     perc_inc: [[u32; 2]; KEYS],
+    /// The wheel each key's percussion taps, indexed by third-harmonic flag.
+    perc_tap: [[usize; 2]; KEYS],
     events: [Timed; MAX_EVENTS],
     event_count: usize,
     event_head: usize,
@@ -541,6 +560,7 @@ impl Engine {
             perc_e: [[0.0; 2]; KEYS],
             perc_c0: [[0.0; 2]; KEYS],
             perc_inc: [[0; 2]; KEYS],
+            perc_tap: [[0; 2]; KEYS],
             events: [Timed { time: 0, ev: Event::NoteOff { key: 0 } }; MAX_EVENTS],
             event_count: 0,
             event_head: 0,
@@ -589,7 +609,12 @@ impl Engine {
             self.leak[w] = voicing.leakage[src];
             self.wheel_level[w] = voicing.wheel_level[src];
         }
-        self.key_taper.copy_from_slice(&voicing.key_taper);
+        // A key outside the manual takes the taper of the manual key it is
+        // nearest to.
+        let manual = (KEY_BASE as usize, KEY_BASE as usize + KEY_COUNT - 1);
+        for k in 0..KEYS {
+            self.key_taper[k] = voicing.key_taper[k.clamp(manual.0, manual.1) - manual.0];
+        }
         let mut any_table = false;
         for w in 0..ALL_WHEELS {
             self.is_table[w] = !matches!(voicing.wave[source_wheel(w).0], Wave::Sine);
@@ -606,12 +631,14 @@ impl Engine {
             }
         }
         for k in 0..KEYS {
-            let key = KEY_BASE + k as u8;
+            let key = KEY_LOW + k as u8;
+            let mode = voicing.out_of_range;
             for d in 0..TAPS {
-                self.tap[k][d] = tap_wheel(key, d);
+                self.tap[k][d] = key_wheel(key, DRAWBAR_OFFSET[d], mode);
             }
-            self.perc_inc[k][0] = self.wheel_inc[perc_wheel(key, false)];
-            self.perc_inc[k][1] = self.wheel_inc[perc_wheel(key, true)];
+            self.perc_tap[k] = [key_wheel(key, PERC_SECOND_OFFSET, mode), key_wheel(key, PERC_THIRD_OFFSET, mode)];
+            self.perc_inc[k][0] = self.wheel_inc[self.perc_tap[k][0]];
+            self.perc_inc[k][1] = self.wheel_inc[self.perc_tap[k][1]];
             for h in 0..2 {
                 let om = 2.0 * std::f64::consts::PI * self.perc_inc[k][h] as f64 / 4294967296.0;
                 let e = 2.0 * (om / 2.0).sin();
@@ -685,7 +712,7 @@ impl Engine {
         let ratio = bank.sample_rate() / self.sample_rate;
         for k in 0..KEYS {
             for kind in 0..2 {
-                let clip = if kind == 0 { bank.key_on(KEY_BASE + k as u8) } else { bank.key_off(KEY_BASE + k as u8) };
+                let clip = if kind == 0 { bank.key_on(KEY_LOW + k as u8) } else { bank.key_off(KEY_LOW + k as u8) };
                 let Some(clip) = clip else { continue };
                 if clip.is_empty() {
                     continue;
@@ -804,10 +831,11 @@ impl Engine {
 
     #[inline]
     fn key_index(key: u8) -> Option<usize> {
-        if key < KEY_BASE || key >= KEY_BASE + KEYS as u8 {
-            None
+        let k = key.wrapping_sub(KEY_LOW) as usize;
+        if k < KEYS {
+            Some(k)
         } else {
-            Some((key - KEY_BASE) as usize)
+            None
         }
     }
 
@@ -864,10 +892,10 @@ impl Engine {
             Event::NoteOn { key, velocity } => {
                 let Some(k) = Self::key_index(key) else { return false };
                 let was_empty = self.held == 0;
-                let was_held = self.held & (1u64 << k) != 0;
-                self.held |= 1u64 << k;
-                self.sounding |= 1u64 << k;
-                self.sustained &= !(1u64 << k);
+                let was_held = self.held & (1 << k) != 0;
+                self.held |= 1 << k;
+                self.sounding |= 1 << k;
+                self.sustained &= !(1 << k);
                 // The transistor generator has no key click and no percussion.
                 let tonewheel = self.generator == Generator::Tonewheel;
                 let click = if tonewheel { click_gain(params) } else { 0.0 };
@@ -894,7 +922,7 @@ impl Engine {
             }
             Event::NoteOff { key } => {
                 let Some(k) = Self::key_index(key) else { return false };
-                if self.held & (1u64 << k) != 0 {
+                if self.held & (1 << k) != 0 {
                     // Key-off click: the key's mechanical noise as it opens.
                     // The transistor generator has none.
                     let click = if self.generator == Generator::Tonewheel { click_gain(params) } else { 0.0 };
@@ -905,9 +933,9 @@ impl Engine {
                     if self.sustain {
                         // The pedal holds the note: the release starts when it
                         // is lifted.
-                        self.sustained |= 1u64 << k;
+                        self.sustained |= 1 << k;
                     } else {
-                        self.held &= !(1u64 << k);
+                        self.held &= !(1 << k);
                         self.move_key(k, false);
                     }
                 }
@@ -923,7 +951,7 @@ impl Engine {
                     while bits != 0 {
                         let k = bits.trailing_zeros() as usize;
                         bits &= bits - 1;
-                        self.held &= !(1u64 << k);
+                        self.held &= !(1 << k);
                         self.move_key(k, false);
                     }
                 }
@@ -1311,7 +1339,7 @@ impl Engine {
                 let k = kbits.trailing_zeros() as usize;
                 kbits &= kbits - 1;
                 if self.release[k] == 0.0 {
-                    self.sounding &= !(1u64 << k);
+                    self.sounding &= !(1 << k);
                     continue;
                 }
                 let r1 = self.release[k] * decay;
@@ -1321,12 +1349,12 @@ impl Engine {
                     // The transistor generator's releasing gains leave with
                     // the key, at the level the segment ramped them to.
                     for f in 0..FOOTAGES {
-                        let p = k + 12 * f;
+                        let p = combo_key(k) + 12 * f;
                         let xr = self.footage_level[f] * self.key_taper[k] * r1;
                         self.combo_bank[self.voicing][self.footage_bank[self.voicing][f]].pool(p, xr, false, false);
                     }
                     self.release[k] = 0.0;
-                    self.sounding &= !(1u64 << k);
+                    self.sounding &= !(1 << k);
                     if ended_count < MAX_ENDED {
                         self.ended[ended_count] = ((end - 1) as u32, k as u8);
                         ended_count += 1;
@@ -1405,10 +1433,10 @@ impl Engine {
             kbits &= kbits - 1;
             if self.perc[k] > 0.0 {
                 active = true;
-                let w = perc_wheel(k as u8 + KEY_BASE, harmonic != 0);
+                let w = self.perc_tap[k][harmonic];
                 self.gain_perc[w] += self.perc[k] * self.release[k];
                 let next = self.perc[k] * decay;
-                let rel = if self.held & (1u64 << k) != 0 { 1.0 } else { rel_decay };
+                let rel = if self.held & (1 << k) != 0 { 1.0 } else { rel_decay };
                 self.gain_perc_end[w] += next * self.release[k] * rel;
                 if next < SILENCE {
                     self.perc[k] = 0.0;
@@ -1443,7 +1471,7 @@ impl Engine {
                 flat[3][i] = self.perc[k] * self.release[k];
                 // A held key's percussion decays at its own rate; a releasing
                 // key's also takes the release.
-                flat[4][i] = if self.held & (1u64 << k) != 0 { coef } else { coef * rel_coef };
+                flat[4][i] = if self.held & (1 << k) != 0 { coef } else { coef * rel_coef };
             }
             let lanes = |v: &[f32; GROUP]| -> [F4; 4] {
                 [0, 1, 2, 3].map(|g| F4::load(v[g * 4..g * 4 + 4].try_into().unwrap()))
@@ -1500,7 +1528,7 @@ impl Engine {
         let mut taps = [0usize; FOOTAGES];
         let mut x = [0.0f32; FOOTAGES];
         for f in 0..FOOTAGES {
-            taps[f] = k + 12 * f;
+            taps[f] = combo_key(k) + 12 * f;
             x[f] = self.footage_level[f] * level;
         }
         (taps, x)
@@ -1556,7 +1584,7 @@ impl Engine {
         while kbits != 0 {
             let k = kbits.trailing_zeros() as usize;
             kbits &= kbits - 1;
-            if self.held & (1u64 << k) != 0 {
+            if self.held & (1 << k) != 0 {
                 let (taps, x) = self.key_taps(k, 1.0);
                 pool(&mut h, &mut hr, &taps, &x, true);
             } else if self.release[k] > 0.0 {
@@ -1575,7 +1603,7 @@ impl Engine {
         while kbits != 0 {
             let k = kbits.trailing_zeros() as usize;
             kbits &= kbits - 1;
-            if self.held & (1u64 << k) != 0 {
+            if self.held & (1 << k) != 0 {
                 let (taps, x) = self.combo_taps(k, self.key_taper[k]);
                 for f in 0..FOOTAGES {
                     self.combo_bank[v][self.footage_bank[v][f]].pool(taps[f], x[f], true, true);
@@ -2276,8 +2304,8 @@ mod tests {
         p.set(PERC_TRIGGER, 1);
         e.note_on(60, 1.0, 0);
         let want = e.wheel_inc[crate::wheels::perc_wheel(60, false)];
-        assert_eq!(e.perc_inc[60 - KEY_BASE as usize][0], want);
-        assert_eq!(e.perc_inc[60 - KEY_BASE as usize][1], e.wheel_inc[crate::wheels::perc_wheel(60, true)]);
+        assert_eq!(e.perc_inc[60 - KEY_LOW as usize][0], want);
+        assert_eq!(e.perc_inc[60 - KEY_LOW as usize][1], e.wheel_inc[crate::wheels::perc_wheel(60, true)]);
         // With only the 1' drawbar out, the key's own tone is replaced by the
         // percussion while it sounds; the 1' wheel alone would be a different
         // frequency.
@@ -2301,15 +2329,15 @@ mod tests {
         e.note_on(60, 1.0, 0);
         e.note_on(64, 1.0, 0);
         let _ = render(&mut e, &p, 64);
-        assert!(e.perc[60 - KEY_BASE as usize] > 0.0);
-        assert_eq!(e.perc[64 - KEY_BASE as usize], 0.0);
+        assert!(e.perc[60 - KEY_LOW as usize] > 0.0);
+        assert_eq!(e.perc[64 - KEY_LOW as usize], 0.0);
         let mut e2 = engine();
         p.set(PERC_TRIGGER, 1);
         e2.note_on(60, 1.0, 0);
         e2.note_on(64, 1.0, 0);
         let _ = render(&mut e2, &p, 64);
-        assert!(e2.perc[60 - KEY_BASE as usize] > 0.0);
-        assert!(e2.perc[64 - KEY_BASE as usize] > 0.0);
+        assert!(e2.perc[60 - KEY_LOW as usize] > 0.0);
+        assert!(e2.perc[64 - KEY_LOW as usize] > 0.0);
     }
 
     #[test]
@@ -2491,10 +2519,10 @@ mod tests {
         e.note_off(60, 0);
         let _ = render(&mut e, &p, 64);
         assert_eq!(e.held_count(), 1, "pedal did not hold the key");
-        assert_eq!(e.release[60 - KEY_BASE as usize], 1.0, "release started under the pedal");
+        assert_eq!(e.release[60 - KEY_LOW as usize], 1.0, "release started under the pedal");
         e.sustain(false, 0);
         let _ = render(&mut e, &p, 64);
-        assert!(e.release[60 - KEY_BASE as usize] < 1.0, "pedal up did not start the release");
+        assert!(e.release[60 - KEY_LOW as usize] < 1.0, "pedal up did not start the release");
         let rest = render(&mut e, &p, 48000);
         assert!(rest[48000 - 100..].iter().all(|&x| x == 0.0), "tail still sounding");
         assert!(!e.take_ended().is_empty(), "no NOTE_END after the pedal was lifted");
@@ -2511,7 +2539,7 @@ mod tests {
         e.sustain(true, 32);
         let _ = render(&mut e, &p, 64);
         assert_eq!(e.held_count(), 0, "a note released before the pedal was sustained");
-        assert!(e.release[60 - KEY_BASE as usize] < 1.0, "release did not start");
+        assert!(e.release[60 - KEY_LOW as usize] < 1.0, "release did not start");
     }
 
     #[test]
@@ -2583,9 +2611,9 @@ mod tests {
         // Percussion decays multiplicatively while the key is held, so it is
         // still above the cutoff when the key is released; the release is what
         // stops it being added to the mix. It is frozen, not denormal.
-        assert!(e.perc[60 - KEY_BASE as usize] > 0.0);
+        assert!(e.perc[60 - KEY_LOW as usize] > 0.0);
         assert_eq!(e.click_amp, 0.0);
-        assert_eq!(e.release[60 - KEY_BASE as usize], 0.0);
+        assert_eq!(e.release[60 - KEY_LOW as usize], 0.0);
     }
 
     #[test]
@@ -2650,11 +2678,11 @@ mod tests {
     fn all_61_keys_can_sound_without_stealing() {
         let mut e = engine();
         let p = Params::new();
-        for key in KEY_BASE..KEY_BASE + KEYS as u8 {
+        for key in KEY_BASE..KEY_BASE + KEY_COUNT as u8 {
             e.note_on(key, 1.0, 0);
         }
         let l = render(&mut e, &p, 64);
-        assert_eq!(e.held_count(), KEYS as u32);
+        assert_eq!(e.held_count(), KEY_COUNT as u32);
         assert!(l.iter().any(|&x| x.abs() > 1e-4));
     }
 
@@ -2704,6 +2732,42 @@ mod tests {
                 let db = high_band_db(&l[2048..]);
                 assert!(db < -60.0, "drawbars {bars} key {key}: high band at {db:.1} dB");
             }
+        }
+    }
+
+    #[test]
+    fn every_midi_note_sounds_in_both_modes_and_generators() {
+        // oscairn/organ#2: a FANTOM sends up to 88 keys; C2-C7 is the manual.
+        for mode in [crate::wheels::OutOfRange::Extend, crate::wheels::OutOfRange::Fold] {
+            let v = Voicing { out_of_range: mode, ..Voicing::default() };
+            for generator in 0..2 {
+                let p = Params::new();
+                p.set(crate::params::GENERATOR, generator);
+                for key in 0u8..128 {
+                    let mut e = Engine::new();
+                    e.activate(48000.0, &v);
+                    e.note_on(key, 1.0, 0);
+                    let l = render(&mut e, &p, 512);
+                    assert!(rms(&l[256..]) > 1e-3, "{mode:?} generator {generator} key {key} is silent");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_key_above_the_manual_extends_or_folds() {
+        // C8 (MIDI 108) on the 8': its own pitch when extended, C7's when
+        // folded.
+        let p = only_drawbar(2);
+        p.set(crate::params::KEY_CLICK, 0);
+        for (mode, pitch) in [(crate::wheels::OutOfRange::Extend, 108), (crate::wheels::OutOfRange::Fold, 96)] {
+            let mut e = Engine::new();
+            e.activate(48000.0, &Voicing { out_of_range: mode, ..Voicing::default() });
+            e.note_on(108, 1.0, 0);
+            let l = render(&mut e, &p, 8192);
+            let f = wheel_freq(crate::wheels::pitch_wheel(pitch));
+            let at = energy_at(&l, f);
+            assert!(at > 100.0 * energy_at(&l, f * 1.06) && at > 100.0 * energy_at(&l, f / 1.06), "{mode:?}");
         }
     }
 

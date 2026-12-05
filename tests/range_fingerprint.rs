@@ -4,6 +4,7 @@
 use oscairn_organ::dsp::Engine;
 use oscairn_organ::params::{Params, GENERATOR, KEY_CLICK, PERC_ENABLE, VOLUME};
 use oscairn_organ::voicing::Voicing;
+use oscairn_organ::wheels::OutOfRange;
 
 /// FNV-1a over the bit patterns of every rendered sample, left then right.
 fn checksum(samples: &[f32]) -> u64 {
@@ -61,5 +62,7 @@ const WANT: u64 = if cfg!(target_os = "windows") { 3526428906077231709 } else { 
 
 #[test]
 fn the_manual_renders_as_before() {
-    assert_eq!(render_manual(&Voicing::default()), WANT);
+    for mode in [OutOfRange::Extend, OutOfRange::Fold] {
+        assert_eq!(render_manual(&Voicing { out_of_range: mode, ..Voicing::default() }), WANT, "{mode:?}");
+    }
 }

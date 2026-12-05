@@ -5,19 +5,23 @@
 //! independent of CPU architecture, so a state saved on one machine loads on
 //! another. Loading a state with a bad magic or an unknown version fails.
 //!
-//! Version 1 has the first sixteen parameters (no percussion source) and
-//! version 2 the first seventeen (no Key Click); each loads with the
-//! parameters it lacks at their defaults (Key Click at 3).
+//! Version 1 has the first sixteen parameters (no percussion source), version
+//! 2 the first seventeen (no Key Click) and version 3 the first eighteen (no
+//! generator type or voicing choice); each loads with the parameters it lacks
+//! at their defaults (Key Click at 3), so an older state comes up as the
+//! tonewheel organ.
 
 use crate::params::{INFO, PARAM_COUNT};
 
 pub const MAGIC: [u8; 4] = *b"ORG1";
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 pub const STATE_SIZE: usize = 4 + 4 + 4 * PARAM_COUNT;
 /// Parameters in a version 1 state.
 const V1_PARAMS: usize = 16;
-/// Parameters in a version 2 state.
+/// Parameters in a version 2 state (no Key Click).
 const V2_PARAMS: usize = 17;
+/// Parameters in a version 3 state (no generator type or voicing choice).
+const V3_PARAMS: usize = 18;
 
 /// Serialize parameters into `out`. Returns the number of bytes written.
 pub fn save(params: &[u32; PARAM_COUNT], out: &mut [u8; STATE_SIZE]) {
@@ -38,6 +42,7 @@ pub fn load(bytes: &[u8]) -> Option<[u32; PARAM_COUNT]> {
     let count = match version {
         1 => V1_PARAMS,
         2 => V2_PARAMS,
+        3 => V3_PARAMS,
         VERSION => PARAM_COUNT,
         _ => return None,
     };
@@ -94,6 +99,36 @@ mod tests {
             assert_eq!(got[i], i as u32 + 1);
         }
         assert_eq!(got[crate::params::KEY_CLICK], 3);
+        assert_eq!(load(&buf[..buf.len() - 1]), None);
+    }
+
+    #[test]
+    fn a_state_round_trips_the_generator_type() {
+        let mut params = [0u32; PARAM_COUNT];
+        params[crate::params::GENERATOR] = 1;
+        let mut buf = [0u8; STATE_SIZE];
+        save(&params, &mut buf);
+        assert_eq!(load(&buf), Some(params));
+        // The version is the one the format writes.
+        assert_eq!(u32::from_le_bytes(buf[4..8].try_into().unwrap()), VERSION);
+    }
+
+    #[test]
+    fn a_version_3_state_loads_with_the_generator_and_voicing_at_their_defaults() {
+        // A state saved before the generator type and voicing choice
+        // existed: eighteen values.
+        let mut buf = Vec::from(MAGIC);
+        buf.extend(3u32.to_le_bytes());
+        for i in 0..V3_PARAMS as u32 {
+            buf.extend((i + 1).to_le_bytes());
+        }
+        let got = load(&buf).expect("version 3 state rejected");
+        for i in 0..V3_PARAMS {
+            assert_eq!(got[i], i as u32 + 1);
+        }
+        assert_eq!(got[crate::params::VOICING], INFO[crate::params::VOICING].default);
+        assert_eq!(got[crate::params::VOICING], 0);
+        assert_eq!(got[crate::params::GENERATOR], 0);
         assert_eq!(load(&buf[..buf.len() - 1]), None);
     }
 

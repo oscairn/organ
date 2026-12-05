@@ -146,6 +146,48 @@ fn bench_idle() -> f64 {
     time(|| engine.render(&params, &mut left, &mut right))
 }
 
+/// The transistor generator, every footage drawbar out, in voicing `voicing`
+/// (0 = Vox Continental: two pulse widths, 1 = Farfisa Compact: one).
+fn bench_transistor(keys: u8, voicing: u32) -> f64 {
+    let (mut engine, params) = setup();
+    params.set(oscairn_organ::params::GENERATOR, 1);
+    params.set(oscairn_organ::params::VOICING, voicing);
+    let low = if keys > 36 { 36 } else { 60 };
+    for key in low..low + keys {
+        engine.note_on(key, 1.0, 0);
+    }
+    let mut left = [0.0f32; 128];
+    let mut right = [0.0f32; 128];
+    for _ in 0..(24000 / 128) {
+        engine.render(&params, &mut left, &mut right);
+    }
+    time(|| engine.render(&params, &mut left, &mut right))
+}
+
+/// The playing bench on the transistor generator with its pitch vibrato.
+fn bench_transistor_playing() -> f64 {
+    let (mut engine, params) = setup();
+    params.set(oscairn_organ::params::GENERATOR, 1);
+    params.set(VIBRATO, 7);
+    let mut left = [0.0f32; 128];
+    let mut right = [0.0f32; 128];
+    let mut block = 0usize;
+    let mut chord = 0u8;
+    time(|| {
+        if block % 48 == 0 {
+            for k in 0..10 {
+                engine.note_off(48 + chord * 3 + k * 2, 0);
+            }
+            chord = (chord + 1) % 4;
+            for k in 0..10 {
+                engine.note_on(48 + chord * 3 + k * 2, 1.0, (k * 7) as u32);
+            }
+        }
+        block += 1;
+        engine.render(&params, &mut left, &mut right);
+    })
+}
+
 #[test]
 fn bench_blocks() {
     let r = [
@@ -160,6 +202,11 @@ fn bench_blocks() {
         ("10 keys, 128, all on tables", bench_voicing(10, 128, &all_wheels_on_tables())),
         ("61 keys, 128, all on tables", bench_voicing(61, 128, &all_wheels_on_tables())),
         ("playing, 128, sampled clicks", bench_playing_sampled()),
+        ("10 keys, 128, transistor Vox", bench_transistor(10, 0)),
+        ("61 keys, 128, transistor Vox", bench_transistor(61, 0)),
+        ("10 keys, 128, transistor Farfisa", bench_transistor(10, 1)),
+        ("61 keys, 128, transistor Farfisa", bench_transistor(61, 1)),
+        ("playing, 128, transistor, pitch vibrato", bench_transistor_playing()),
     ];
     for (name, us) in r {
         println!("bench {name}: {us:.3} us/block");

@@ -24,10 +24,15 @@ and [docs/performance.md](docs/performance.md).
   -12, 5 1/3' = +7, 8' = 0, 4' = +12, 2 2/3' = +19, 2' = +24, 1 3/5' = +28,
   1 1/3' = +31, 1' = +36) and a tap past either end of the wheel range folds
   back to the other end in wheel indices.
-- **Key click.** A short noise burst on each key-on and each key-off.
+- **Key click.** A short noise burst on each key-on and each key-off, at the
+  Key Click level (0 = off, 0-10, default 3) times the share of the drawbars
+  that are out. The default is a judgment call (no measured B3 click level
+  was found): about 20 dB under the tone's peak at 888000000. The sampled
+  clicks of a voicing follow the same level.
 - **Percussion.** Second (4' wheel) or third (2 2/3' wheel) harmonic, fast or
-  slow decay, soft or normal level, single- or multi-trigger. While it sounds
-  it takes over the key's 1' drawbar, and it follows the key's release. A
+  slow decay, soft or normal level, single- or multi-trigger. While the
+  percussion is on, the 1' drawbar is silent on every key, as on a B3; the
+  percussion follows the key's release. A
   sound picks the source: the wheel (in phase with it, the default) or a
   separate oscillator restarting at phase 0.
 - **Vibrato/chorus.** A delay line swept at the scanner rate (6.9 Hz), V1-V3
@@ -38,13 +43,14 @@ and [docs/performance.md](docs/performance.md).
   at the start of the block.
 - **Parameters.** All sound-relevant settings are CLAP parameters: nine
   drawbars (0-8 steps), percussion enable, harmonic, decay, level, trigger and
-  source, vibrato mode, and volume. `text_to_value` parses the same text
+  source, vibrato mode, volume and key click. `text_to_value` parses the same text
   `value_to_text` writes.
 - **State.** A versioned, fixed-size, little-endian byte format (`ORG1`,
-  version 2, one `u32` per parameter), saved and loaded through `clap.state`.
-  A version 1 state (no percussion source) loads with the source at its
-  default. Every value is clamped on load. Parameter ids never move: the
-  percussion source, added later, is id 16.
+  version 3, one `u32` per parameter), saved and loaded through `clap.state`.
+  A version 1 state (no percussion source) or version 2 state (no Key Click)
+  loads with what it lacks at its default. Every value is clamped on load.
+  Parameter ids never move: the percussion source, added later, is id 16 and
+  Key Click is id 17.
 - **Real-time safe.** `process` does no allocation, no locks and no file
   access; the scanner's wavetable, the wheel and percussion oscillators and
   the tap table are filled in `activate`.

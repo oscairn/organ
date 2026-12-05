@@ -870,6 +870,10 @@ pub static clap_entry: clap_sys::entry::clap_plugin_entry = clap_sys::entry::cla
     get_factory: Some(entry_get_factory),
 };
 #[cfg(test)]
+#[path = "clap_tests.rs"]
+mod render_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

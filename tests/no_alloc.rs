@@ -59,6 +59,14 @@ fn render_allocates_nothing() {
         if b == 300 {
             p.set(oscairn_organ::params::VOICING, 0);
         }
+        // The out-of-range mode is read in the render path and rebuilds the
+        // tap table without allocating.
+        if b == 350 {
+            p.set(oscairn_organ::params::OUT_OF_RANGE, 1);
+        }
+        if b == 375 {
+            p.set(oscairn_organ::params::OUT_OF_RANGE, 0);
+        }
         for k in 0..20u8 {
             if (b + k as u32) % 7 == 0 {
                 e.note_on(36 + k * 3, 1.0, k as u32 * 5);

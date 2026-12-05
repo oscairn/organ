@@ -76,9 +76,6 @@ struct Instance {
     /// block is over).
     note_pending: [[(i32, i16, i16, u32); 4]; 128],
     note_pending_count: [u8; 128],
-    /// Note-ons outside the organ's keys, answered with an immediate NOTE_END.
-    unplayed: [(u32, u8); 32],
-    unplayed_count: usize,
 }
 
 impl Instance {
@@ -94,14 +91,7 @@ impl Instance {
         let count = self.note_pending_count[key as usize] as usize;
         pending[count] = (addr.0, addr.1, addr.2, time);
         self.note_pending_count[key as usize] = count as u8 + 1;
-        let k = key.wrapping_sub(crate::dsp::KEY_LOW) as usize;
-        if k >= crate::dsp::KEYS {
-            if self.unplayed_count < self.unplayed.len() {
-                self.unplayed[self.unplayed_count] = (time, key);
-                self.unplayed_count += 1;
-            }
-            return;
-        }
+        // Every MIDI note is one of the organ's keys (oscairn/organ#2).
         self.engine.note_on(key, velocity, time);
     }
 
@@ -123,16 +113,9 @@ impl Instance {
         }
     }
 
-    /// Report every key whose release reached silence, and every note-on
-    /// outside the organ's keys, as NOTE_END events. A key struck more than
-    /// once gets one NOTE_END per note-on, oldest first.
+    /// Report every key whose release reached silence as NOTE_END events. A
+    /// key struck more than once gets one NOTE_END per note-on, oldest first.
     fn for_each_note_end(&mut self, mut f: impl FnMut(clap_event_note)) {
-        for i in 0..self.unplayed_count {
-            let (time, key) = self.unplayed[i];
-            let addr = Self::pending_pop(&mut self.note_pending, &mut self.note_pending_count, key);
-            f(Self::note_end(addr, time, key));
-        }
-        self.unplayed_count = 0;
         let ended = self.engine.take_ended();
         for i in 0..ended.len() {
             let (time, k) = ended[i];
@@ -304,8 +287,6 @@ unsafe extern "C" fn factory_create(
         host_params: 0,
         note_pending: [[(-1, -1, -1, 0); 4]; 128],
         note_pending_count: [0; 128],
-        unplayed: [(0, 0); 32],
-        unplayed_count: 0,
     });
     let mut instance = instance;
     instance.api.plugin_data = &mut *instance as *mut Instance as *mut c_void;
@@ -886,8 +867,8 @@ mod tests {
         assert_eq!(unsafe { CStr::from_ptr((*(*p).desc).id) }, PLUGIN_ID);
         let inst = Instance::from_raw(p);
         inst.note_on(60, 1.0, 3, (77, 0, 5));
-        inst.note_on(10, 1.0, 4, (78, 0, 5)); // below the organ's keys
-        assert_eq!(inst.unplayed[..inst.unplayed_count], [(4, 10)]);
+        inst.note_on(10, 1.0, 4, (78, 0, 5)); // below the manual: it plays
+        assert_eq!(inst.note_pending_count[10], 1);
         let e = Instance::note_end((77, 0, 5), 9, 60);
         assert_eq!((e.note_id, e.port_index, e.channel, e.key, e.header.time), (77, 0, 5, 60, 9));
         unsafe { plugin_destroy(p) };
@@ -992,23 +973,6 @@ mod tests {
             inst.for_each_note_end(|ev| ends.push(ev.note_id));
         }
         assert_eq!(ends, [11, 12]);
-        unsafe { plugin_destroy(p) };
-    }
-
-    #[test]
-    fn a_key_outside_the_organ_struck_twice_gets_one_note_end_per_note_on() {
-        // Every note-on outside the organ's keys is answered at once, but the
-        // address was read from the same slot for all of them: the first
-        // note-on was ended twice and the second never.
-        let host = std::ptr::null();
-        let p = unsafe { factory_create(&FACTORY, host, PLUGIN_ID.as_ptr()) };
-        let inst = Instance::from_raw(p);
-        inst.note_on(10, 1.0, 0, (11, 0, 0));
-        inst.note_on(10, 1.0, 0, (12, 0, 0));
-        assert_eq!(inst.unplayed[..inst.unplayed_count], [(0, 10), (0, 10)]);
-        let mut ends = Vec::new();
-        inst.for_each_note_end(|ev| ends.push((ev.note_id, ev.key)));
-        assert_eq!(ends, [(11, 10), (12, 10)]);
         unsafe { plugin_destroy(p) };
     }
 

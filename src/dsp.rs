@@ -40,8 +40,8 @@ use crate::simd::F4;
 use crate::params::{Params, KEY_CLICK, PERC_ENABLE, PERC_LEVEL, PERC_TRIGGER, VIBRATO};
 use crate::voicing::{Voicing, Wave, FOOTAGES};
 use crate::wheels::{
-    fold_pitch, key_wheel, source_wheel, wheel_freq, ALL_WHEELS, DRAWBAR_OFFSET, KEY_BASE, KEY_COUNT, PERC_SECOND_OFFSET,
-    PERC_THIRD_OFFSET,
+    fold_pitch, key_wheel, source_wheel, wheel_freq, OutOfRange, ALL_WHEELS, DRAWBAR_OFFSET, KEY_BASE, KEY_COUNT,
+    PERC_SECOND_OFFSET, PERC_THIRD_OFFSET,
 };
 
 /// Every MIDI note is a key: the manual's sixty-one and the keys outside it
@@ -272,6 +272,8 @@ struct Derived {
     perc_harmonic: usize,
     perc_from_wheel: bool,
     generator: Generator,
+    /// What the tonewheel generator plays for a key outside the manual.
+    out_of_range: OutOfRange,
     /// The pitch (not scanner) vibrato of the transistor generator.
     pitch_vib: bool,
     /// The transistor generator's footage levels: the four footage drawbars
@@ -319,6 +321,11 @@ impl Derived {
             perc_harmonic: (params.get(crate::params::PERC_HARMONIC) != 0) as usize,
             perc_from_wheel: params.get(crate::params::PERC_SOURCE) != 1,
             generator: Generator::from_raw(params.get(crate::params::GENERATOR)),
+            out_of_range: if params.get(crate::params::OUT_OF_RANGE) == 0 {
+                OutOfRange::Extend
+            } else {
+                OutOfRange::Fold
+            },
             pitch_vib: mode == 7,
             footage,
         }
@@ -367,6 +374,9 @@ struct ClickVoice {
 pub struct Engine {
     /// The generator in use. A change resets the transistor generator.
     generator: Generator,
+    /// What the tonewheel generator plays for a key outside the manual. A
+    /// change rebuilds the tap table, without allocating.
+    out_of_range: OutOfRange,
     /// The transistor generator's counter and step per pitch class, at the
     /// class's lowest pitch in the bank. A pitch's phase is its class's
     /// counter shifted left by its octave, so the octaves are locked exactly.
@@ -513,6 +523,7 @@ impl Engine {
     pub fn new() -> Self {
         Engine {
             generator: Generator::Tonewheel,
+            out_of_range: OutOfRange::Extend,
             class_phase: [0; 12],
             class_inc: [0; 12],
             combo_bank: std::array::from_fn(|_| std::array::from_fn(|_| ComboBank::new())),
@@ -597,6 +608,7 @@ impl Engine {
     /// main thread before processing starts; `render` reads only the result.
     pub fn activate(&mut self, sample_rate: f64, voicing: &Voicing) {
         self.sample_rate = sample_rate;
+        self.out_of_range = voicing.out_of_range;
         self.noise_click = voicing.noise_click;
         self.sample_click = voicing.sample_click;
         self.resample_clicks(voicing);
@@ -999,6 +1011,33 @@ impl Engine {
         self.gains_dirty = true;
     }
 
+    /// Follow the out-of-range parameter. The tap table is built at `activate`
+    /// from the voicing's rule; a change rebuilds it here, on the audio
+    /// thread, with no allocation, as the generator and voicing changes do.
+    fn sync_out_of_range(&mut self, mode: OutOfRange) {
+        if mode == self.out_of_range {
+            return;
+        }
+        self.out_of_range = mode;
+        for k in 0..KEYS {
+            let key = KEY_LOW + k as u8;
+            for d in 0..TAPS {
+                self.tap[k][d] = key_wheel(key, DRAWBAR_OFFSET[d], mode);
+            }
+            self.perc_tap[k] = [key_wheel(key, PERC_SECOND_OFFSET, mode), key_wheel(key, PERC_THIRD_OFFSET, mode)];
+            self.perc_inc[k][0] = self.wheel_inc[self.perc_tap[k][0]];
+            self.perc_inc[k][1] = self.wheel_inc[self.perc_tap[k][1]];
+            for h in 0..2 {
+                let om = 2.0 * std::f64::consts::PI * self.perc_inc[k][h] as f64 / 4294967296.0;
+                let e = 2.0 * (om / 2.0).sin();
+                self.perc_e[k][h] = e as f32;
+                self.perc_c0[k][h] = (om.sin() / e) as f32;
+            }
+        }
+        // The held keys read the new taps from the next segment.
+        self.gains_dirty = true;
+    }
+
     /// Add the key click noise to `out`, four samples per generator step.
     fn click_pass(&mut self, out: &mut [f32]) {
         let n = out.len();
@@ -1241,6 +1280,7 @@ impl Engine {
         self.sync_generator(&d);
         self.sync_drawbars(&d);
         self.sync_voicing(params.get(crate::params::VOICING).min(1) as usize);
+        self.sync_out_of_range(d.out_of_range);
         let lfo_inc = self.lfo_inc;
         let mut lfo_phase = self.lfo_phase;
         let mut delay_pos = self.delay_pos;
@@ -1256,6 +1296,7 @@ impl Engine {
                     d = Derived::new(params, self.perc_coef);
                     self.sync_drawbars(&d);
                     self.sync_voicing(params.get(crate::params::VOICING).min(1) as usize);
+                    self.sync_out_of_range(d.out_of_range);
                 }
             }
             // The segment runs to the next event, the block end or MAX_SEG.
@@ -2739,13 +2780,15 @@ mod tests {
     fn every_midi_note_sounds_in_both_modes_and_generators() {
         // oscairn/organ#2: a FANTOM sends up to 88 keys; C2-C7 is the manual.
         for mode in [crate::wheels::OutOfRange::Extend, crate::wheels::OutOfRange::Fold] {
-            let v = Voicing { out_of_range: mode, ..Voicing::default() };
             for generator in 0..2 {
                 let p = Params::new();
                 p.set(crate::params::GENERATOR, generator);
+                // The out-of-range rule is the parameter now; the voicing's
+                // field is the value `activate` starts from.
+                p.set(crate::params::OUT_OF_RANGE, if mode == crate::wheels::OutOfRange::Fold { 1 } else { 0 });
                 for key in 0u8..128 {
                     let mut e = Engine::new();
-                    e.activate(48000.0, &v);
+                    e.activate(48000.0, &Voicing::default());
                     e.note_on(key, 1.0, 0);
                     let l = render(&mut e, &p, 512);
                     assert!(rms(&l[256..]) > 1e-3, "{mode:?} generator {generator} key {key} is silent");
@@ -2758,9 +2801,10 @@ mod tests {
     fn a_key_above_the_manual_extends_or_folds() {
         // C8 (MIDI 108) on the 8': its own pitch when extended, C7's when
         // folded.
-        let p = only_drawbar(2);
+        let p = Params::new();
         p.set(crate::params::KEY_CLICK, 0);
         for (mode, pitch) in [(crate::wheels::OutOfRange::Extend, 108), (crate::wheels::OutOfRange::Fold, 96)] {
+            p.set(crate::params::OUT_OF_RANGE, if mode == crate::wheels::OutOfRange::Fold { 1 } else { 0 });
             let mut e = Engine::new();
             e.activate(48000.0, &Voicing { out_of_range: mode, ..Voicing::default() });
             e.note_on(108, 1.0, 0);

@@ -642,22 +642,7 @@ impl Engine {
                 band_limit(cycle, wheel_freq(w), sample_rate, &mut self.tab[w]);
             }
         }
-        for k in 0..KEYS {
-            let key = KEY_LOW + k as u8;
-            let mode = voicing.out_of_range;
-            for d in 0..TAPS {
-                self.tap[k][d] = key_wheel(key, DRAWBAR_OFFSET[d], mode);
-            }
-            self.perc_tap[k] = [key_wheel(key, PERC_SECOND_OFFSET, mode), key_wheel(key, PERC_THIRD_OFFSET, mode)];
-            self.perc_inc[k][0] = self.wheel_inc[self.perc_tap[k][0]];
-            self.perc_inc[k][1] = self.wheel_inc[self.perc_tap[k][1]];
-            for h in 0..2 {
-                let om = 2.0 * std::f64::consts::PI * self.perc_inc[k][h] as f64 / 4294967296.0;
-                let e = 2.0 * (om / 2.0).sin();
-                self.perc_e[k][h] = e as f32;
-                self.perc_c0[k][h] = (om.sin() / e) as f32;
-            }
-        }
+        self.build_taps();
         // The transistor generator's constants: both voicings' footage tabs,
         // filters and pulse-width banks, and the pitch vibrato's depth. The
         // phases are shared, so the banks stay phase-locked; a voicing switch
@@ -1019,6 +1004,15 @@ impl Engine {
             return;
         }
         self.out_of_range = mode;
+        self.build_taps();
+        // The held keys read the new taps from the next segment.
+        self.gains_dirty = true;
+    }
+
+    /// Every key's drawbar and percussion taps for `out_of_range`, and the
+    /// percussion oscillator's coefficients for them. No allocation.
+    fn build_taps(&mut self) {
+        let mode = self.out_of_range;
         for k in 0..KEYS {
             let key = KEY_LOW + k as u8;
             for d in 0..TAPS {
@@ -1034,8 +1028,6 @@ impl Engine {
                 self.perc_c0[k][h] = (om.sin() / e) as f32;
             }
         }
-        // The held keys read the new taps from the next segment.
-        self.gains_dirty = true;
     }
 
     /// Add the key click noise to `out`, four samples per generator step.

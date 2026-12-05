@@ -3,7 +3,7 @@
 //!
 //! `jsonschema` is not in the offline cargo cache, so the schema's own
 //! constraints are checked by hand here, against the real
-//! `docs/layout-file.schema.json` read from the host checkout: every keyword
+//! `docs/layout-file.schema.json` (a copy in tests/): every keyword
 //! that file uses (`$ref`, `const`, `enum`, `type`, `required`, `properties`,
 //! `additionalProperties`, `items`, `minItems`, `minimum`, `maximum`,
 //! `exclusiveMinimum`, `oneOf`) is applied to every node of every layout file.
@@ -11,8 +11,10 @@
 use oscairn_organ::params::{INFO, PARAM_COUNT};
 use serde_json::Value;
 
-/// The host's schema, read from the read-only host checkout.
-const SCHEMA: &str = "/Users/jacob/Projects/OpenSynthProject/oscairn/docs/layout-file.schema.json";
+/// The host's schema: a copy of oscairn/oscairn `docs/layout-file.schema.json`
+/// at 68db53f0, so the check runs in this repo's CI. Copy it again when the
+/// host's schema changes.
+const SCHEMA: &str = "tests/layout-file.schema.json";
 
 /// The layout files the plugin ships.
 const LAYOUTS: [&str; 2] = ["Layouts/organ.json", "Layouts/organ-compact.json"];
@@ -181,7 +183,7 @@ fn check_layout(name: &str, schema: &Value) -> Vec<String> {
 
 #[test]
 fn layouts_validate_against_the_schema_and_name_every_parameter() {
-    let schema: Value = serde_json::from_str(&std::fs::read_to_string(SCHEMA).expect("host schema missing"))
+    let schema: Value = serde_json::from_str(&std::fs::read_to_string(SCHEMA).expect("tests/layout-file.schema.json missing"))
         .expect("host schema is not JSON");
     let mut out = Vec::new();
     for name in LAYOUTS {

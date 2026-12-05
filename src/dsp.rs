@@ -635,7 +635,7 @@ impl Engine {
                     banks += 1;
                 }
                 bank_of[f] = b;
-                self.combo_level[v][f] = voicing.combo[v].level[f];
+                self.combo_level[v][f] = voicing.combo[v].level[f] * voicing.combo[v].output;
             }
             for b in 0..banks {
                 self.combo_bank[v][b].edge = bank_edge[b];

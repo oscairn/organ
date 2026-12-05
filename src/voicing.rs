@@ -144,6 +144,10 @@ pub struct ComboVoicing {
     pub pulse: [f32; FOOTAGES],
     /// The filter the generator is routed through.
     pub filter: FilterShape,
+    /// The voicing's output gain, so that a ten-note chord with every footage
+    /// drawbar out peaks where the tonewheel's full chord does (about -1.7
+    /// dBFS), measured by `tests/levels.rs`.
+    pub output: f32,
 }
 
 impl ComboVoicing {
@@ -155,6 +159,7 @@ impl ComboVoicing {
             level: [0.35, 1.0, 0.5, 0.25],
             pulse: [0.5, 0.25, 0.5, 0.25],
             filter: FilterShape::FLUTE,
+            output: 0.275,
         }
     }
 
@@ -165,6 +170,7 @@ impl ComboVoicing {
             level: [0.8, 1.0, 0.9, 0.7],
             pulse: [0.5, 0.5, 0.5, 0.5],
             filter: FilterShape::STRINGS,
+            output: 0.132,
         }
     }
 }

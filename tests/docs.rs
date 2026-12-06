@@ -4,10 +4,14 @@
 //! stepped flag and layout pages (against `params::INFO` and both layout
 //! files); every field of `Voicing` and `ComboVoicing` (name and type, read from
 //! `src/voicing.rs`) and the default of each scalar field (against
-//! `Voicing::default()` and `ComboVoicing::default()`). Not checked: the
-//! "Unit / value labels", "Model default" and "What it does" columns, and the
-//! defaults of the array and enum-with-data fields (free text in the docs).
+//! `Voicing::default()` and `ComboVoicing::default()`); every member of the
+//! voicing model file (against `model::FIELDS` and `docs/voicing.schema.json`:
+//! required, type and range); and the worked example in docs/models.md, which
+//! the organ's reader must accept. Not checked: the "Unit / value labels",
+//! "Model default" and "What it does" columns, and the defaults of the array
+//! and enum-with-data fields (free text in the docs).
 
+use oscairn_organ::model::{self, FIELDS};
 use oscairn_organ::params::{raw_value, INFO, PARAM_COUNT};
 use oscairn_organ::voicing::{ComboVoicing, Voicing};
 use serde_json::Value;
@@ -108,9 +112,7 @@ fn models_md_matches_the_model_fields() {
             "Voicing.out_of_range" => Some(format!("{:?}", v.out_of_range)),
             "Voicing.compartment_crosstalk" => Some(format!("{:?}", v.compartment_crosstalk)),
             "Voicing.perc_cancel_1ft" => Some(format!("{:?}", v.perc_cancel_1ft)),
-            "Voicing.perc_cancel_scope" => Some(format!("{:?}", v.perc_cancel_scope)),
             "Voicing.perc_normal_drawbar_drop_db" => Some(format!("{:?}", v.perc_normal_drawbar_drop_db)),
-            "Voicing.robbing" => Some(format!("{:?}", v.robbing)),
             "Voicing.robbing_depth_db" => Some(format!("{:?}", v.robbing_depth_db)),
             "ComboVoicing.output" => Some(format!("{:?}", c.output)),
             _ => None,
@@ -128,4 +130,57 @@ fn models_md_matches_the_model_fields() {
     assert!(doc.iter().find(|x| x[0] == "ComboVoicing.level").unwrap()[2].starts_with(&levels), "ComboVoicing.level default");
     let pulses = c.pulse.map(|x| format!("{x:?}")).join(", ");
     assert!(doc.iter().find(|x| x[0] == "ComboVoicing.pulse").unwrap()[2].starts_with(&pulses), "ComboVoicing.pulse default");
+}
+
+/// `{min} to {max}` for a schema node with a numeric range, or for its items'.
+fn schema_range(node: &Value) -> Option<String> {
+    let ranged = if node.get("minimum").is_some() { node } else { node.get("items")? };
+    let (min, max) = (ranged.get("minimum")?.as_f64()?, ranged.get("maximum")?.as_f64()?);
+    Some(format!("{min} to {max}"))
+}
+
+#[test]
+fn models_md_matches_the_file_format() {
+    let schema: Value = serde_json::from_str(&fs::read_to_string("docs/voicing.schema.json").unwrap()).unwrap();
+    let props = schema["properties"].as_object().unwrap();
+    let required: Vec<&str> = schema["required"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    let doc = rows("docs/models.md", |c| FIELDS.contains(&c));
+    let names: Vec<&str> = doc.iter().map(|c| c[0].as_str()).collect();
+    assert_eq!(names, FIELDS, "docs/models.md's member table must list model::FIELDS once, in order");
+    for cells in &doc {
+        let name = cells[0].as_str();
+        assert!(cells.len() >= 5, "{name}: the row has {} cells, expected 5", cells.len());
+        let node = &props[name];
+        let ty = if node.get("const").is_some() {
+            "const"
+        } else if node.get("enum").is_some() {
+            "enum"
+        } else {
+            node["type"].as_str().unwrap()
+        };
+        assert_eq!(cells[1], ty, "{name}: type");
+        assert_eq!(cells[2], if required.contains(&name) { "yes" } else { "no" }, "{name}: required");
+        if let Some(range) = schema_range(node) {
+            assert!(cells[3].contains(&range), "{name}: the range {:?} does not say {range}", cells[3]);
+        }
+        if let Some(n) = node.get("minItems").and_then(Value::as_u64) {
+            if node.get("maxItems").and_then(Value::as_u64) == Some(n) {
+                assert!(cells[3].starts_with(&format!("{n} ")), "{name}: the range {:?} does not say {n} entries", cells[3]);
+            }
+        }
+        for key in ["minLength", "maxLength"] {
+            if let Some(n) = node.get(key).and_then(Value::as_u64) {
+                assert!(cells[3].contains(&n.to_string()), "{name}: the range {:?} does not say {key} {n}", cells[3]);
+            }
+        }
+    }
+}
+
+#[test]
+fn the_worked_example_in_models_md_is_a_valid_model() {
+    let text = fs::read_to_string("docs/models.md").unwrap();
+    let after = text.split("## A complete model").nth(1).expect("docs/models.md has no \"A complete model\"");
+    let block = after.split("```json\n").nth(1).and_then(|b| b.split("\n```").next()).expect("no json block");
+    let m = model::parse(block).unwrap_or_else(|e| panic!("the worked example is refused: {e}"));
+    assert_eq!(m.voicing.noise_click, 0.5);
 }

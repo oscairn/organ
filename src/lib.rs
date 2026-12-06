@@ -6,6 +6,7 @@
 
 pub mod clap;
 pub mod dsp;
+pub mod model;
 pub mod params;
 mod simd;
 pub mod state;

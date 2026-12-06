@@ -1,0 +1,348 @@
+//! The voicing model file: kind `org.oscairn.organ/voicing`, version 1
+//! (oscairn/organ#2).
+//!
+//! A model file is one JSON object. `docs/models.md` describes it and
+//! `docs/voicing.schema.json` is its schema. A file is untrusted input, so the
+//! reader checks everything before the engine sees it: the kind and version,
+//! every field's type, range and size, and it refuses a field it does not
+//! know, as the host's file readers do. A field the file leaves out takes the
+//! built-in model's value (`Voicing::default()`), so a file written before a
+//! field existed still loads.
+
+use std::io::Read;
+use std::path::Path;
+
+use serde_json::{Map, Value};
+
+use crate::voicing::{ComboVoicing, FilterShape, Voicing, Wave, FOOTAGES};
+use crate::wheels::{OutOfRange, WHEEL_COUNT};
+
+/// The kind every voicing model file declares.
+pub const KIND: &str = "org.oscairn.organ/voicing";
+/// The format version this reader reads.
+pub const VERSION: u64 = 1;
+/// The largest file the reader opens. The biggest file the format allows (a
+/// cycle of `MAX_CYCLE` samples on every wheel) is larger; files of that size
+/// are refused rather than parsed.
+pub const MAX_FILE_BYTES: usize = 1 << 20;
+/// The longest single cycle a wheel's `wave` entry may have.
+pub const MAX_CYCLE: usize = 4096;
+
+/// Every field a file may have, in the order docs/models.md lists them.
+pub const FIELDS: [&str; 16] = [
+    "kind",
+    "version",
+    "id",
+    "name",
+    "notes",
+    "wheel_level",
+    "leakage",
+    "key_taper",
+    "wave",
+    "noise_click",
+    "combo",
+    "out_of_range",
+    "compartment_crosstalk",
+    "perc_cancel_1ft",
+    "perc_normal_drawbar_drop_db",
+    "robbing_depth_db",
+];
+
+/// The id of the built-in model, the one the plugin has without any file.
+pub const BUILT_IN_ID: &str = "org.oscairn.organ.default";
+/// Its name.
+pub const BUILT_IN_NAME: &str = "Default";
+
+/// A model read from a file: its id and name, and the voicing the engine uses.
+pub struct Model {
+    pub id: String,
+    pub name: String,
+    pub voicing: Voicing<'static>,
+}
+
+impl Model {
+    /// The built-in model: `Voicing::default()`.
+    pub fn built_in() -> Model {
+        Model { id: BUILT_IN_ID.into(), name: BUILT_IN_NAME.into(), voicing: Voicing::default() }
+    }
+}
+
+/// Read and check the model file at `path`. The error names the file and
+/// what is wrong with it.
+pub fn read(path: &Path) -> Result<Model, String> {
+    let fail = |e: String| format!("{}: {e}", path.display());
+    let mut text = String::new();
+    std::fs::File::open(path)
+        .and_then(|f| f.take(MAX_FILE_BYTES as u64 + 1).read_to_string(&mut text))
+        .map_err(|e| fail(e.to_string()))?;
+    if text.len() > MAX_FILE_BYTES {
+        return Err(fail(format!("larger than {MAX_FILE_BYTES} bytes")));
+    }
+    parse(&text).map_err(fail)
+}
+
+/// Check a model file's text and build its voicing.
+pub fn parse(text: &str) -> Result<Model, String> {
+    if text.len() > MAX_FILE_BYTES {
+        return Err(format!("larger than {MAX_FILE_BYTES} bytes"));
+    }
+    let root: Value = serde_json::from_str(text).map_err(|e| format!("not valid JSON: {e}"))?;
+    let obj = root.as_object().ok_or("not a JSON object")?;
+    if let Some(key) = obj.keys().find(|k| !FIELDS.contains(&k.as_str())) {
+        return Err(format!("unknown field `{key}`"));
+    }
+    match obj.get("kind") {
+        Some(Value::String(k)) if k == KIND => {}
+        Some(other) => return Err(format!("kind is {other}, not \"{KIND}\": not an organ voicing model")),
+        None => return Err(format!("no `kind`: an organ voicing model says \"kind\": \"{KIND}\"")),
+    }
+    match obj.get("version") {
+        Some(v) if v.as_u64() == Some(VERSION) => {}
+        Some(v) => return Err(format!("version {v}: this organ reads version {VERSION}")),
+        None => return Err("no `version`".into()),
+    }
+    let id = text_field(obj, "id", 128)?.ok_or("no `id`")?;
+    if !id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')) {
+        return Err(format!("`id` {id:?} has a character other than A-Z, a-z, 0-9, '.', '-' and '_'"));
+    }
+    let name = text_field(obj, "name", 64)?.ok_or("no `name`")?;
+    text_field(obj, "notes", 4096)?;
+
+    let mut v = Voicing::default();
+    if let Some(x) = obj.get("wheel_level") {
+        v.wheel_level = numbers(x, "wheel_level", 0.0, 4.0)?;
+    }
+    if let Some(x) = obj.get("leakage") {
+        v.leakage = numbers(x, "leakage", 0.0, 1.0)?;
+    }
+    if let Some(x) = obj.get("key_taper") {
+        v.key_taper = numbers(x, "key_taper", 0.0, 4.0)?;
+    }
+    if let Some(x) = obj.get("wave") {
+        let entries = x.as_array().ok_or("`wave` is not an array")?;
+        for (i, e) in entries.iter().enumerate() {
+            let at = format!("wave[{i}]");
+            let e = e.as_object().ok_or(format!("`{at}` is not an object"))?;
+            only(e, &["wheel", "cycle"], &at)?;
+            let wheel = e.get("wheel").ok_or(format!("`{at}` has no `wheel`"))?;
+            let wheel = number(wheel, &format!("{at}.wheel"), 1.0, WHEEL_COUNT as f64)?;
+            if wheel.fract() != 0.0 {
+                return Err(format!("`{at}.wheel` {wheel} is not a whole number"));
+            }
+            let w = wheel as usize - 1;
+            if matches!(v.wave[w], Wave::Cycle(_)) {
+                return Err(format!("`{at}`: wheel {wheel} is listed twice"));
+            }
+            let cycle = e.get("cycle").and_then(Value::as_array).ok_or(format!("`{at}.cycle` is not an array"))?;
+            if cycle.len() < 2 || cycle.len() > MAX_CYCLE {
+                return Err(format!("`{at}.cycle` has {} samples: 2 to {MAX_CYCLE}", cycle.len()));
+            }
+            let samples = cycle
+                .iter()
+                .enumerate()
+                .map(|(j, s)| number(s, &format!("{at}.cycle[{j}]"), -1.0, 1.0).map(|s| s as f32))
+                .collect::<Result<Vec<f32>, String>>()?;
+            v.wave[w] = Wave::Cycle(samples);
+        }
+    }
+    if let Some(x) = obj.get("noise_click") {
+        v.noise_click = number(x, "noise_click", 0.0, 4.0)? as f32;
+    }
+    if let Some(x) = obj.get("combo") {
+        let entries = x.as_array().ok_or("`combo` is not an array")?;
+        if entries.len() != 2 {
+            return Err(format!("`combo` has {} entries: it has two, Vox Continental then Farfisa Compact", entries.len()));
+        }
+        for (i, e) in entries.iter().enumerate() {
+            v.combo[i] = combo(e, &format!("combo[{i}]"))?;
+        }
+    }
+    if let Some(x) = obj.get("out_of_range") {
+        v.out_of_range = match x.as_str() {
+            Some("extend") => OutOfRange::Extend,
+            Some("fold") => OutOfRange::Fold,
+            _ => return Err(format!("`out_of_range` is {x}: \"extend\" or \"fold\"")),
+        };
+    }
+    if let Some(x) = obj.get("compartment_crosstalk") {
+        v.compartment_crosstalk = number(x, "compartment_crosstalk", 0.0, 0.5)? as f32;
+    }
+    if let Some(x) = obj.get("perc_cancel_1ft") {
+        v.perc_cancel_1ft = x.as_bool().ok_or(format!("`perc_cancel_1ft` is {x}: true or false"))?;
+    }
+    // The two dB fields set parameters' defaults, so their ranges are the
+    // parameters' (src/params.rs).
+    if let Some(x) = obj.get("perc_normal_drawbar_drop_db") {
+        v.perc_normal_drawbar_drop_db = number(x, "perc_normal_drawbar_drop_db", -6.0, 0.0)? as f32;
+    }
+    if let Some(x) = obj.get("robbing_depth_db") {
+        v.robbing_depth_db = number(x, "robbing_depth_db", -12.0, 0.0)? as f32;
+    }
+    Ok(Model { id, name, voicing: v })
+}
+
+/// A string field of at most `max` bytes with no control characters, or
+/// `None` when the file leaves it out.
+fn text_field(obj: &Map<String, Value>, key: &str, max: usize) -> Result<Option<String>, String> {
+    let Some(x) = obj.get(key) else { return Ok(None) };
+    let s = x.as_str().ok_or(format!("`{key}` is not a string"))?;
+    if s.is_empty() || s.len() > max {
+        return Err(format!("`{key}` is {} bytes: 1 to {max}", s.len()));
+    }
+    if s.chars().any(char::is_control) && key != "notes" {
+        return Err(format!("`{key}` has a control character"));
+    }
+    Ok(Some(s.to_string()))
+}
+
+/// Refuse a member of `obj` not in `allowed`.
+fn only(obj: &Map<String, Value>, allowed: &[&str], at: &str) -> Result<(), String> {
+    match obj.keys().find(|k| !allowed.contains(&k.as_str())) {
+        Some(key) => Err(format!("`{at}` has an unknown field `{key}`")),
+        None => Ok(()),
+    }
+}
+
+/// A finite number in `min..=max`.
+fn number(x: &Value, at: &str, min: f64, max: f64) -> Result<f64, String> {
+    let n = x.as_f64().ok_or(format!("`{at}` is {x}, not a number"))?;
+    if !(min..=max).contains(&n) {
+        return Err(format!("`{at}` is {n}: {min} to {max}"));
+    }
+    Ok(n)
+}
+
+/// An array of exactly `N` numbers, each in `min..=max`.
+fn numbers<const N: usize>(x: &Value, at: &str, min: f64, max: f64) -> Result<[f32; N], String> {
+    let a = x.as_array().ok_or(format!("`{at}` is not an array"))?;
+    if a.len() != N {
+        return Err(format!("`{at}` has {} entries: it has {N}", a.len()));
+    }
+    let mut out = [0.0f32; N];
+    for (i, (o, n)) in out.iter_mut().zip(a).enumerate() {
+        *o = number(n, &format!("{at}[{i}]"), min, max)? as f32;
+    }
+    Ok(out)
+}
+
+/// One transistor voicing: every member stated.
+fn combo(x: &Value, at: &str) -> Result<ComboVoicing, String> {
+    let e = x.as_object().ok_or(format!("`{at}` is not an object"))?;
+    only(e, &["level", "pulse", "filter", "output"], at)?;
+    let get = |k: &str| e.get(k).ok_or(format!("`{at}` has no `{k}`"));
+    let f = get("filter")?.as_object().ok_or(format!("`{at}.filter` is not an object"))?;
+    let kind = f.get("type").and_then(Value::as_str).unwrap_or("");
+    let filter = if kind == "bypass" {
+        only(f, &["type"], &format!("{at}.filter"))?;
+        FilterShape::Bypass
+    } else {
+        only(f, &["type", "hz", "q"], &format!("{at}.filter"))?;
+        let hz = number(f.get("hz").unwrap_or(&Value::Null), &format!("{at}.filter.hz"), 20.0, 20000.0)?;
+        let q = number(f.get("q").unwrap_or(&Value::Null), &format!("{at}.filter.q"), 0.1, 20.0)?;
+        match kind {
+            "lowpass" => FilterShape::Lowpass { hz, q },
+            "highpass" => FilterShape::Highpass { hz, q },
+            "bandpass" => FilterShape::Bandpass { hz, q },
+            _ => return Err(format!("`{at}.filter.type` is {kind:?}: bypass, lowpass, highpass or bandpass")),
+        }
+    };
+    Ok(ComboVoicing {
+        level: numbers::<FOOTAGES>(get("level")?, &format!("{at}.level"), 0.0, 1.0)?,
+        pulse: numbers::<FOOTAGES>(get("pulse")?, &format!("{at}.pulse"), 0.01, 0.99)?,
+        filter,
+        output: number(get("output")?, &format!("{at}.output"), 0.0, 4.0)? as f32,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wheels::KEY_COUNT;
+
+    const MINIMAL: &str = r#"{"kind": "org.oscairn.organ/voicing", "version": 1, "id": "x.y", "name": "X"}"#;
+
+    /// `MINIMAL` with `extra` members added.
+    fn with(extra: &str) -> String {
+        format!("{}, {extra}}}", MINIMAL.trim_end_matches('}'))
+    }
+
+    #[test]
+    fn a_minimal_file_is_the_built_in_voicing() {
+        let m = parse(MINIMAL).unwrap();
+        let d = Voicing::default();
+        assert_eq!((m.id.as_str(), m.name.as_str()), ("x.y", "X"));
+        assert_eq!(m.voicing.key_taper, d.key_taper);
+        assert_eq!(m.voicing.robbing_depth_db, d.robbing_depth_db);
+        assert_eq!(m.voicing.perc_normal_drawbar_drop_db, d.perc_normal_drawbar_drop_db);
+    }
+
+    #[test]
+    fn every_field_reads() {
+        let taper = vec!["0.5"; KEY_COUNT].join(",");
+        let level = vec!["0.9"; WHEEL_COUNT].join(",");
+        let leak = vec!["0.01"; WHEEL_COUNT].join(",");
+        let combo = r#"{"level": [1, 1, 1, 1], "pulse": [0.5, 0.5, 0.5, 0.5], "filter": {"type": "bypass"}, "output": 0.2}"#;
+        let text = with(&format!(
+            r#""notes": "n", "wheel_level": [{level}], "leakage": [{leak}], "key_taper": [{taper}],
+            "wave": [{{"wheel": 2, "cycle": [0, 1, 0, -1]}}], "noise_click": 0.5,
+            "combo": [{combo}, {combo}], "out_of_range": "fold", "compartment_crosstalk": 0.01,
+            "perc_cancel_1ft": false, "perc_normal_drawbar_drop_db": -4.5, "robbing_depth_db": -6"#
+        ));
+        let v = parse(&text).unwrap().voicing;
+        assert_eq!(v.key_taper, [0.5; KEY_COUNT]);
+        assert_eq!(v.wheel_level, [0.9; WHEEL_COUNT]);
+        assert_eq!(v.leakage, [0.01; WHEEL_COUNT]);
+        assert!(matches!(&v.wave[1], Wave::Cycle(c) if c == &[0.0, 1.0, 0.0, -1.0]));
+        assert!(matches!(v.wave[0], Wave::Sine));
+        assert_eq!(v.noise_click, 0.5);
+        assert_eq!(v.combo[1].filter, FilterShape::Bypass);
+        assert_eq!(v.combo[1].output, 0.2);
+        assert_eq!(v.out_of_range, OutOfRange::Fold);
+        assert_eq!(v.compartment_crosstalk, 0.01);
+        assert!(!v.perc_cancel_1ft);
+        assert_eq!(v.perc_normal_drawbar_drop_db, -4.5);
+        assert_eq!(v.robbing_depth_db, -6.0);
+    }
+
+    #[test]
+    fn a_bad_file_is_refused_saying_why() {
+        let taper60 = vec!["1"; KEY_COUNT - 1].join(",");
+        let cases = [
+            ("[]".to_string(), "not a JSON object"),
+            ("{".to_string(), "not valid JSON"),
+            (MINIMAL.replace("org.oscairn.organ/voicing", "org.oscairn.va/model"), "not an organ voicing model"),
+            (MINIMAL.replace(r#""version": 1"#, r#""version": 2"#), "reads version 1"),
+            (MINIMAL.replace(r#", "id": "x.y""#, ""), "no `id`"),
+            (MINIMAL.replace("x.y", "x/y"), "has a character"),
+            (with(r#""colour": 1"#), "unknown field `colour`"),
+            (with(&format!(r#""key_taper": [{taper60}]"#)), "has 60 entries"),
+            (with(r#""robbing_depth_db": -13"#), "-12 to 0"),
+            (with(r#""perc_normal_drawbar_drop_db": 1"#), "-6 to 0"),
+            (with(r#""noise_click": "loud""#), "not a number"),
+            (with(r#""out_of_range": "wrap""#), "\"extend\" or \"fold\""),
+            (with(r#""perc_cancel_1ft": 1"#), "true or false"),
+            (with(r#""wave": [{"wheel": 92, "cycle": [0, 1]}]"#), "1 to 91"),
+            (with(r#""wave": [{"wheel": 3, "cycle": [0]}]"#), "2 to 4096"),
+            (with(r#""wave": [{"wheel": 3, "cycle": [0, 1]}, {"wheel": 3, "cycle": [0, 1]}]"#), "listed twice"),
+            (with(r#""combo": []"#), "has 0 entries"),
+        ];
+        for (text, want) in &cases {
+            match parse(text) {
+                Ok(_) => panic!("accepted: {text}"),
+                Err(e) => assert!(e.contains(want), "{text}: {e:?} does not say {want:?}"),
+            }
+        }
+        let control = r#"{"kind": "org.oscairn.organ/voicing", "version": 1, "id": "x.y", "name": "a\u0007b"}"#;
+        assert!(parse(control).err().unwrap().contains("control character"));
+        let big = format!("{}{}", MINIMAL, " ".repeat(MAX_FILE_BYTES));
+        assert!(parse(&big).err().unwrap().contains("larger than"));
+    }
+
+    #[test]
+    fn a_filter_frequency_past_nyquist_stays_stable() {
+        // A model may name 20 kHz; at 32 kHz that is past Nyquist.
+        let f = FilterShape::Lowpass { hz: 20000.0, q: 0.7 }.at(32000.0);
+        // A two-pole section is stable when |a2| < 1 and |a1| < 1 + a2.
+        assert!(f.a2.abs() < 1.0 && f.a1.abs() < 1.0 + f.a2, "{f:?}");
+    }
+}

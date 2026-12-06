@@ -86,7 +86,12 @@ impl Host {
 
     /// The same host at another sample rate.
     fn at(sr: f64) -> Self {
-        let p = unsafe { factory_create(&FACTORY, std::ptr::null(), PLUGIN_ID.as_ptr()) };
+        Self::with(std::ptr::null(), sr)
+    }
+
+    /// A plugin made with `host` (null: none) at `sr`.
+    fn with(host: *const clap_host, sr: f64) -> Self {
+        let p = unsafe { factory_create(&FACTORY, host, PLUGIN_ID.as_ptr()) };
         unsafe {
             assert!(plugin_init(p));
             assert!(plugin_activate(p, sr, 1, 4096));
@@ -612,4 +617,226 @@ fn the_percussion_settings_report_their_range_and_default_through_the_clap() {
     assert!(unsafe { params_text_to_value(p, id, text.as_ptr(), &mut out) });
     assert_eq!(out, -3.0);
     unsafe { plugin_destroy(p) };
+}
+
+/// What the plugin asked of a `Recorder` host.
+#[derive(Default)]
+struct Recorder {
+    rescans: Vec<clap_param_rescan_flags>,
+    callbacks: u32,
+    logs: Vec<String>,
+}
+
+unsafe fn recorder<'a>(host: *const clap_host) -> &'a mut Recorder {
+    &mut *((*host).host_data as *mut Recorder)
+}
+unsafe extern "C" fn rec_rescan(host: *const clap_host, flags: clap_param_rescan_flags) {
+    recorder(host).rescans.push(flags);
+}
+unsafe extern "C" fn rec_clear(_host: *const clap_host, _id: clap_id, _flags: clap_param_clear_flags) {}
+unsafe extern "C" fn rec_flush(_host: *const clap_host) {}
+unsafe extern "C" fn rec_log(host: *const clap_host, _severity: clap_log_severity, msg: *const c_char) {
+    recorder(host).logs.push(CStr::from_ptr(msg).to_string_lossy().into_owned());
+}
+unsafe extern "C" fn rec_callback(host: *const clap_host) {
+    recorder(host).callbacks += 1;
+}
+static REC_PARAMS: clap_host_params = clap_host_params { rescan: Some(rec_rescan), clear: Some(rec_clear), request_flush: Some(rec_flush) };
+static REC_LOG: clap_host_log = clap_host_log { log: Some(rec_log) };
+unsafe extern "C" fn rec_extension(_host: *const clap_host, id: *const c_char) -> *const c_void {
+    let id = CStr::from_ptr(id);
+    if id == CLAP_EXT_PARAMS {
+        &REC_PARAMS as *const clap_host_params as *const c_void
+    } else if id == CLAP_EXT_LOG {
+        &REC_LOG as *const clap_host_log as *const c_void
+    } else {
+        std::ptr::null()
+    }
+}
+
+/// A host with the params and log extensions that records into `rec`.
+fn recording_host(rec: &mut Recorder) -> Box<clap_host> {
+    Box::new(clap_host {
+        clap_version: CLAP_VERSION,
+        host_data: rec as *mut Recorder as *mut c_void,
+        name: c"test".as_ptr(),
+        vendor: c"".as_ptr(),
+        url: c"".as_ptr(),
+        version: c"".as_ptr(),
+        get_extension: Some(rec_extension),
+        request_restart: None,
+        request_process: None,
+        request_callback: Some(rec_callback),
+    })
+}
+
+/// A plugin with `host`, listing the models in `folder`.
+fn with_models(host: &clap_host, folder: &str) -> Host {
+    let h = Host::with(host, SR);
+    Instance::from_raw(h.p).list_models(&[std::path::PathBuf::from(folder)]);
+    h
+}
+
+fn value(h: &Host, id: usize) -> f64 {
+    let mut v = 0.0;
+    assert!(unsafe { params_get_value(h.p, id as clap_id, &mut v) });
+    v
+}
+
+fn default_of(h: &Host, id: usize) -> f64 {
+    let mut info = std::mem::MaybeUninit::<clap_param_info>::uninit();
+    assert!(unsafe { params_get_info(h.p, id as u32, info.as_mut_ptr()) });
+    unsafe { info.assume_init() }.default_value
+}
+
+/// The Tonewheel Model value of the model named `name`.
+fn model_index(h: &Host, name: &str) -> f64 {
+    let name = std::ffi::CString::new(name).unwrap();
+    let mut v = -1.0;
+    assert!(unsafe { params_text_to_value(h.p, TONEWHEEL_MODEL as clap_id, name.as_ptr(), &mut v) }, "{name:?} is not listed");
+    v
+}
+
+/// Choose model `index` as the host does: a parameter event in a block,
+/// then the main-thread callback it asked for.
+fn choose(h: &mut Host, index: f64) {
+    h.block(BLOCK, vec![param(TONEWHEEL_MODEL, index)]);
+    unsafe { plugin_on_main_thread(h.p) };
+}
+
+#[test]
+fn a_model_load_sets_its_parameter_defaults_and_asks_for_a_rescan() {
+    let mut rec = Recorder::default();
+    let host = recording_host(&mut rec);
+    let mut h = with_models(&host, "Voicings");
+    let names: Vec<&str> = Instance::from_raw(h.p).models.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(names, ["Default", "Hammond B-3", "Hammond C-3", "Hammond XK/SK", "setBfree"]);
+    let mut info = std::mem::MaybeUninit::<clap_param_info>::uninit();
+    assert!(unsafe { params_get_info(h.p, TONEWHEEL_MODEL as u32, info.as_mut_ptr()) });
+    assert_eq!(unsafe { info.assume_init() }.max_value, 4.0, "the host sees the instance's model count");
+    assert_eq!(value(&h, PERC_DROP), -3.0);
+
+    let setbfree = model_index(&h, "setBfree");
+    h.block(BLOCK, vec![param(TONEWHEEL_MODEL, setbfree)]);
+    assert_eq!(rec.callbacks, 1, "the audio thread asks for the main thread");
+    assert_eq!(value(&h, PERC_DROP), -3.0, "the model loads on the main thread, not in process");
+    unsafe { plugin_on_main_thread(h.p) };
+    let drop = (20.0 * 0.60512f64.log10()) as f32 as f64;
+    assert!((value(&h, PERC_DROP) - drop).abs() < 1e-6, "the drop is {}", value(&h, PERC_DROP));
+    assert!((default_of(&h, PERC_DROP) - drop).abs() < 1e-6);
+    assert_eq!((value(&h, ROBBING_DEPTH), default_of(&h, ROBBING_DEPTH)), (-9.0, -9.0));
+    assert_eq!(rec.rescans, [CLAP_PARAM_RESCAN_INFO | CLAP_PARAM_RESCAN_VALUES]);
+
+    // The Hammond XK/SK has no robbing.
+    let i = model_index(&h, "Hammond XK/SK");
+    choose(&mut h, i);
+    assert_eq!((value(&h, ROBBING_DEPTH), default_of(&h, ROBBING_DEPTH)), (0.0, 0.0));
+    assert_eq!(value(&h, PERC_DROP), -3.0);
+    assert_eq!(rec.rescans.len(), 2);
+    assert_eq!(value(&h, TONEWHEEL_MODEL), model_index(&h, "Hammond XK/SK"));
+}
+
+#[test]
+fn a_chosen_model_reaches_the_sound() {
+    // Key 36 with the 8' drawbar alone: the B-3's taper there is -7 dB.
+    let mut rec = Recorder::default();
+    let host = recording_host(&mut rec);
+    let mut h = with_models(&host, "Voicings");
+    let mut evs = drawbars("008000000");
+    evs.push(param(KEY_CLICK, 0.0));
+    h.run(0.05, evs);
+    let built_in = rms(win(&h.run(0.5, vec![on(36, 0)]), 0.2, 0.5));
+    let i = model_index(&h, "Hammond B-3");
+    choose(&mut h, i);
+    let b3 = rms(win(&h.run(0.5, Vec::new()), 0.2, 0.5));
+    let change = db(b3 / built_in);
+    // -7 dB of taper; the compartment crosstalk takes 0.09 dB more.
+    assert!((change + 7.09).abs() < 0.1, "the B-3 changed key 36 by {change} dB");
+}
+
+/// The state the plugin saves.
+fn save_state(h: &Host) -> Vec<u8> {
+    unsafe extern "C" fn write(s: *const clap_ostream, buf: *const c_void, n: u64) -> i64 {
+        let out = &mut *((*s).ctx as *mut Vec<u8>);
+        out.extend_from_slice(std::slice::from_raw_parts(buf as *const u8, n as usize));
+        n as i64
+    }
+    let mut out = Vec::new();
+    let stream = clap_ostream { ctx: &mut out as *mut Vec<u8> as *mut c_void, write: Some(write) };
+    assert!(unsafe { state_save(h.p, &stream) });
+    out
+}
+
+/// Load `bytes` as the plugin's state.
+fn load_state(h: &Host, bytes: &[u8]) -> bool {
+    unsafe extern "C" fn read(s: *const clap_istream, buf: *mut c_void, n: u64) -> i64 {
+        let src = &mut *((*s).ctx as *mut &[u8]);
+        let k = (n as usize).min(src.len());
+        std::ptr::copy_nonoverlapping(src.as_ptr(), buf as *mut u8, k);
+        *src = &src[k..];
+        k as i64
+    }
+    let mut src = bytes;
+    let stream = clap_istream { ctx: &mut src as *mut &[u8] as *mut c_void, read: Some(read) };
+    unsafe { state_load(h.p, &stream) }
+}
+
+#[test]
+fn a_saved_edit_survives_a_reload_and_the_model_comes_back() {
+    let mut rec = Recorder::default();
+    let host = recording_host(&mut rec);
+    let mut h = with_models(&host, "Voicings");
+    let i = model_index(&h, "setBfree");
+    choose(&mut h, i);
+    h.block(BLOCK, vec![param(PERC_DROP, -1.0), param(PERC_CANCEL, 0.0)]);
+    let saved = save_state(&h);
+
+    let mut rec2 = Recorder::default();
+    let host2 = recording_host(&mut rec2);
+    let h2 = with_models(&host2, "Voicings");
+    assert!(load_state(&h2, &saved));
+    // The edited values, not the model's defaults; the model's defaults as defaults.
+    assert_eq!((value(&h2, PERC_DROP), value(&h2, PERC_CANCEL)), (-1.0, 0.0));
+    assert!((default_of(&h2, PERC_DROP) + 4.36317).abs() < 1e-5);
+    assert_eq!(default_of(&h2, PERC_CANCEL), 1.0);
+    assert_eq!(value(&h2, TONEWHEEL_MODEL), model_index(&h2, "setBfree"));
+    assert_eq!(rec2.rescans, [CLAP_PARAM_RESCAN_INFO | CLAP_PARAM_RESCAN_VALUES]);
+
+    // A state naming a model this device lacks plays the built-in model,
+    // keeps its values and says so.
+    let mut missing = saved[..saved.len() - "org.oscairn.organ.setbfree".len() - 4].to_vec();
+    let id = b"com.example.organ.missing";
+    missing.extend((id.len() as u32).to_le_bytes());
+    missing.extend(id);
+    assert!(load_state(&h2, &missing));
+    assert_eq!(value(&h2, TONEWHEEL_MODEL), 0.0);
+    assert_eq!(value(&h2, PERC_DROP), -1.0);
+    assert!(rec2.logs.iter().any(|l| l.contains("com.example.organ.missing")), "{:?}", rec2.logs);
+}
+
+#[test]
+fn a_bad_model_file_is_refused() {
+    let dir = std::env::temp_dir().join(format!("organ-models-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let good = dir.join("a-good.json");
+    std::fs::copy("Voicings/hammond-b3.json", &good).unwrap();
+    std::fs::write(dir.join("b-range.json"), r#"{"kind": "org.oscairn.organ/voicing", "version": 1, "id": "x", "name": "X", "robbing_depth_db": -20}"#).unwrap();
+    std::fs::write(dir.join("c-broken.json"), "{").unwrap();
+
+    let mut rec = Recorder::default();
+    let host = recording_host(&mut rec);
+    let mut h = with_models(&host, dir.to_str().unwrap());
+    let names: Vec<&str> = Instance::from_raw(h.p).models.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(names, ["Default", "Hammond B-3"]);
+    assert!(rec.logs.iter().any(|l| l.contains("b-range.json") && l.contains("-12 to 0")), "{:?}", rec.logs);
+    assert!(rec.logs.iter().any(|l| l.contains("c-broken.json") && l.contains("not valid JSON")), "{:?}", rec.logs);
+
+    // A file that goes bad after it was listed is refused when chosen: the
+    // loaded model and every value stay.
+    std::fs::write(&good, "{}").unwrap();
+    choose(&mut h, 1.0);
+    assert_eq!(value(&h, TONEWHEEL_MODEL), 0.0);
+    assert_eq!(value(&h, PERC_DROP), -3.0);
+    assert!(rec.logs.last().unwrap().contains("refused"), "{:?}", rec.logs);
+    std::fs::remove_dir_all(&dir).unwrap();
 }

@@ -62,17 +62,24 @@ when either drifts from the code.
   at the start of the block.
 - **Parameters.** All sound-relevant settings are CLAP parameters: nine
   drawbars (0-8 steps), percussion enable, harmonic, decay, level, trigger and
-  source, vibrato mode, volume, key click, generator type and voicing.
+  source, vibrato mode, volume, key click, generator type and voicing, and
+  the rest in [docs/parameters.md](docs/parameters.md).
   `text_to_value` parses the same text `value_to_text` writes.
-- **State.** A versioned, fixed-size, little-endian byte format (`ORG1`,
-  version 4, one `u32` per parameter), saved and loaded through `clap.state`.
+- **Voicing models.** Data files (`org.oscairn.organ/voicing`, in `Voicings/`
+  and installed as asset libraries), chosen by the Tonewheel Model parameter
+  and swapped into the engine while keys sound; see
+  [docs/models.md](docs/models.md).
+- **State.** A versioned, little-endian byte format (`ORG1`, version 8, one
+  `u32` per parameter and the voicing model's id), saved and loaded through
+  `clap.state`; older versions load as [docs/parameters.md](docs/parameters.md)
+  describes.
   A version 1 state (no percussion source), version 2 state (no Key Click) or
   version 3 state (no generator type or voicing) loads with what it lacks at
   its default. Every value is clamped on load. Parameter ids never move: the
   percussion source, added later, is id 16, Key Click id 17, the generator
   type id 18 and the transistor generator's voicing id 19.
 - **Real-time safe.** `process` does no allocation, no locks and no file
-  access; the scanner's wavetable, the wheel and percussion oscillators and
+  access (a voicing model is read and prepared on the main thread); the scanner's wavetable, the wheel and percussion oscillators and
   the tap table are filled in `activate`.
 - **CLAP plugin.** `cdylib` exporting `clap_entry`, with the params, state,
   audio-ports, note-ports, tail and render extensions, parameter flush output
@@ -105,7 +112,8 @@ The architecture is real; the historical numbers behind it are not all in.
   per-wheel leakage and the per-key taper as data tables, all uniform for now.
   They are the replaceable voicing model.
 - **Not done:** the rotary speaker (no Doppler, no horn/drum, no
-  acceleration); no `oscairn.*` extensions (UI hints, memory, voice budget),
+  acceleration); no `oscairn.*` extensions but `oscairn.assets`' `library_root`
+  for the voicing models (no UI hints, memory, voice budget),
   no GUI, no preset discovery; no oversampling (the wheels are pure sines,
   the highest at 5.9 kHz); the B-3's complex-tone wheels 1-12 (oscairn/organ#2)
   have no sourced waveform, so the voicing stays uniform.

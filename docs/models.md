@@ -6,7 +6,8 @@ the wheel waveforms, the key clicks, the compartment crosstalk, the
 transistor generator's tabs and filter, and the defaults of the parameters an
 instrument sets (percussion 1' cancel, percussion drawbar drop, loudness
 robbing, out of range). In the code it is the `Voicing` struct in
-`src/voicing.rs`. The engine reads it at `Engine::activate` (`src/dsp.rs`).
+`src/voicing.rs`. The engine prepares it at `Engine::activate` (`src/dsp.rs`)
+and takes a new one while keys sound with `Engine::take_voicing`.
 
 The parameters are in [parameters.md](parameters.md). The rotary speaker is a
 separate effect and is not covered here; see
@@ -24,11 +25,9 @@ The one model in the code is the **built-in** model, `Voicing::default()`,
 id `org.oscairn.organ.default`, name `Default`: what the organ plays with no
 file at all, and the value of every field a file leaves out.
 
-Not built yet on `main`: choosing a model from the plugin. `plugin_activate`
-in `src/clap.rs` still activates the engine with the built-in model, and no
-parameter takes a default from a model. That is the next step of
-oscairn/organ#2; this file will gain the sections on installing and selecting
-a model with it.
+The plugin lists the built-in model and every model file it finds
+([Installing](#installing)); the Tonewheel Model parameter chooses one
+([Selecting](#selecting)).
 
 ## The file format
 
@@ -99,7 +98,8 @@ from `Voicing::default()` or `ComboVoicing::default()`.
 "Hidden" means the field is model-only: no CLAP parameter exposes it. A field
 marked with a parameter is the model's counterpart of that parameter: a model
 gives that parameter its default. "Read" says whether the engine reads the
-field on `main`. The file member of each field has the field's name; its range
+field on `main`; "as the parameter's default" means it reaches the sound
+through its parameter. The file member of each field has the field's name; its range
 in a file is in [the file format](#the-file-format) above.
 
 Wheels are numbered 1 to 91 (C1 to F#8) and indexed 0 to 90. Keys of the manual
@@ -117,11 +117,11 @@ are indexed 0 to 60 (MIDI 36 to 96). Linear gains are plain multipliers.
 | `Voicing.sample_click` | `f32` | 0.0 | yes | hidden | linear gain; 0.0 is no sampled click | Level of the recorded key clicks from `clicks`, on the same Key Click level. Not in the file format: a file cannot carry clicks yet (they come as OSP sample references), and without clicks the level changes nothing. |
 | `Voicing.clicks` | `Option<&'a dyn ClickBank>` | none | yes | hidden | a bank with one key-on and one key-off clip per MIDI key, any sample rate | The recorded key-on and key-off clips (`ClickBank`; `MemoryClickBank` is the in-memory one). They are resampled to the host rate at `activate`. A key without a clip has no sampled click. At most 16 sampled clicks sound at once; a seventeenth steals the oldest. Not in the file format yet (see `sample_click`). |
 | `Voicing.combo` | `[ComboVoicing; 2]` | `[vox_continental(), farfisa_compact()]` | yes | hidden (the Voicing parameter picks the entry) | two entries | The transistor generator's two voicings. Index 0 is `Vox Continental`, index 1 `Farfisa Compact`. See `ComboVoicing` below. |
-| `Voicing.out_of_range` | `OutOfRange` | Extend | at `activate` only | Out of Range (20) | `Extend` or `Fold`; file: `"extend"` or `"fold"` | What the tonewheel generator plays for a key outside C2-C7. The Out of Range parameter replaces this on the first render, so the model's value has no lasting effect until a model load sets the parameter's default from it (oscairn/organ#2, the selection step). |
+| `Voicing.out_of_range` | `OutOfRange` | Extend | as the parameter's default | Out of Range (20) | `Extend` or `Fold`; file: `"extend"` or `"fold"` | What the tonewheel generator plays for a key outside C2-C7. A model load sets the parameter to it and makes it the default; the engine plays the parameter. |
 | `Voicing.compartment_crosstalk` | `f32` | 0.0 | yes | hidden | fraction of the partner wheel mixed in; 0.01 is -40 dB; 0.0 is off | Each wheel sounds at (1 - level) of its own gain plus level of its compartment partner's gain (`WHEEL_PAIR`, src/wheels.rs). Wheels 37-41 have no partner. |
-| `Voicing.perc_cancel_1ft` | `bool` | true | not yet | Percussion 1' Cancel (22) | true or false | Whether percussion silences the 1' drawbar. The engine reads the parameter; the selection step makes this the parameter's default. Source of the default: Hammond's manuals (XK-2 p.31, B-3/C-3/RT-3). |
-| `Voicing.perc_normal_drawbar_drop_db` | `f32` | -3.0 | not yet | Percussion Drawbar Drop (23) | dB, -6 to 0; 0 is none | How far percussion at Normal lowers the drawbars. The engine reads the parameter; the selection step makes this the parameter's default. Source of the default: the XK-2's Percussion Drawbar Level, -3 dB (XK-2 manual p.32). |
-| `Voicing.robbing_depth_db` | `f32` | -9.0 | not yet | Robbing Depth (21) | dB, -12 to 0; 0 is no robbing | The depth of the robbing curve. The engine reads the parameter; the selection step makes this the parameter's default. Source of the default: setBfree's key compression table, 0 to -9 dB (src/tonegen.c:1871-1916). |
+| `Voicing.perc_cancel_1ft` | `bool` | true | as the parameter's default | Percussion 1' Cancel (22) | true or false | Whether percussion silences the 1' drawbar. A model load sets the parameter to it and makes it the default; the engine plays the parameter. Source of the default: Hammond's manuals (XK-2 p.31, B-3/C-3/RT-3). |
+| `Voicing.perc_normal_drawbar_drop_db` | `f32` | -3.0 | as the parameter's default | Percussion Drawbar Drop (23) | dB, -6 to 0; 0 is none | How far percussion at Normal lowers the drawbars. A model load sets the parameter to it and makes it the default; the engine plays the parameter. Source of the default: the XK-2's Percussion Drawbar Level, -3 dB (XK-2 manual p.32). |
+| `Voicing.robbing_depth_db` | `f32` | -9.0 | as the parameter's default | Robbing Depth (21) | dB, -12 to 0; 0 is no robbing | The depth of the robbing curve. A model load sets the parameter to it and makes it the default; the engine plays the parameter. Source of the default: setBfree's key compression table, 0 to -9 dB (src/tonegen.c:1871-1916). |
 
 ### `ComboVoicing` (the transistor generator)
 
@@ -287,13 +287,75 @@ where `my-voicings/` holds the `.json` files (any other file in it is left
 out). A device holds one version of a library at a time, so all of your own
 models go in that one library.
 
+## Installing
+
+The organ looks for model files when an instance starts (`plugin_init`), so a
+model installed while an instance is open shows up in instances made after
+it. It reads every `.json` file in these folders, in this order, in file-name
+order within each:
+
+- **Under Oscairn** (a host with the `oscairn.assets` extension, draft 2 or
+  later): the `Voicings` folder of the asset library
+  `org.oscairn.organ.voicings` (the organ's own, version 1.0.0 or later) and of
+  `org.oscairn.organ.user-voicings` (yours), each when it is installed. Install
+  a package made with `tools/voicings-package.sh` from the Library (Install...,
+  File), like any asset package.
+- **Under any other CLAP host:** the folder `Oscairn Organ/Voicings` beside the
+  plugin file (in the folder that holds the `.clap`). Copy the `.json` files
+  there.
+
+A file the reader refuses, or whose id an earlier file or the built-in model
+already has, is left out, and the reason goes to the host's log (stderr
+without one). At most 64 models are listed, the built-in one included.
+
+## Selecting
+
+The **Tonewheel Model** parameter (id 24, on the Voicing page while the
+tonewheel generator plays) lists the built-in model, `Default`, then the
+models found. Choosing one:
+
+1. Where the value arrives (`process` on the audio thread, or `flush`) only
+   the request is recorded, and the host is asked for a main-thread callback.
+2. On the main thread the file is read and checked again (a file changed into
+   something bad since it was listed is refused, logged, and the parameter goes
+   back to the model that is loaded), and an engine is prepared with it at the
+   current sample rate.
+3. Out of Range, Robbing Depth, Percussion 1' Cancel and Percussion Drawbar
+   Drop are set to the model's values and take them as their defaults, and the
+   host is asked to read the parameters' info and values again
+   (`CLAP_PARAM_RESCAN_INFO | CLAP_PARAM_RESCAN_VALUES`).
+4. At the start of the next block the audio thread takes the prepared voicing
+   into its engine (`VoicingSwap`, `Engine::take_voicing`): atomics only, no
+   lock and no allocation. Held and releasing keys go on sounding at their
+   phases, with the new model's levels from that sample. The level steps, as
+   for a drawbar move; there is no glide. The stated bound, checked by
+   `tests/model_switch.rs` on a held chord switched between the B-3 and
+   setBfree models both ways: the step at the switch is no larger than the new
+   model's own largest sample-to-sample step plus the largest difference
+   between the two models' outputs. A wheel that changes between a sine and a
+   table keeps its phase. A sampled click still sounding stops.
+
+The parameter's value is an index into this instance's list, which depends on
+what is installed; automation of it is only meaningful on the same install.
+Saved states store the model's id instead (below).
+
 ## Compatibility of saved states
 
-Parameter state is what exists. `ORG1` state versions 1 to 6 load, with every
-parameter they lack at its default (`src/state.rs`): version 1 lacks Percussion
-Source (id 16) and everything after, version 2 lacks Key Click (17) and after,
-version 3 lacks Generator Type (18) and Voicing (19), version 4 lacks Out of
-Range (20) and after, version 5 lacks Robbing Depth (21) and after, version 6
-lacks Percussion 1' Cancel (22) and Percussion Drawbar Drop (23). Version 7 is
-the current one. An unknown version or a bad magic fails to load. A model is not
-part of the state.
+A state saves the parameters and the loaded model's id. Loading it keeps
+every value it saved, an edited one included: the model gives the defaults,
+not the values. A state naming a model this device does not have plays the
+built-in model with the state's values, and the host's log says which model
+was missing.
+
+`ORG1` state versions 1 to 7 load, with every parameter they lack at its
+default (`src/state.rs`): version 1 lacks Percussion Source (id 16) and
+everything after, version 2 lacks Key Click (17) and after, version 3 lacks
+Generator Type (18) and Voicing (19), version 4 lacks Out of Range (20) and
+after, version 5 lacks Robbing Depth (21) and after, version 6 lacks Percussion
+1' Cancel (22) and after, and version 7 lacks Tonewheel Model (24) and the
+model's id, so it plays the built-in model. Version 8 is the current one. An
+unknown version, a bad magic or a bad id (longer than 128 bytes, or not UTF-8)
+fails to load.
+
+A model file written before a member existed loads with that member at the
+built-in model's value.

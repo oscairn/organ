@@ -10,10 +10,11 @@
 //! field existed still loads.
 
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
+use crate::params::{clamp_raw, INFO, MAX_MODELS, OUT_OF_RANGE, PARAM_COUNT, PERC_CANCEL, PERC_DROP, ROBBING_DEPTH};
 use crate::voicing::{ComboVoicing, FilterShape, Voicing, Wave, FOOTAGES};
 use crate::wheels::{OutOfRange, WHEEL_COUNT};
 
@@ -53,6 +54,21 @@ pub const BUILT_IN_ID: &str = "org.oscairn.organ.default";
 /// Its name.
 pub const BUILT_IN_NAME: &str = "Default";
 
+/// The parameters a model gives a default to, one per field: Out of Range,
+/// Robbing Depth, Percussion 1' Cancel and Percussion Drawbar Drop.
+pub const MODEL_PARAMETERS: [usize; 4] = [OUT_OF_RANGE, ROBBING_DEPTH, PERC_CANCEL, PERC_DROP];
+
+/// Every parameter's default under `voicing`: the parameter table's, with the
+/// four of `MODEL_PARAMETERS` from the voicing's fields.
+pub fn parameter_defaults(voicing: &Voicing) -> [u32; PARAM_COUNT] {
+    let mut d = INFO.map(|info| info.default);
+    d[OUT_OF_RANGE] = (voicing.out_of_range == OutOfRange::Fold) as u32;
+    d[ROBBING_DEPTH] = clamp_raw(ROBBING_DEPTH, voicing.robbing_depth_db as f64);
+    d[PERC_CANCEL] = voicing.perc_cancel_1ft as u32;
+    d[PERC_DROP] = clamp_raw(PERC_DROP, voicing.perc_normal_drawbar_drop_db as f64);
+    d
+}
+
 /// A model read from a file: its id and name, and the voicing the engine uses.
 pub struct Model {
     pub id: String,
@@ -65,6 +81,42 @@ impl Model {
     pub fn built_in() -> Model {
         Model { id: BUILT_IN_ID.into(), name: BUILT_IN_NAME.into(), voicing: Voicing::default() }
     }
+}
+
+/// One model an instance lists: the built-in one (no path) or a file's.
+pub struct Listed {
+    pub id: String,
+    pub name: String,
+    pub path: Option<PathBuf>,
+}
+
+/// The models in `folders`: the built-in one first, then each folder's
+/// `.json` files in file-name order, the folders in the order given, at most
+/// `MAX_MODELS` in all. A file the reader refuses, or whose id an earlier
+/// model has, is left out and its reason pushed to `refused`. A folder that
+/// does not exist is skipped.
+pub fn list(folders: &[PathBuf], refused: &mut Vec<String>) -> Vec<Listed> {
+    let mut out = vec![Listed { id: BUILT_IN_ID.into(), name: BUILT_IN_NAME.into(), path: None }];
+    for folder in folders {
+        let Ok(entries) = std::fs::read_dir(folder) else { continue };
+        let mut files: Vec<PathBuf> =
+            entries.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "json")).collect();
+        files.sort();
+        for path in files {
+            if out.len() == MAX_MODELS {
+                refused.push(format!("{}: more than {MAX_MODELS} voicing models; this one and any after it are left out", path.display()));
+                return out;
+            }
+            match read(&path) {
+                Ok(m) if out.iter().any(|l| l.id == m.id) => {
+                    refused.push(format!("{}: id {} is already another model's; the first one is kept", path.display(), m.id))
+                }
+                Ok(m) => out.push(Listed { id: m.id, name: m.name, path: Some(path) }),
+                Err(e) => refused.push(e),
+            }
+        }
+    }
+    out
 }
 
 /// Read and check the model file at `path`. The error names the file and
@@ -336,6 +388,17 @@ mod tests {
         assert!(parse(control).err().unwrap().contains("control character"));
         let big = format!("{}{}", MINIMAL, " ".repeat(MAX_FILE_BYTES));
         assert!(parse(&big).err().unwrap().contains("larger than"));
+    }
+
+    #[test]
+    fn the_built_in_model_gives_the_parameter_table_its_defaults() {
+        // The parameter table's defaults are the built-in model's, so a fresh
+        // instance and one that loaded the built-in model agree.
+        assert_eq!(parameter_defaults(&Voicing::default()), INFO.map(|i| i.default));
+        let m = parse(&with(r#""out_of_range": "fold", "perc_cancel_1ft": false, "robbing_depth_db": 0, "perc_normal_drawbar_drop_db": -4.5"#)).unwrap();
+        let d = parameter_defaults(&m.voicing);
+        assert_eq!((d[OUT_OF_RANGE], d[PERC_CANCEL], d[ROBBING_DEPTH]), (1, 0, 0));
+        assert_eq!(d[PERC_DROP], (-4_500_000i32) as u32);
     }
 
     #[test]

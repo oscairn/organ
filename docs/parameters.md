@@ -1,6 +1,6 @@
 # Parameters
 
-The organ (`org.oscairn.organ`) has 24 CLAP parameters. This file lists every
+The organ (`org.oscairn.organ`) has 25 CLAP parameters. This file lists every
 one. The table is checked against the code by `tests/docs.rs`: the ids, names,
 minimums, maximums, defaults, stepped flags and layout pages must match
 `src/params.rs` (`INFO`) and `Layouts/organ.json` and `Layouts/organ-compact.json`.
@@ -20,15 +20,18 @@ saved states point at it. New parameters go at the end.
   700000, Robbing Depth -9 dB is `(-9_000_000i32) as u32`). Every write goes
   through `clamp_raw`, which clamps to the range and rounds a stepped value, so
   a value outside the table cannot reach the engine.
-- The saved state is `ORG1`, a version and one `u32` per parameter
-  (`src/state.rs`). The current version is 7. A state from version 1 to 6 has
-  fewer parameters; the ones it lacks load at their defaults below. A state with
-  any other version, or a bad magic, fails to load.
+- The saved state is `ORG1`, a version, one `u32` per parameter and the
+  voicing model's id (`src/state.rs`). The current version is 8. A state from
+  version 1 to 7 has fewer parameters and no model; the parameters it lacks load
+  at their defaults below and it plays the built-in model. A state with any other
+  version, a bad magic or a bad id fails to load. Loading a state keeps its
+  values: the saved model gives the defaults, not the values.
 - Value text: `value_to_text` and `text_to_value` use the labels in the table for
   the choice parameters (text is matched without regard to case), `70%` for
   Volume, `Off`, `V1`..`V3`, `C1`..`C3` and `Pitch` for Vibrato/Chorus, and
-  `-9.0 dB` for the two dB parameters. A drawbar, Percussion and Key Click show
-  the plain number.
+  `-9.0 dB` for the two dB parameters, and the model's name for Tonewheel Model
+  (its name or its id is matched as text). A drawbar, Percussion and Key Click
+  show the plain number.
 
 ## Layout pages
 
@@ -38,7 +41,7 @@ Both layout files (`Layouts/organ.json`, full screen, and
 | Page id | Title | Holds |
 | --- | --- | --- |
 | `main` | Organ | the drawbars, percussion switches, generator, vibrato/chorus, key click, volume |
-| `voicing` | Voicing | generator, transistor voicing, out of range, key click |
+| `voicing` | Voicing | generator, transistor voicing, out of range, tonewheel model, key click |
 | `percussion` | Percussion | robbing depth, 1' cancel, drawbar drop |
 
 Most controls on a page are shown only for one generator (Generator Type 0 is
@@ -46,10 +49,9 @@ the tonewheel, 1 the transistor). The "Shown for" notes are in the table.
 
 ## The table
 
-"Model default" says whether a loaded voicing model sets the parameter's
-default. On `main` no model is loaded at all: the plugin activates its engine
-with `Voicing::default()` (`plugin_activate`, `src/clap.rs`) and no parameter
-takes a default from a model. See [models.md](models.md).
+"Model default" says whether the loaded voicing model sets the parameter's
+default. The Default column is the built-in model's, which a fresh instance
+has. See [models.md](models.md).
 
 | Id | Name | Min | Max | Default | Stepped | Unit / value labels | Pages | Model default | What it does |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -73,14 +75,15 @@ takes a default from a model. See [models.md](models.md).
 | 17 | Key Click | 0 | 10 | 3 | yes | steps 0 (off) to 10 | main, voicing | No | Level of the key-on and key-off click, as a fraction of 10, times the share of the drawbars that are out (no click with every drawbar at 0). 10 with every drawbar out is the full click; 3 is about 20 dB under the tone's peak at 888000000. The default is a judgment call, no measured click level was found. The voicing's `noise_click` and `sample_click` scale the clicks on top of this. Tonewheel only. |
 | 18 | Generator Type | 0 | 1 | 0 | yes | 0 `Tonewheel`, 1 `Transistor` | main, voicing | No | Which generator plays: the tonewheel generator (ninety-one wheels, percussion, key click, robbing) or the transistor (combo) generator (phase-locked divided squares through a filter, drawbars 16', 8', 4', 2' as footage tabs, no percussion, no key click, no robbing). A state saved before this parameter existed loads as tonewheel. |
 | 19 | Voicing | 0 | 1 | 0 | yes | 0 `Vox Continental`, 1 `Farfisa Compact` | main, voicing | No | The transistor generator's voicing: footage levels, pulse widths and filter (`ComboVoicing`, see [models.md](models.md)). Shown for the transistor generator. This is not the voicing model; it picks one of the two `Voicing.combo` entries. |
-| 20 | Out of Range | 0 | 1 | 0 | yes | 0 `Extend`, 1 `Fold` | voicing | No (see below) | What a key outside the manual (C2-C7) plays. `Extend` goes on past the generator's ends with extra wheels built like the nearest real wheel of the same pitch class; `Fold` plays the nearest octave of the manual. Shown for the tonewheel generator; the transistor generator always folds. |
-| 21 | Robbing Depth | -12 | 0 | -9 | no | dB, shown as `-9.0 dB` | percussion | No (see below) | Loudness robbing: the output gain falls as more keys are held. The curve is setBfree's key compression (0 dB at 0-1 keys, -1.16 dB at 2, about -5 dB at 10, then linear to -9 dB at 127); this parameter scales the whole curve by depth / -9, so -9 is the curve as setBfree has it, -12 is a third deeper and 0 is off. Tonewheel only. A state from before this parameter existed loads at -9. |
-| 22 | Percussion 1' Cancel | 0 | 1 | 1 | yes | 0 `Off`, 1 `On` | percussion | No (see below) | With On, the 1' drawbar is silent on every key while Percussion is on, as on a B-3. With Off it sounds. A state from before this parameter existed loads On. |
-| 23 | Percussion Drawbar Drop | -6 | 0 | -3 | no | dB, shown as `-3.0 dB` | percussion | No (see below) | How far every drawbar drops while Percussion is on at level `Normal`, in dB. Percussion's own level is untouched; at `Soft` the drawbars are not lowered. 0 is no drop. A state from before this parameter existed loads at -3. |
+| 20 | Out of Range | 0 | 1 | 0 | yes | 0 `Extend`, 1 `Fold` | voicing | Yes (`out_of_range`) | What a key outside the manual (C2-C7) plays. `Extend` goes on past the generator's ends with extra wheels built like the nearest real wheel of the same pitch class; `Fold` plays the nearest octave of the manual. Shown for the tonewheel generator; the transistor generator always folds. |
+| 21 | Robbing Depth | -12 | 0 | -9 | no | dB, shown as `-9.0 dB` | percussion | Yes (`robbing_depth_db`) | Loudness robbing: the output gain falls as more keys are held. The curve is setBfree's key compression (0 dB at 0-1 keys, -1.16 dB at 2, about -5 dB at 10, then linear to -9 dB at 127); this parameter scales the whole curve by depth / -9, so -9 is the curve as setBfree has it, -12 is a third deeper and 0 is off. Tonewheel only. A state from before this parameter existed loads at -9. |
+| 22 | Percussion 1' Cancel | 0 | 1 | 1 | yes | 0 `Off`, 1 `On` | percussion | Yes (`perc_cancel_1ft`) | With On, the 1' drawbar is silent on every key while Percussion is on, as on a B-3. With Off it sounds. A state from before this parameter existed loads On. |
+| 23 | Percussion Drawbar Drop | -6 | 0 | -3 | no | dB, shown as `-3.0 dB` | percussion | Yes (`perc_normal_drawbar_drop_db`) | How far every drawbar drops while Percussion is on at level `Normal`, in dB. Percussion's own level is untouched; at `Soft` the drawbars are not lowered. 0 is no drop. A state from before this parameter existed loads at -3. |
+| 24 | Tonewheel Model | 0 | 63 | 0 | yes | the model's name; 0 is `Default`, the built-in model | voicing | No | The voicing model the tonewheel generator plays ([models.md](models.md)): an index into the models this instance lists, the built-in one first. The host sees a maximum of the instance's model count less one (63 is the most, `MAX_MODELS`). Choosing one loads it on the main thread and swaps it into the engine while keys sound; Out of Range, Robbing Depth, Percussion 1' Cancel and Percussion Drawbar Drop are set to the model's values and take them as their defaults. The index depends on what is installed, so a saved state stores the model's id, not the index. Shown for the tonewheel generator. |
 
 ## Parameters that have a model field
 
-Four parameters have a field of the same meaning in the voicing model
+Four parameters take their default from the loaded voicing model
 (`Voicing`, `src/voicing.rs`):
 
 | Parameter | Model field |
@@ -90,12 +93,10 @@ Four parameters have a field of the same meaning in the voicing model
 | Percussion 1' Cancel (22) | `perc_cancel_1ft` |
 | Percussion Drawbar Drop (23) | `perc_normal_drawbar_drop_db` |
 
-The model's values for Robbing Depth, 1' Cancel and Drawbar Drop are **not read
-by the engine on `main`**: the engine reads only the parameters. The shipped
-model files (`Voicings/`) record what each instrument would set, so that a
-model can set the parameter's default when the plugin selects it
-(oscairn/organ#2), but nothing does that yet. The built-in model's values are
-these parameters' defaults. `out_of_range` is read once at
-`activate` and then replaced by the parameter's value on the first render.
-Key Click (17) has no model field for its level; the model scales the click
-with `noise_click` and `sample_click`.
+When a model is chosen (Tonewheel Model), these four are set to the model's
+values, their defaults become the model's, and the plugin asks the host to read
+the parameters' info and values again (`CLAP_PARAM_RESCAN_INFO |
+CLAP_PARAM_RESCAN_VALUES`). When a state is loaded, its values stay and only the
+defaults move to its model's. The engine reads the parameters, never the model
+fields, so an edited value is what plays. Key Click (17) has no model field for
+its level; the model scales the click with `noise_click`.

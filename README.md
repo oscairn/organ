@@ -67,8 +67,9 @@ when either drifts from the code.
   `text_to_value` parses the same text `value_to_text` writes.
 - **Voicing models.** Data files (`org.oscairn.organ/voicing`, in `Voicings/`
   and installed as asset libraries), chosen by the Tonewheel Model parameter
-  and swapped into the engine while keys sound; see
-  [docs/models.md](docs/models.md).
+  and swapped into the engine while keys sound; the five shipped models are
+  the Hammond B-3, the Hammond C-3, the Hammond XK/SK, setBfree and the
+  Roland VTW; see [docs/models.md](docs/models.md).
 - **State.** A versioned, little-endian byte format (`ORG1`, version 8, one
   `u32` per parameter and the voicing model's id), saved and loaded through
   `clap.state`; older versions load as [docs/parameters.md](docs/parameters.md)
@@ -109,14 +110,15 @@ The architecture is real; the historical numbers behind it are not all in.
 - **TODO(historical):** the scanner rate (6.9 Hz), the V1-V3 sweep depths and
   the C1-C3 mixes are placeholders.
 - **TODO(historical):** `src/voicing.rs` holds the per-wheel level, the
-  per-wheel leakage and the per-key taper as data tables, all uniform for now.
-  They are the replaceable voicing model.
+  per-wheel leakage and the per-key taper as data tables, uniform in the
+  built-in model; the shipped B-3 and C-3 files set a key taper and the
+  Roland VTW file sets a wheel level. They are the replaceable voicing model.
 - **Not done:** the rotary speaker (no Doppler, no horn/drum, no
   acceleration); no `oscairn.*` extensions but `oscairn.assets`' `library_root`
   for the voicing models (no UI hints, memory, voice budget),
   no GUI, no preset discovery; no oversampling (the wheels are pure sines,
   the highest at 5.9 kHz); the B-3's complex-tone wheels 1-12 (oscairn/organ#2)
-  have no sourced waveform, so the voicing stays uniform.
+  have no sourced waveform, so the wheel waveforms stay uniform.
 
 ## Build
 

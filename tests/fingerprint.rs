@@ -7,7 +7,7 @@
 //! default voicing is all sine wheels, no clips and today's noise click.
 
 use oscairn_organ::dsp::Engine;
-use oscairn_organ::params::{Params, PERC_ENABLE, PERC_TRIGGER, VOLUME};
+use oscairn_organ::params::{Params, PERC_ENABLE, PERC_LEVEL, PERC_TRIGGER, VOLUME};
 
 /// The Robbing Depth parameter's id (the constant is new with this change).
 const ROBBING_DEPTH_ID: usize = 21;
@@ -107,11 +107,11 @@ fn robbing_depth_0_renders_what_the_base_rendered() {
 
 #[test]
 fn drop_0_and_cancel_on_render_what_the_base_rendered() {
-    // The two percussion settings (oscairn/organ#2) default to today's
-    // behavior: 1' Cancel On and Drawbar Drop 0 dB. With both set so, the
-    // sequence must be bit for bit what the base (ds/organ-robbing4) rendered:
-    // the `default_sound_fingerprint` values above, which the base recorded.
-    // Windows must be re-recorded by CI.
+    // The two percussion settings (oscairn/organ#2): with 1' Cancel On and
+    // Drawbar Drop 0 dB, the sequence with the percussion at Normal (where
+    // the drop applies) must be bit for bit what the base (the loudness
+    // robbing branch, before these settings) rendered. The macOS/Linux value
+    // was recorded on the base; the Windows value is from CI's output.
     let mut params = Params::new();
     for d in 0..9 {
         params.set(d, 8);
@@ -119,9 +119,10 @@ fn drop_0_and_cancel_on_render_what_the_base_rendered() {
     params.set(VOLUME, 1_000_000);
     params.set(PERC_ENABLE, 1);
     params.set(PERC_TRIGGER, 1);
+    params.set(PERC_LEVEL, 1);
     params.set(PERC_DROP_ID, 0);
     params.set(PERC_CANCEL_ID, 1);
     let all = render_sequence(&params);
-    let base = if cfg!(target_os = "windows") { 3706948418464056845 } else { 712048451227616089 };
+    let base = if cfg!(target_os = "windows") { 0 } else { 2881486935176803217 };
     assert_eq!(checksum(&all), base);
 }

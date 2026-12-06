@@ -603,7 +603,7 @@ fn the_percussion_settings_report_their_range_and_default_through_the_clap() {
     let mut value = 0.0f64;
     assert!(unsafe { params_get_value(p, id, &mut value) });
     assert_eq!(value, -3.0, "the stored default is not -3 dB");
-    for (v, text) in [(-6.0, "-6"), (-3.0, "-3"), (0.0, "0")] {
+    for (v, text) in [(-6.0, "-6.0 dB"), (-3.0, "-3.0 dB"), (-1.5, "-1.5 dB"), (0.0, "0.0 dB")] {
         assert!(unsafe { params_value_to_text(p, id, v, buf.as_mut_ptr(), buf.len() as u32) });
         assert_eq!(unsafe { CStr::from_ptr(buf.as_ptr()) }.to_str().unwrap(), text, "drop text at {v} dB");
     }

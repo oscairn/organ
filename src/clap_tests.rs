@@ -423,7 +423,7 @@ fn the_robbing_depth_parameter_reports_its_range_and_default_through_the_clap() 
     assert!(unsafe { params_get_value(p, id, &mut value) });
     assert_eq!(value, -9.0, "the stored default is not -9 dB");
     let mut buf = [0 as c_char; 32];
-    for (v, text) in [(-12.0, "-12"), (-9.0, "-9"), (-4.5, "-5"), (0.0, "0")] {
+    for (v, text) in [(-12.0, "-12.0 dB"), (-9.0, "-9.0 dB"), (-4.5, "-4.5 dB"), (0.0, "0.0 dB")] {
         assert!(unsafe { params_value_to_text(p, id, v, buf.as_mut_ptr(), buf.len() as u32) });
         assert_eq!(unsafe { CStr::from_ptr(buf.as_ptr()) }.to_str().unwrap(), text, "value text at {v} dB");
     }
@@ -431,10 +431,12 @@ fn the_robbing_depth_parameter_reports_its_range_and_default_through_the_clap() 
     // engine: -4.5 dB is half the default depth, so a ten-note chord is about
     // 2.5 dB louder than at -9 dB (the curve is -4.9998 dB at 10 keys,
     // src/tonegen.c:1885-1914).
-    let text = std::ffi::CString::new("-4.5").unwrap();
-    let mut out = 0.0f64;
-    assert!(unsafe { params_text_to_value(p, id, text.as_ptr(), &mut out) });
-    assert_eq!(out, -4.5);
+    for text in ["-4.5", "-4.5 dB", "-4.5dB"] {
+        let text = std::ffi::CString::new(text).unwrap();
+        let mut out = 0.0f64;
+        assert!(unsafe { params_text_to_value(p, id, text.as_ptr(), &mut out) });
+        assert_eq!(out, -4.5);
+    }
     let level = |depth: f64| {
         let mut h = Host::new();
         let mut evs = drawbars("888888888");

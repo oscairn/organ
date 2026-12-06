@@ -974,6 +974,7 @@ impl Engine {
     pub fn take_voicing(&mut self, other: &mut Engine) {
         use std::mem::swap;
         self.noise_click = other.noise_click;
+        self.sample_click = other.sample_click;
         self.compartment_crosstalk = other.compartment_crosstalk;
         self.drawbar_law = other.drawbar_law;
         self.foldback_db_per_octave = other.foldback_db_per_octave;
@@ -2426,6 +2427,17 @@ mod tests {
 
     /// A clip of 1.0 at the default Volume.
     const CLIP: f32 = OUT_SCALE * 0.7;
+
+    #[test]
+    fn a_swapped_in_voicing_brings_its_click_levels() {
+        let b = bank(48000.0, 1.0, 0.0);
+        let mut e = Box::new(Engine::new());
+        e.activate(48000.0, &Voicing::default());
+        let mut prepared = Box::new(Engine::new());
+        prepared.activate(48000.0, &click_voicing(&b));
+        e.take_voicing(&mut prepared);
+        assert_eq!((e.noise_click, e.sample_click), (0.0, 1.0));
+    }
 
     #[test]
     fn the_sampled_click_follows_the_key_click_level() {

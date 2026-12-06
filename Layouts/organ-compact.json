@@ -52,7 +52,7 @@
       "title": "Percussion",
       "elements": [
         {"element": "label", "text": "Percussion"},
-        {"element": "knob", "label": "Robbing Depth", "parameter": {"id": 21}, "visible": {"parameter": {"id": 18}, "value": 0}, "place": {"x": 0, "y": 0, "w": 6, "h": 1}}
+        {"element": "knob", "label": "Robbing", "parameter": {"id": 21}, "visible": {"parameter": {"id": 18}, "value": 0}, "place": {"x": 0, "y": 0, "w": 6, "h": 1}}
       ]
     }
   ]

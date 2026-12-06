@@ -65,7 +65,7 @@ fn pair_level(rate: f64, voicing: &Voicing) -> f64 {
 #[test]
 fn b3_crosstalk_puts_the_pair_wheel_at_minus_40_db() {
     for &rate in &[44100.0, 48000.0, 96000.0] {
-        let on = pair_level(rate, &Voicing::hammond_b3());
+        let on = pair_level(rate, &oscairn_organ::model::read(std::path::Path::new("Voicings/hammond-b3.json")).unwrap().voicing);
         assert!((on + 40.0).abs() <= 0.5, "the B3's pair wheel at {rate} Hz: {on} dB");
         // The default model has no crosstalk: only the table's own noise.
         let off = pair_level(rate, &Voicing::default());

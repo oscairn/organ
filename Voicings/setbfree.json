@@ -1,0 +1,11 @@
+{
+  "kind": "org.oscairn.organ/voicing",
+  "version": 1,
+  "id": "org.oscairn.organ.setbfree",
+  "name": "setBfree",
+  "notes": "setBfree's defaults (its src/tonegen.c and tonegen.h). perc_cancel_1ft: percTriggerBus 8 (tonegen.c:279) and the cancel in setPercussionEnabled (tonegen.c:1601-1617). perc_normal_drawbar_drop_db: percDrawbarNormalGain 0.60512 (tonegen.c:297), 20 log10(0.60512) dB, applied while percussion is on (tonegen.c:3589). robbing_depth_db: KEYCOMPRESSION (tonegen.h:223), table 0 to -9 dB (tonegen.c:1871-1916). compartment_crosstalk: defaultCompartmentCrosstalk 0.01 (tonegen.c:311). Key click, wheel level, leakage, waveform and taper are the built-in model's: setBfree's click is a burst length, not a level.",
+  "compartment_crosstalk": 0.01,
+  "perc_cancel_1ft": true,
+  "perc_normal_drawbar_drop_db": -4.3631697,
+  "robbing_depth_db": -9.0
+}

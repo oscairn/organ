@@ -29,9 +29,11 @@ fn magnitude(x: &[f32], freq: f64, rate: f64) -> f64 {
 
 /// The level of the held key's pair wheel below its own wheel, in dB.
 fn pair_level(rate: f64, voicing: &Voicing) -> f64 {
-    // MIDI 60 is key 24, whose 8' tap is wheel 32; its compartment partner is
-    // wheel 80 (src/tonegen.c:181-191), four octaves up.
-    let own = key_wheel(60, 0, OutOfRange::Extend);
+    // MIDI 56's 8' tap is wheel 32 (setBfree's wheel 33, nominally MIDI
+    // 24 + 32); its compartment partner is setBfree's wheel 81
+    // (src/tonegen.c:181-191), four octaves up. Middle C's wheel (37) has no
+    // partner.
+    let own = key_wheel(56, 0, OutOfRange::Extend);
     assert_eq!(own, 32);
     assert_ne!(WHEEL_PAIR[own], 0, "wheel {own} has no pair");
     let partner = WHEEL_PAIR[own] as usize - 1;
@@ -46,7 +48,7 @@ fn pair_level(rate: f64, voicing: &Voicing) -> f64 {
     // Only the 8' drawbar: the key sounds its own wheel and nothing else.
     params.set(2, 8);
     params.set(VOLUME, 1_000_000);
-    engine.note_on(60, 1.0, 0);
+    engine.note_on(56, 1.0, 0);
     let (mut left, mut right) = ([0.0f32; 128], [0.0f32; 128]);
     // Past the key click.
     for _ in 0..(8192 / 128) {

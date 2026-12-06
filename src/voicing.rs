@@ -305,6 +305,20 @@ pub struct Voicing<'a> {
     /// can set another law (oscairn/organ#2); the Roland VTW's is in
     /// `Voicings/roland-vtw.json`.
     pub drawbar_law: [f32; 9],
+    /// The attenuation of the generator's ladder fold, in dB per octave
+    /// folded (0 is none).
+    ///
+    /// A drawbar that asks past the top or the bottom of the wheel ladder is
+    /// folded back by whole octaves (`fold_pitch`, src/wheels.rs); each
+    /// octave folded plays this many dB quieter, so -3.0103 halves the tap's
+    /// power. The default is 0, so every model written before this field
+    /// existed sounds as it did. The Roland VTW research gives -3 dB per
+    /// octave (`Voicings/roland-vtw.json`).
+    ///
+    /// This is the generator's ladder fold only. The Out of Range parameter's
+    /// Fold (a key outside the manual playing the nearest octave inside,
+    /// `OutOfRange::Fold`) is a different thing and is not attenuated.
+    pub foldback_db_per_octave: f32,
 }
 
 impl<'a> Default for Voicing<'a> {
@@ -324,6 +338,7 @@ impl<'a> Default for Voicing<'a> {
             perc_normal_drawbar_drop_db: -3.0,
             robbing_depth_db: -9.0,
             drawbar_law: DRAWBAR_LAW_LINEAR,
+            foldback_db_per_octave: 0.0,
         }
     }
 }

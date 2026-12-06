@@ -30,7 +30,7 @@ pub const MAX_FILE_BYTES: usize = 1 << 20;
 pub const MAX_CYCLE: usize = 4096;
 
 /// Every field a file may have, in the order docs/models.md lists them.
-pub const FIELDS: [&str; 17] = [
+pub const FIELDS: [&str; 18] = [
     "kind",
     "version",
     "id",
@@ -48,6 +48,7 @@ pub const FIELDS: [&str; 17] = [
     "perc_normal_drawbar_drop_db",
     "robbing_depth_db",
     "drawbar_law",
+    "foldback_db_per_octave",
 ];
 
 /// The id of the built-in model, the one the plugin has without any file.
@@ -233,6 +234,9 @@ pub fn parse(text: &str) -> Result<Model, String> {
     }
     if let Some(x) = obj.get("drawbar_law") {
         v.drawbar_law = drawbar_law(x)?;
+    }
+    if let Some(x) = obj.get("foldback_db_per_octave") {
+        v.foldback_db_per_octave = number(x, "foldback_db_per_octave", -12.0, 0.0)? as f32;
     }
     Ok(Model { id, name, voicing: v })
 }

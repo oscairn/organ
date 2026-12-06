@@ -9,6 +9,7 @@ use oscairn_organ::dsp::Engine;
 use oscairn_organ::model::{self, Model, FIELDS};
 use oscairn_organ::params::{Params, OUT_OF_RANGE, PERC_CANCEL, PERC_DROP, ROBBING_DEPTH};
 use oscairn_organ::voicing::Voicing;
+use oscairn_organ::wheels::{fold_octaves, OutOfRange, DRAWBAR_OFFSET};
 use serde_json::Value;
 
 mod schema;
@@ -154,6 +155,9 @@ fn the_schema_and_the_reader_refuse_the_same_bad_files() {
         ("perc_cancel_1ft", "yes".into()),
         ("perc_normal_drawbar_drop_db", (-7).into()),
         ("robbing_depth_db", 1.into()),
+        ("foldback_db_per_octave", (-12.5).into()),
+        ("foldback_db_per_octave", 0.5.into()),
+        ("foldback_db_per_octave", "-3".into()),
         ("unknown_field", 1.into()),
     ];
     for (key, value) in cases {
@@ -375,4 +379,78 @@ fn the_reader_refuses_a_bad_drawbar_law() {
     let mut doc = good;
     doc["drawbar_law"] = serde_json::json!([0.0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1.0]);
     assert!(model::parse(&doc.to_string()).is_ok());
+}
+
+/// Key 84's 1' asks for MIDI 120, past the top wheel (114), and folds once;
+/// its 8' asks for 84, inside the ladder. The two counts are in every failure
+/// message, so a failure says which tap folded.
+const FOLDED_KEY: u8 = 84;
+const FOLDED_DRAWBAR: usize = 8;
+const UNFOLDED_DRAWBAR: usize = 2;
+
+/// Render `v` with only `drawbar` out, the key click off, and return the
+/// samples; the steady stretch is `rms_db(&out[9600..])`.
+fn render_one_drawbar(v: &Voicing, drawbar: usize) -> Vec<f32> {
+    let mut e = Engine::new();
+    e.activate(48000.0, v);
+    let p = Params::new();
+    for d in 0..9 {
+        p.set(d, 0);
+    }
+    p.set(drawbar, 8);
+    p.set(oscairn_organ::params::KEY_CLICK, 0);
+    e.note_on(FOLDED_KEY, 1.0, 0);
+    let (mut l, mut r) = (vec![0.0f32; 24000], vec![0.0f32; 24000]);
+    for c in 0..187 {
+        e.render(&p, &mut l[c * 128..(c + 1) * 128], &mut r[c * 128..(c + 1) * 128]);
+    }
+    l
+}
+
+#[test]
+fn the_foldback_attenuates_the_folded_tap_and_leaves_the_unfolded_one() {
+    let (folded, unfolded) = (
+        fold_octaves(FOLDED_KEY, DRAWBAR_OFFSET[FOLDED_DRAWBAR], OutOfRange::Extend),
+        fold_octaves(FOLDED_KEY, DRAWBAR_OFFSET[UNFOLDED_DRAWBAR], OutOfRange::Extend),
+    );
+    assert_eq!((folded, unfolded), (1, 0), "key {FOLDED_KEY}: the 1' folds {folded} octaves, the 8' folds {unfolded}");
+    // The two voicings differ in this field alone: the built-in 0, and the
+    // research's -3.0103 dB per octave.
+    let flat = Voicing::default();
+    assert_eq!(flat.foldback_db_per_octave, 0.0);
+    let mut folded_v = Voicing::default();
+    folded_v.foldback_db_per_octave = -3.0103;
+    // The folded tap drops by the field, within 0.05 dB.
+    let flat_folded = render_one_drawbar(&flat, FOLDED_DRAWBAR);
+    let folded_folded = render_one_drawbar(&folded_v, FOLDED_DRAWBAR);
+    let db = rms_db(&folded_folded[9600..]) - rms_db(&flat_folded[9600..]);
+    assert!((db - -3.0103).abs() < 0.05, "the folded 1' of key {FOLDED_KEY} (folded {folded} octaves) changed {db} dB, not -3.0103");
+    // The unfolded tap does not change, within 0.01 dB.
+    let flat_unfolded = render_one_drawbar(&flat, UNFOLDED_DRAWBAR);
+    let folded_unfolded = render_one_drawbar(&folded_v, UNFOLDED_DRAWBAR);
+    let db = rms_db(&folded_unfolded[9600..]) - rms_db(&flat_unfolded[9600..]);
+    assert!(db.abs() < 0.01, "the unfolded 8' of key {FOLDED_KEY} (folded {unfolded} octaves) changed {db} dB");
+}
+
+#[test]
+fn the_reader_refuses_a_bad_foldback_db_per_octave() {
+    let base = std::fs::read_to_string("Voicings/hammond-b3.json").unwrap();
+    let good: Value = serde_json::from_str(&base).unwrap();
+    for (what, value) in
+        [("below the range", serde_json::json!(-12.5)), ("above the range", serde_json::json!(0.5)), ("a string", serde_json::json!("-3"))]
+    {
+        let mut doc = good.clone();
+        doc["foldback_db_per_octave"] = value.clone();
+        let e = match model::parse(&doc.to_string()) {
+            Ok(_) => panic!("the reader accepted {what}"),
+            Err(e) => e,
+        };
+        assert!(e.contains("foldback_db_per_octave"), "{what}: the error {e:?} does not name the field");
+    }
+    // Both ends of the range read.
+    for value in [-12.0, 0.0] {
+        let mut doc = good.clone();
+        doc["foldback_db_per_octave"] = serde_json::json!(value);
+        assert!(model::parse(&doc.to_string()).is_ok());
+    }
 }

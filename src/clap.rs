@@ -573,6 +573,9 @@ unsafe extern "C" fn params_value_to_text(
         names[(value.round() as usize).min(1)].to_string()
     } else if id == crate::params::VIBRATO as u32 {
         ["Off", "V1", "V2", "V3", "C1", "C2", "C3", "Pitch"][(value.round() as usize).min(7)].to_string()
+    } else if (id as usize) < PARAM_COUNT && !crate::params::INFO[id as usize].stepped {
+        // The continuous parameters past Volume are levels in dB.
+        format!("{value:.1} dB")
     } else {
         format!("{}", value.round() as i32)
     };
@@ -627,7 +630,7 @@ unsafe extern "C" fn params_text_to_value(
             None => return false,
         }
     } else {
-        match text.parse::<f64>() {
+        match text.strip_suffix("dB").map_or(text, str::trim).parse::<f64>() {
             Ok(v) => v,
             Err(_) => return false,
         }

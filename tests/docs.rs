@@ -236,3 +236,33 @@ fn docs_cite_no_private_research_paths() {
         assert!(!lower.contains("private"), "{}: says private", path.display());
     }
 }
+
+/// No file under src/ or docs/, and not README.md, names the private research
+/// repository or an absolute path from a developer's machine.
+#[test]
+fn repo_carries_no_private_paths() {
+    let mut files = vec![std::path::PathBuf::from("README.md")];
+    for root in ["src", "docs"] {
+        let mut stack = vec![std::path::PathBuf::from(root)];
+        while let Some(dir) = stack.pop() {
+            for entry in fs::read_dir(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display())) {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else {
+                    files.push(path);
+                }
+            }
+        }
+    }
+    for path in files {
+        let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        for (i, line) in text.lines().enumerate() {
+            for needle in ["clonewheel-research", "research/", "RevEng", "/Users/"] {
+                if line.contains(needle) {
+                    panic!("{}:{}: contains {needle:?}: {line}", path.display(), i + 1);
+                }
+            }
+        }
+    }
+}

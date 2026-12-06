@@ -37,14 +37,14 @@ pub const OUT_OF_RANGE: usize = 20;
 pub const ROBBING_DEPTH: usize = 21;
 // Whether the percussion cancels the 1' drawbar (oscairn/organ#2): 0 = Off,
 // 1 = On. On is the original-organ behavior (Hammond's manuals; the XK-2's
-// "Percussion Drawbar Cancel" switch, research/clonewheel-research/notes/
-// robbing-and-perc-cancel.md:34,48) and the default, so the default sound is
-// unchanged. States saved before it existed load at the default.
+// "Percussion Drawbar Cancel" switch, Hammond XK-2 manual p.31) and the
+// default, so the default sound is unchanged. States saved before it existed
+// load at the default.
 pub const PERC_CANCEL: usize = 22;
 // How far the percussion at Normal level drops the drawbars, in dB, 0..-6
 // (oscairn/organ#2): the XK-2's "Percussion Drawbar Level" is -3 dB or 0 dB
-// (research/clonewheel-research/notes/robbing-and-perc-cancel.md:39), so -3 dB
-// is the default. setBfree's own figure is percDrawbarNormalGain 0.60512
+// (XK-2 manual p.32), so -3 dB is the default. setBfree's own figure is
+// percDrawbarNormalGain 0.60512
 // (plugins/legacy/setBfree/src/tonegen.c:297), which is
 // 20*log10(0.60512) = -4.36 dB; it is not the default here. States saved
 // before it existed load at the default.

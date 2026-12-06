@@ -282,8 +282,7 @@ pub struct Voicing<'a> {
     /// The drawbar drop while percussion sounds at Normal, in dB (0 is none).
     ///
     /// The default, -3 dB, is the Hammond XK-2's "Percussion Drawbar Level"
-    /// (XK-2 manual p.32, research/clonewheel-research/notes/
-    /// robbing-and-perc-cancel.md:39). setBfree's `percDrawbarNormalGain =
+    /// (XK-2 manual p.32). setBfree's `percDrawbarNormalGain =
     /// 0.60512` (src/tonegen.c:297) is `20 log10(0.60512)` dB, applied to the
     /// output while percussion is on (src/tonegen.c:3589).
     pub perc_normal_drawbar_drop_db: f32,

@@ -30,7 +30,7 @@ pub const MAX_FILE_BYTES: usize = 1 << 20;
 pub const MAX_CYCLE: usize = 4096;
 
 /// Every field a file may have, in the order docs/models.md lists them.
-pub const FIELDS: [&str; 16] = [
+pub const FIELDS: [&str; 17] = [
     "kind",
     "version",
     "id",
@@ -47,6 +47,7 @@ pub const FIELDS: [&str; 16] = [
     "perc_cancel_1ft",
     "perc_normal_drawbar_drop_db",
     "robbing_depth_db",
+    "drawbar_law",
 ];
 
 /// The id of the built-in model, the one the plugin has without any file.
@@ -230,6 +231,9 @@ pub fn parse(text: &str) -> Result<Model, String> {
     if let Some(x) = obj.get("robbing_depth_db") {
         v.robbing_depth_db = number(x, "robbing_depth_db", -12.0, 0.0)? as f32;
     }
+    if let Some(x) = obj.get("drawbar_law") {
+        v.drawbar_law = drawbar_law(x)?;
+    }
     Ok(Model { id, name, voicing: v })
 }
 
@@ -275,6 +279,25 @@ fn numbers<const N: usize>(x: &Value, at: &str, min: f64, max: f64) -> Result<[f
         *o = number(n, &format!("{at}[{i}]"), min, max)? as f32;
     }
     Ok(out)
+}
+
+/// The drawbar law: the gain at each drawbar position 0..8 relative to
+/// position 8. Nine numbers, each finite and in 0..=1, the first 0, the last
+/// 1, and never decreasing.
+fn drawbar_law(x: &Value) -> Result<[f32; 9], String> {
+    let law = numbers::<9>(x, "drawbar_law", 0.0, 1.0)?;
+    if law[0] != 0.0 {
+        return Err(format!("`drawbar_law` starts at {}: it starts at 0", law[0]));
+    }
+    if law[8] != 1.0 {
+        return Err(format!("`drawbar_law` ends at {}: it ends at 1", law[8]));
+    }
+    for i in 1..9 {
+        if law[i] < law[i - 1] {
+            return Err(format!("`drawbar_law[{i}]` is {}: it is below `drawbar_law[{}]` ({})", law[i], i - 1, law[i - 1]));
+        }
+    }
+    Ok(law)
 }
 
 /// One transistor voicing: every member stated.

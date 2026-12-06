@@ -23,6 +23,10 @@ use crate::wheels::{OutOfRange, KEY_COUNT, WHEEL_COUNT};
 /// a good band-limited square.
 pub const FOOTAGES: usize = 4;
 
+/// The built-in drawbar law: a drawbar at position `n` gives `n/8` of its
+/// full tap gain (`Derived::new`, src/dsp.rs).
+pub const DRAWBAR_LAW_LINEAR: [f32; 9] = [0.0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1.0];
+
 /// A voicing filter: a two-pole (biquad) section in Direct Form I,
 /// `y = b0 x + b1 x1 + b2 x2 - a1 y1 - a2 y2`.
 ///
@@ -293,6 +297,14 @@ pub struct Voicing<'a> {
     /// src/tonegen.h:223); its table runs from 0 dB to `v = -9` dB
     /// (src/tonegen.c:1871-1916), the default here.
     pub robbing_depth_db: f32,
+    /// The drawbar law: the gain at drawbar position 0..8 relative to
+    /// position 8.
+    ///
+    /// The default is the engine's own law, `n/8`: a drawbar at position `n`
+    /// gives `n/8` of its full tap gain (`Derived::new`, src/dsp.rs). A model
+    /// can set another law (oscairn/organ#2); the Roland VTW's is in
+    /// `Voicings/roland-vtw.json`.
+    pub drawbar_law: [f32; 9],
 }
 
 impl<'a> Default for Voicing<'a> {
@@ -311,6 +323,7 @@ impl<'a> Default for Voicing<'a> {
             perc_cancel_1ft: true,
             perc_normal_drawbar_drop_db: -3.0,
             robbing_depth_db: -9.0,
+            drawbar_law: DRAWBAR_LAW_LINEAR,
         }
     }
 }

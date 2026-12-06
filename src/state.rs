@@ -7,15 +7,16 @@
 //!
 //! Version 1 has the first sixteen parameters (no percussion source), version
 //! 2 the first seventeen (no Key Click), version 3 the first eighteen (no
-//! generator type or voicing choice) and version 4 the first twenty (no
-//! out-of-range mode); each loads with the parameters it lacks at their
-//! defaults (Key Click at 3, Out of Range at Extend), so an older state comes
-//! up as the tonewheel organ.
+//! generator type or voicing choice), version 4 the first twenty (no
+//! out-of-range mode) and version 5 the first twenty-one (no loudness robbing
+//! depth); each loads with the parameters it lacks at their defaults (Key
+//! Click at 3, Out of Range at Extend, Robbing Depth at -9), so an older
+//! state comes up as the tonewheel organ.
 
 use crate::params::{INFO, PARAM_COUNT};
 
 pub const MAGIC: [u8; 4] = *b"ORG1";
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 6;
 pub const STATE_SIZE: usize = 4 + 4 + 4 * PARAM_COUNT;
 /// Parameters in a version 1 state.
 const V1_PARAMS: usize = 16;
@@ -25,6 +26,8 @@ const V2_PARAMS: usize = 17;
 const V3_PARAMS: usize = 18;
 /// Parameters in a version 4 state (no out-of-range mode).
 const V4_PARAMS: usize = 20;
+/// Parameters in a version 5 state (no loudness robbing depth).
+const V5_PARAMS: usize = 21;
 
 /// Serialize parameters into `out`. Returns the number of bytes written.
 pub fn save(params: &[u32; PARAM_COUNT], out: &mut [u8; STATE_SIZE]) {
@@ -47,6 +50,7 @@ pub fn load(bytes: &[u8]) -> Option<[u32; PARAM_COUNT]> {
         2 => V2_PARAMS,
         3 => V3_PARAMS,
         4 => V4_PARAMS,
+        5 => V5_PARAMS,
         VERSION => PARAM_COUNT,
         _ => return None,
     };
@@ -151,6 +155,25 @@ mod tests {
         }
         assert_eq!(got[crate::params::OUT_OF_RANGE], INFO[crate::params::OUT_OF_RANGE].default);
         assert_eq!(got[crate::params::OUT_OF_RANGE], 0);
+        assert_eq!(load(&buf[..buf.len() - 1]), None);
+    }
+
+    #[test]
+    fn a_version_5_state_loads_with_robbing_depth_at_its_default() {
+        // A state saved before the loudness robbing depth existed: twenty-one
+        // values. The parameter it lacks loads at -9 dB, the curve as setBfree
+        // has it, not at 0 (off).
+        let mut buf = Vec::from(MAGIC);
+        buf.extend(5u32.to_le_bytes());
+        for i in 0..V5_PARAMS as u32 {
+            buf.extend((i + 1).to_le_bytes());
+        }
+        let got = load(&buf).expect("version 5 state rejected");
+        for i in 0..V5_PARAMS {
+            assert_eq!(got[i], i as u32 + 1);
+        }
+        assert_eq!(got[crate::params::ROBBING_DEPTH], INFO[crate::params::ROBBING_DEPTH].default);
+        assert_eq!(got[crate::params::ROBBING_DEPTH], (-9_000_000i32) as u32);
         assert_eq!(load(&buf[..buf.len() - 1]), None);
     }
 

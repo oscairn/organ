@@ -9,6 +9,9 @@
 use oscairn_organ::dsp::Engine;
 use oscairn_organ::params::{Params, PERC_ENABLE, PERC_TRIGGER, VOLUME};
 
+/// The Robbing Depth parameter's id (the constant is new with this change).
+const ROBBING_DEPTH_ID: usize = 21;
+
 /// FNV-1a over the bit patterns of every rendered sample, left then right.
 fn checksum(samples: &[f32]) -> u64 {
     let mut h = 0xcbf2_9ce4_8422_2325u64;
@@ -21,18 +24,12 @@ fn checksum(samples: &[f32]) -> u64 {
     h
 }
 
-#[test]
-fn default_sound_fingerprint() {
+/// The default sequence: a chord with the drawbars at every position, struck
+/// at five offsets, two notes released and two struck, then everything
+/// released and the release, percussion and clicks left to ring.
+fn render_sequence(params: &Params) -> Vec<f32> {
     let mut engine = Engine::new();
     engine.activate(48000.0, &oscairn_organ::voicing::Voicing::default());
-    let mut params = Params::new();
-    for d in 0..9 {
-        params.set(d, 8);
-    }
-    params.set(VOLUME, 1_000_000);
-    params.set(PERC_ENABLE, 1);
-    params.set(PERC_TRIGGER, 1);
-
     let mut left = [0.0f32; 128];
     let mut right = [0.0f32; 128];
     let mut all = Vec::new();
@@ -42,35 +39,65 @@ fn default_sound_fingerprint() {
         all.extend_from_slice(&right);
     };
 
-    // A chord with the drawbars at every position, struck at five offsets.
     for (i, key) in [48u8, 55, 60, 64, 67].into_iter().enumerate() {
         engine.note_on(key, 1.0, i as u32);
     }
-    block(&mut engine, &params, &mut all);
-    // Two notes released inside the second block, two more struck.
-    block(&mut engine, &params, &mut all);
+    block(&mut engine, params, &mut all);
+    block(&mut engine, params, &mut all);
     engine.note_off(64, 5);
     engine.note_on(72, 1.0, 0);
     engine.note_on(76, 1.0, 3);
-    block(&mut engine, &params, &mut all);
-    // Everything released; the release, percussion and clicks ring on.
+    block(&mut engine, params, &mut all);
     for key in [55u8, 60, 67, 72, 76] {
         engine.note_off(key, 0);
     }
     for _ in 0..8 {
-        block(&mut engine, &params, &mut all);
+        block(&mut engine, params, &mut all);
     }
+    all
+}
+
+#[test]
+fn default_sound_fingerprint() {
+    let mut params = Params::new();
+    for d in 0..9 {
+        params.set(d, 8);
+    }
+    params.set(VOLUME, 1_000_000);
+    params.set(PERC_ENABLE, 1);
+    params.set(PERC_TRIGGER, 1);
+    let all = render_sequence(&params);
 
     // Re-recorded when the wheel frequencies became the B-3's real gear
     // ratios and tooth counts (oscairn/organ#2): every wheel's pitch moved,
     // so the default sound's samples changed. The earlier value was recorded
     // when the output level, the Key Click parameter and the 1' cut with the
-    // percussion on changed the default sound (oscairn/organ#1).
+    // percussion on changed the default sound (oscairn/organ#1). Re-recorded
+    // again when the loudness robbing (oscairn/organ#2) came on by default at
+    // -9 dB: the same sequence is now 5 dB quieter at 10 keys.
     // Windows renders differently in the last bits (most likely its runtime's
     // sin, which fills the tables), so it has its own checksum. Linux and
-    // macOS match main's render on macOS; the Windows value was recorded by
-    // CI (re-recorded from CI's output with the new wheels), not compared
-    // with main on Windows.
-    let want = if cfg!(target_os = "windows") { 2165198172086094057 } else { 172901788541195481 };
+    // macOS match main's render on macOS; the Windows value is recorded from
+    // CI's output, not compared with main on Windows.
+    let want = if cfg!(target_os = "windows") { 10939661247669236853 } else { 13354805184748844473 };
     assert_eq!(checksum(&all), want);
+}
+
+#[test]
+fn robbing_depth_0_renders_what_the_base_rendered() {
+    // Robbing Depth 0 is off: the sequence must be bit for bit what the base
+    // (main, before the loudness robbing) rendered. These are main's own
+    // recorded values (`default_sound_fingerprint` above, before this
+    // change), Windows included.
+    let mut params = Params::new();
+    for d in 0..9 {
+        params.set(d, 8);
+    }
+    params.set(VOLUME, 1_000_000);
+    params.set(PERC_ENABLE, 1);
+    params.set(PERC_TRIGGER, 1);
+    params.set(ROBBING_DEPTH_ID, 0);
+    let all = render_sequence(&params);
+    let base = if cfg!(target_os = "windows") { 2165198172086094057 } else { 172901788541195481 };
+    assert_eq!(checksum(&all), base);
 }

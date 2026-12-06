@@ -334,8 +334,11 @@ fn output_levels_are_calibrated() {
     let full10_peak = db(peak(&full10));
     eprintln!("888000000 key 60: {one_rms:.1} dBFS RMS; full triad: {full3_peak:.1} dBFS peak; full 10-note: {full10_peak:.1} dBFS peak");
     // Linear summing cannot also put the single note at -18 dBFS RMS: that is
-    // 15.6 dB more, and the 10-note chord would then peak near +14 dBFS.
-    assert!(full10_peak < -1.0 && full10_peak > -3.0, "10-note full chord: {full10_peak:.1} dBFS peak");
+    // 15.6 dB more, and the 10-note chord would then peak near +14 dBFS. The
+    // loudness robbing (oscairn/organ#2) is on by default at -9 dB, so the
+    // 10-note chord's peak is lower than the -1.7 dBFS it was before: the
+    // curve is -4.9998 dB at 10 keys (src/tonegen.c:1885-1914).
+    assert!(full10_peak < -2.0 && full10_peak > -4.5, "10-note full chord: {full10_peak:.1} dBFS peak");
     assert!(one_rms > -35.0, "single 888000000 note too quiet: {one_rms:.1} dBFS RMS");
 }
 
@@ -398,4 +401,57 @@ fn a_key_held_through_an_out_of_range_change_still_ends() {
     let tail = h.run(2.0, Vec::new());
     let quiet = win(&tail, 1.5, 2.0);
     assert!(quiet.iter().all(|&v| v == 0.0), "a held key did not end after the change: peak {}", peak(quiet));
+}
+
+#[test]
+fn the_robbing_depth_parameter_reports_its_range_and_default_through_the_clap() {
+    // The parameter is continuous with a negative range and a negative
+    // default (oscairn/organ#2): the host must read -12..0 dB and -9 dB, not
+    // 0..0 and 0, through the CLAP's param info and value text.
+    let host = std::ptr::null();
+    let p = unsafe { factory_create(&FACTORY, host, PLUGIN_ID.as_ptr()) };
+    let id = crate::params::ROBBING_DEPTH as clap_id;
+    let mut info = std::mem::MaybeUninit::<clap_param_info>::uninit();
+    assert!(unsafe { params_get_info(p, id, info.as_mut_ptr()) });
+    let info = unsafe { info.assume_init() };
+    assert_eq!(info.id, id);
+    assert_eq!(info.min_value, -12.0);
+    assert_eq!(info.max_value, 0.0);
+    assert_eq!(info.default_value, -9.0);
+    assert_eq!(info.flags & CLAP_PARAM_IS_STEPPED, 0, "Robbing Depth is continuous");
+    let mut value = 0.0f64;
+    assert!(unsafe { params_get_value(p, id, &mut value) });
+    assert_eq!(value, -9.0, "the stored default is not -9 dB");
+    let mut buf = [0 as c_char; 32];
+    for (v, text) in [(-12.0, "-12.0 dB"), (-9.0, "-9.0 dB"), (-4.5, "-4.5 dB"), (0.0, "0.0 dB")] {
+        assert!(unsafe { params_value_to_text(p, id, v, buf.as_mut_ptr(), buf.len() as u32) });
+        assert_eq!(unsafe { CStr::from_ptr(buf.as_ptr()) }.to_str().unwrap(), text, "value text at {v} dB");
+    }
+    // A host value through `text_to_value` and a param event reaches the
+    // engine: -4.5 dB is half the default depth, so a ten-note chord is about
+    // 2.5 dB louder than at -9 dB (the curve is -4.9998 dB at 10 keys,
+    // src/tonegen.c:1885-1914).
+    for text in ["-4.5", "-4.5 dB", "-4.5dB"] {
+        let text = std::ffi::CString::new(text).unwrap();
+        let mut out = 0.0f64;
+        assert!(unsafe { params_text_to_value(p, id, text.as_ptr(), &mut out) });
+        assert_eq!(out, -4.5);
+    }
+    let level = |depth: f64| {
+        let mut h = Host::new();
+        let mut evs = drawbars("888888888");
+        evs.push(param(KEY_CLICK, 0.0));
+        evs.push(param(crate::params::ROBBING_DEPTH, depth));
+        h.run(0.1, evs);
+        // The steady state, not the attack (where the glide has only begun).
+        let x = h.run(1.0, CHORD10.iter().map(|&k| on(k, 0)).collect());
+        db(peak(win(&x, 0.5, 1.0)))
+    };
+    let (off, half) = (level(0.0), level(-4.5));
+    assert!(off - half > 2.0 && off - half < 3.0, "depth 0: {off} dB, -4.5 dB: {half} dB");
+    // The value the host reads back is the stored default.
+    let mut back = 0.0f64;
+    assert!(unsafe { params_get_value(p, id, &mut back) });
+    assert_eq!(back, -9.0);
+    unsafe { plugin_destroy(p) };
 }

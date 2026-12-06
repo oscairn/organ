@@ -257,6 +257,34 @@ const CHORUS_MIX: [f32; 3] = [0.33, 0.5, 0.67];
 const MAX_EVENTS: usize = 256;
 const MAX_ENDED: usize = 32;
 
+/// setBfree's key compression table in dB by number of keys held
+/// (`initKeyCompTable`, src/tonegen.c:1885-1914): 0 dB at 0-1 keys, the
+/// handcrafted values at 2-10 keys, then the linear ramp
+/// `u + (v - u) * (i - 11) / (MAXKEYS - 12)` with `u = -5`, `v = -9` and
+/// `MAXKEYS = 128` (src/tonegen.h:226) at 11..127 keys. Past the table's end
+/// (`MAXKEYS`, 128) the last value holds. The count is every held key
+/// (src/tonegen.c:3093).
+pub(crate) fn robbing_curve_db(keys: usize) -> f32 {
+    const TABLE: [f32; 11] =
+        [0.0, 0.0, -1.1598, -2.0291, -2.4987, -2.9952, -3.5218, -4.0823, -4.6815, -4.9975, -4.9998];
+    const MAXKEYS: usize = 128;
+    const U: f32 = -5.0;
+    const V: f32 = -9.0;
+    if keys < TABLE.len() {
+        return TABLE[keys];
+    }
+    if keys >= MAXKEYS {
+        return V;
+    }
+    U + (V - U) * (keys - 11) as f32 / (MAXKEYS - 12) as f32
+}
+
+/// A linear gain from a number of dB.
+#[inline]
+fn db_to_gain(db: f32) -> f32 {
+    10f32.powf(db / 20.0)
+}
+
 /// The render-time view of the parameters: the per-drawbar tap gains, the
 /// output volume, the scanner mode, and the percussion decay, harmonic and
 /// source.
@@ -280,6 +308,8 @@ struct Derived {
     /// (16', 8', 4', 2'), each 0..1. The other five drawbars are the
     /// tonewheel's and do not reach the transistor generator.
     footage: [f32; FOOTAGES],
+    /// The loudness robbing depth in dB (0 = off), from the parameter.
+    robbing_depth_db: f32,
 }
 
 impl Derived {
@@ -328,6 +358,7 @@ impl Derived {
             },
             pitch_vib: mode == 7,
             footage,
+            robbing_depth_db: crate::params::raw_value(crate::params::ROBBING_DEPTH, params.get(crate::params::ROBBING_DEPTH)) as f32,
         }
     }
 }
@@ -403,6 +434,19 @@ pub struct Engine {
     combo_fz: [f32; 4],
     /// The pitch vibrato's depth, as a fraction of the phase step.
     combo_vib: f32,
+    /// Loudness robbing (key compression): setBfree's curve in dB by number
+    /// of keys held (`robbing_curve_db`), the depth the parameter sets, the
+    /// gain now and the target the segment moves toward.
+    robbing_curve: [f32; KEYS + 1],
+    robbing_depth_db: f32,
+    robbing_held: usize,
+    robbing_gain: f32,
+    robbing_target: f32,
+    /// The one-pole coefficient of the gain's smoothing, per sample: the
+    /// gain covers 63% of a step in 128 samples (one 128-frame block at the
+    /// running rate, as setBfree slews its table over one buffer,
+    /// src/tonegen.c:3170-3177).
+    robbing_coef: f32,
     table: [f32; TABLE_SIZE + 1],
     wheel_inc: [u32; ALL_WHEELS],
     /// Wheel oscillators (magic circle): the sine, its companion and the
@@ -603,6 +647,12 @@ impl Engine {
             click_age: 0,
             sampled_active: false,
             sample_rate: 48000.0,
+            robbing_curve: [0.0; KEYS + 1],
+            robbing_depth_db: f32::NAN,
+            robbing_held: 0,
+            robbing_gain: 1.0,
+            robbing_target: 1.0,
+            robbing_coef: 0.0,
         }
     }
 
@@ -632,6 +682,19 @@ impl Engine {
         for k in 0..KEYS {
             self.key_taper[k] = voicing.key_taper[k.clamp(manual.0, manual.1) - manual.0];
         }
+        // Loudness robbing (key compression): the curve is setBfree's shape
+        // (src/tonegen.c:1885-1914), unscaled; the parameter is the only
+        // depth (0 = off, -9 dB is the curve as setBfree has it).
+        for k in 0..=KEYS {
+            self.robbing_curve[k] = robbing_curve_db(k);
+        }
+        self.robbing_depth_db = f32::NAN;
+        self.robbing_held = 0;
+        self.robbing_gain = 1.0;
+        self.robbing_target = 1.0;
+        // 63% of a step in 128 samples, at any sample rate: the time is one
+        // 128-frame block (src/tonegen.c:3170-3177).
+        self.robbing_coef = (-1.0f64 / 128.0).exp() as f32;
         let mut any_table = false;
         for w in 0..ALL_WHEELS {
             self.is_table[w] = !matches!(voicing.wave[source_wheel(w).0], Wave::Sine);
@@ -829,6 +892,17 @@ impl Engine {
         self.delay_pos = 0;
         self.delay_quiet = DELAY_SIZE as u32;
         self.lfo_phase = 0;
+        // A reset is a power-up: the robbing gain is back at 0 dB.
+        self.robbing_gain = 1.0;
+        self.robbing_target = 1.0;
+        self.robbing_held = 0;
+    }
+
+    /// Test-only: the loudness robbing gain the last render ended with (the
+    /// gain the next sample would use).
+    #[cfg(test)]
+    pub(crate) fn robbing_gain(&self) -> f32 {
+        self.robbing_gain
     }
 
     #[inline]
@@ -1269,6 +1343,11 @@ impl Engine {
             right[..frames].fill(0.0);
             self.lfo_phase = self.lfo_phase.wrapping_add(self.lfo_inc.wrapping_mul(frames as u32));
             self.delay_pos = (self.delay_pos + frames) % DELAY_SIZE;
+            // No key is held, so the robbing gain is back at its 0 dB value;
+            // silence hides the step.
+            self.robbing_gain = 1.0;
+            self.robbing_target = 1.0;
+            self.robbing_held = 0;
             return;
         }
         let mut d = Derived::new(params, self.perc_coef);
@@ -1278,6 +1357,7 @@ impl Engine {
         self.sync_drawbars(&d);
         self.sync_voicing(params.get(crate::params::VOICING).min(1) as usize);
         self.sync_out_of_range(d.out_of_range);
+        let mut rob = self.robbing_gain;
         let lfo_inc = self.lfo_inc;
         let mut lfo_phase = self.lfo_phase;
         let mut delay_pos = self.delay_pos;
@@ -1306,6 +1386,23 @@ impl Engine {
                 self.build_gains();
             }
             let out = &mut mix[..n];
+            // Loudness robbing: the target gain for the number of keys held
+            // now, and the one-pole step toward it. The curve is in dB, so
+            // the target is one `powf` per segment at most (when the depth or
+            // the held count changed), never per sample.
+            // It is the tonewheel generator's loading: the transistor
+            // generator does not rob, and its pages hide the control.
+            let held = self.held.count_ones() as usize;
+            let depth = if d.generator == Generator::Tonewheel { d.robbing_depth_db } else { 0.0 };
+            if held != self.robbing_held || depth != self.robbing_depth_db {
+                self.robbing_held = held;
+                self.robbing_depth_db = depth;
+                // The parameter is the only depth: the curve is scaled once.
+                let db = self.robbing_curve[held] * (depth / -9.0);
+                self.robbing_target = if depth == 0.0 { 1.0 } else { db_to_gain(db) };
+            }
+            let rob_coef = self.robbing_coef;
+            let rob_target = self.robbing_target;
 
             // The transistor generator: its own oscillators, its own filter,
             // no percussion and no key click. The wheel and percussion passes
@@ -1434,7 +1531,11 @@ impl Engine {
                     m
                 };
                 delay_pos = (delay_pos + 1) & (DELAY_SIZE - 1);
-                let o = o * OUT_SCALE * d.volume;
+                let o = o * OUT_SCALE * d.volume * rob;
+                // The gain moves toward its target per sample, never in a step
+                // (src/tonegen.c:3170-3177: setBfree slews its table over one
+                // buffer).
+                rob = rob_target + (rob - rob_target) * rob_coef;
                 left[pos + i] = o;
                 right[pos + i] = o;
             }
@@ -1443,6 +1544,7 @@ impl Engine {
         if d.generator == Generator::Tonewheel {
             self.renormalise();
         }
+        self.robbing_gain = rob;
 
         self.lfo_phase = lfo_phase;
         self.delay_pos = delay_pos;
@@ -1975,6 +2077,78 @@ mod tests {
         let mut e = Engine::new();
         e.activate(48000.0, &Voicing::default());
         e
+    }
+
+    /// Render `frames` one sample at a time and return the robbing gain after
+    /// each sample, in dB relative to the first.
+    fn robbing_steps(e: &mut Engine, p: &Params, frames: usize) -> Vec<f64> {
+        let mut l = [0.0f32; 1];
+        let mut r = [0.0f32; 1];
+        let mut out = Vec::with_capacity(frames);
+        let mut prev = e.robbing_gain();
+        for _ in 0..frames {
+            e.render(p, &mut l, &mut r);
+            let g = e.robbing_gain();
+            out.push(20.0 * (g as f64 / prev as f64).log10());
+            prev = g;
+        }
+        out
+    }
+
+    #[test]
+    fn the_robbing_glide_covers_63_percent_of_its_step_in_128_samples() {
+        // One 128-frame block at the running rate (src/tonegen.c:3170-3177),
+        // at every rate: the time constant is 128 samples, not 128/rate.
+        for &sr in &[44100.0, 48000.0, 96000.0] {
+            let mut e = Engine::new();
+            e.activate(sr, &Voicing::default());
+            let p = Params::new();
+            e.note_on(60, 1.0, 0);
+            e.note_on(64, 1.0, 0);
+            let mut l = [0.0f32; 128];
+            let mut r = [0.0f32; 128];
+            e.render(&p, &mut l, &mut r);
+            let target = db_to_gain(robbing_curve_db(2));
+            let fraction = (e.robbing_gain() - 1.0) / (target - 1.0);
+            assert!((fraction - 0.63).abs() < 0.02, "{sr} Hz: {fraction} of the step after 128 samples");
+        }
+    }
+
+    #[test]
+    fn the_robbing_curve_holds_its_last_value_past_the_tables_end() {
+        // The engine holds at most 128 keys (KEYS), so 200 keys is past the
+        // end of setBfree's table: the last value holds (src/tonegen.c:1885-1914,
+        // MAXKEYS = 128 in src/tonegen.h:226). 127 keys is the ramp's end.
+        for keys in [127usize, 128, 200, 1000] {
+            let db = robbing_curve_db(keys);
+            assert!((db - -9.0).abs() < 0.01, "{keys} keys: {db} dB, the table's last value is -9 dB");
+        }
+        // Just past the handcrafted part: 11 keys is the ramp's start, -5 dB.
+        assert!((robbing_curve_db(11) - -5.0).abs() < 0.01);
+        assert!((robbing_curve_db(12) - (-5.0 + -4.0 / 116.0)).abs() < 0.01);
+    }
+
+    #[test]
+    fn the_robbing_gain_never_steps_more_than_0_01_db_in_a_sample() {
+        // A key added (1 -> 2 held) and the last keys released (2 -> 0 held,
+        // the release tails still sound): the gain glides, it does not jump.
+        let p = Params::new();
+        let mut e = engine();
+        e.note_on(60, 1.0, 0);
+        let before = robbing_steps(&mut e, &p, 128);
+        e.note_on(64, 1.0, 0);
+        let added = robbing_steps(&mut e, &p, 128);
+        e.note_off(60, 0);
+        e.note_off(64, 0);
+        let released = robbing_steps(&mut e, &p, 128);
+        for (name, steps) in [("added", &added), ("released", &released)] {
+            let total: f64 = steps.iter().sum();
+            assert!(total.abs() > 0.3, "{name}: the gain did not move ({total} dB)");
+            let max = steps.iter().fold(0.0f64, |m, &s| m.max(s.abs()));
+            assert!(max < 0.01, "{name}: a {max} dB step in one sample");
+        }
+        // The first case is the control: nothing changed, so nothing moved.
+        assert!(before.iter().all(|&s| s == 0.0));
     }
 
     use crate::voicing::{FilterShape, MemoryClickBank};

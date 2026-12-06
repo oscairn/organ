@@ -33,8 +33,12 @@ fn chord_peak(generator: u32, voicing: u32) -> f32 {
 fn the_transistor_voicings_peak_like_the_tonewheel() {
     let tonewheel = chord_peak(0, 0);
     for voicing in 0..2 {
+        // The loudness robbing (oscairn/organ#2) is on by default at -9 dB,
+        // so a ten-note chord peaks about 5 dB lower than the -1.7 dBFS it
+        // was before (the curve is -4.9998 dB at 10 keys,
+        // src/tonegen.c:1885-1914).
         let peak = chord_peak(1, voicing);
         eprintln!("tonewheel {tonewheel:.1} dBFS, transistor voicing {voicing} {peak:.1} dBFS");
-        assert!(peak < -1.0 && peak > -3.0, "transistor voicing {voicing}: {peak:.1} dBFS peak");
+        assert!(peak < -6.0 && peak > -8.0, "transistor voicing {voicing}: {peak:.1} dBFS peak");
     }
 }

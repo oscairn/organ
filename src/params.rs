@@ -1,12 +1,13 @@
 //! Parameter table.
 //!
 //! Every parameter is stored as a `u32` in an atomic so the audio thread can
-//! read it without a lock. Discrete parameters hold their raw value; the
-//! volume holds a fixed-point 0..=1_000_000.
+//! read it without a lock. Discrete parameters hold their raw value; a
+//! continuous parameter holds millionths, signed (Volume's 700_000 is 0.7,
+//! Robbing Depth's (-9_000_000i32) as u32 is -9).
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
-pub const PARAM_COUNT: usize = 21;
+pub const PARAM_COUNT: usize = 22;
 
 pub const DRAWBAR_BASE: usize = 0;
 pub const PERC_ENABLE: usize = 9;
@@ -30,9 +31,31 @@ pub const VOICING: usize = 19;
 // 0 = Extend (the Voicing default), 1 = Fold. The default is the Voicing
 // default: this base has no tonewheel model parameter for it to come from.
 pub const OUT_OF_RANGE: usize = 20;
+// How deep the loudness robbing (setBfree's key compression) is: 0 = off,
+// -9 dB is the curve as setBfree has it (oscairn/organ#2). States saved
+// before it existed load at the default.
+pub const ROBBING_DEPTH: usize = 21;
 
 pub const VOLUME_MAX: u32 = 1_000_000;
 pub const VIBRATO_MODES: u32 = 7; // V1-V3, C1-C3, 7 = the transistor's pitch vibrato (0 = off)
+/// A continuous parameter's scale: the raw word is millionths, signed, so a
+/// negative range (Robbing Depth's -12..0 dB) is a `u32` like any other.
+const CONTINUOUS_SCALE: f64 = 1_000_000.0;
+
+/// A parameter's value from its raw word: the number itself for a stepped
+/// parameter, millionths for a continuous one. The inverse of `clamp_raw`,
+/// for reporting a stored value to the host.
+#[inline]
+pub fn raw_value(id: usize, raw: u32) -> f64 {
+    if id >= PARAM_COUNT {
+        return 0.0;
+    }
+    if INFO[id].stepped {
+        raw as f64
+    } else {
+        raw as i32 as f64 / CONTINUOUS_SCALE
+    }
+}
 
 /// Parameter metadata for the host: id, name, min, max, default, stepped.
 pub struct ParamInfo {
@@ -87,6 +110,7 @@ pub const INFO: [ParamInfo; PARAM_COUNT] = [
     ParamInfo { id: GENERATOR as u32, name: "Generator Type", min: 0.0, max: 1.0, default: 0, stepped: true },
     ParamInfo { id: VOICING as u32, name: "Voicing", min: 0.0, max: 1.0, default: 0, stepped: true },
     ParamInfo { id: OUT_OF_RANGE as u32, name: "Out of Range", min: 0.0, max: 1.0, default: 0, stepped: true },
+    ParamInfo { id: ROBBING_DEPTH as u32, name: "Robbing Depth", min: -12.0, max: 0.0, default: (-9_000_000i32) as u32, stepped: false },
 ];
 
 /// The live parameter block. Written by the main thread, read by the audio
@@ -139,15 +163,14 @@ pub fn clamp_raw(id: usize, value: f64) -> u32 {
     if id >= PARAM_COUNT {
         return 0;
     }
-    if id == VOLUME {
-        return (value.clamp(0.0, 1.0) * VOLUME_MAX as f64) as u32;
-    }
     let info = &INFO[id];
     let clamped = value.clamp(info.min, info.max);
     if info.stepped {
         clamped.round() as u32
     } else {
-        clamped as u32
+        // Continuous parameters hold millionths, signed: -9 dB is
+        // (-9_000_000i32) as u32, and a negative value must not clamp at 0.
+        (clamped * CONTINUOUS_SCALE).round() as i32 as u32
     }
 }
 #[cfg(test)]
@@ -168,6 +191,30 @@ mod tests {
         assert_eq!(INFO[GENERATOR].name, "Generator Type");
         assert_eq!(INFO[VOICING].name, "Voicing");
         assert_eq!(INFO[OUT_OF_RANGE].name, "Out of Range");
-        assert_eq!(PARAM_COUNT, 21);
+        assert_eq!(INFO[ROBBING_DEPTH].name, "Robbing Depth");
+        // The host-parameter bitmask in src/clap.rs is a u32 (`1u32 << id`),
+        // so every id must stay below 32.
+        assert!(PARAM_COUNT <= 32, "PARAM_COUNT {PARAM_COUNT} does not fit the u32 host bitmask");
+        assert_eq!(PARAM_COUNT, 22);
+    }
+
+    #[test]
+    fn a_continuous_parameter_keeps_its_sign() {
+        // Robbing Depth is negative: a raw word that clamped at zero would
+        // turn -9 dB into 0 dB, and the host would read the default as 0.
+        let id = ROBBING_DEPTH;
+        assert_eq!(clamp_raw(id, -9.0), (-9_000_000i32) as u32);
+        assert_eq!(clamp_raw(id, -12.0), (-12_000_000i32) as u32);
+        assert_eq!(clamp_raw(id, 0.0), 0);
+        // Outside the range clamps to the range, not to zero.
+        assert_eq!(clamp_raw(id, -13.0), (-12_000_000i32) as u32);
+        assert_eq!(clamp_raw(id, 1.0), 0);
+        for value in [INFO[id].min, -9.0, -0.001, 0.0] {
+            let back = raw_value(id, clamp_raw(id, value));
+            assert!((back - value).abs() < 1e-6, "{value} dB became {back} dB");
+        }
+        assert_eq!(raw_value(id, INFO[id].default), -9.0);
+        assert_eq!(raw_value(id, 0), 0.0);
+        assert_eq!(raw_value(usize::MAX, 0), 0.0);
     }
 }

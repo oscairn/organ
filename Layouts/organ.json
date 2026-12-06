@@ -46,6 +46,14 @@
         {"element": "list", "label": "Out of Range", "parameter": {"id": 20}, "visible": {"parameter": {"id": 18}, "value": 0}, "place": {"x": 5, "y": 0, "w": 5, "h": 1}},
         {"element": "knob", "label": "Key Click", "parameter": {"id": 17}, "visible": {"parameter": {"id": 18}, "value": 0}, "place": {"x": 10, "y": 0, "w": 4, "h": 1}}
       ]
+    },
+    {
+      "id": "percussion",
+      "title": "Percussion",
+      "elements": [
+        {"element": "label", "text": "Percussion"},
+        {"element": "knob", "label": "Robbing Depth", "parameter": {"id": 21}, "visible": {"parameter": {"id": 18}, "value": 0}, "place": {"x": 0, "y": 0, "w": 4, "h": 1}}
+      ]
     }
   ]
 }

@@ -65,7 +65,8 @@
     "compartment_crosstalk": { "description": "Fraction of each wheel's compartment partner mixed into it.", "type": "number", "minimum": 0, "maximum": 0.5 },
     "perc_cancel_1ft": { "description": "The Percussion 1' Cancel parameter's default.", "type": "boolean" },
     "perc_normal_drawbar_drop_db": { "description": "The Percussion Drawbar Drop parameter's default, dB.", "type": "number", "minimum": -6, "maximum": 0 },
-    "robbing_depth_db": { "description": "The Robbing Depth parameter's default, dB; 0 is none.", "type": "number", "minimum": -12, "maximum": 0 }
+    "robbing_depth_db": { "description": "The Robbing Depth parameter's default, dB; 0 is none.", "type": "number", "minimum": -12, "maximum": 0 },
+    "drawbar_law": { "description": "The gain at drawbar position 0 to 8 relative to position 8: 9 numbers, 0 to 1, the first 0, the last 1, never decreasing.", "type": "array", "minItems": 9, "maxItems": 9, "items": { "type": "number", "minimum": 0, "maximum": 1 } }
   },
   "$defs": {
     "combo": {

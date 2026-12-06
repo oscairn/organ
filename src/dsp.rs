@@ -315,11 +315,11 @@ struct Derived {
 }
 
 impl Derived {
-    fn new(params: &Params, perc_coef: [f32; 2]) -> Self {
+    fn new(params: &Params, perc_coef: [f32; 2], law: &[f32; 9]) -> Self {
         let drawbars = params.drawbars();
         let mut gain = [0.0f32; TAPS];
         for d in 0..TAPS {
-            gain[d] = drawbars[d] as f32 * (TAP_AMP / 8.0);
+            gain[d] = law[drawbars[d] as usize] * TAP_AMP;
         }
         // As on a B3: with the percussion on, the 1' drawbar is silent on every
         // key. The XK-2's "Percussion Drawbar Cancel" switch turns that off
@@ -660,6 +660,10 @@ pub struct Engine {
     click_pow: [f32; 4],
     click_coef4: f32,
     sample_rate: f64,
+    /// The drawbar law in use: the gain at drawbar position 0..8 relative to
+    /// position 8 (`Voicing::drawbar_law`). Read by `Derived::new` in the
+    /// render path, so it is a plain array, never a `Vec`.
+    drawbar_law: [f32; 9],
 }
 
 impl Engine {
@@ -680,6 +684,7 @@ impl Engine {
             combo_fz: [0.0; 4],
             combo_vib: 0.0,
             table: [0.0; TABLE_SIZE + 1],
+            drawbar_law: crate::voicing::DRAWBAR_LAW_LINEAR,
             wheel_inc: [0; ALL_WHEELS],
             osc_s: [0.0; NW],
             osc_c: [0.0; NW],
@@ -762,6 +767,7 @@ impl Engine {
         self.noise_click = voicing.noise_click;
         self.sample_click = voicing.sample_click;
         self.compartment_crosstalk = voicing.compartment_crosstalk;
+        self.drawbar_law = voicing.drawbar_law;
         self.resample_clicks(voicing);
         self.any_leakage = voicing.leakage.iter().any(|&l| l != 0.0);
         self.leak.fill(0.0);
@@ -954,6 +960,7 @@ impl Engine {
         self.noise_click = other.noise_click;
         self.sample_click = other.sample_click;
         self.compartment_crosstalk = other.compartment_crosstalk;
+        self.drawbar_law = other.drawbar_law;
         swap(&mut self.click_data, &mut other.click_data);
         swap(&mut self.click_clip, &mut other.click_clip);
         for v in self.click_voice.iter_mut() {
@@ -1524,7 +1531,7 @@ impl Engine {
             self.robbing_held = 0;
             return;
         }
-        let mut d = Derived::new(params, self.perc_coef);
+        let mut d = Derived::new(params, self.perc_coef, &self.drawbar_law);
         // A generator change resets the transistor generator's phases and
         // filter; a drawbar move rebuilds the held keys' wheel gains.
         self.sync_generator(&d);
@@ -1544,7 +1551,7 @@ impl Engine {
                 let t = self.events[self.event_head];
                 self.event_head += 1;
                 if self.apply(t, params) {
-                    d = Derived::new(params, self.perc_coef);
+                    d = Derived::new(params, self.perc_coef, &self.drawbar_law);
                     self.sync_drawbars(&d);
                     self.sync_voicing(params.get(crate::params::VOICING).min(1) as usize);
                     self.sync_out_of_range(d.out_of_range);

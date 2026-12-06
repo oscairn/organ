@@ -307,3 +307,72 @@ fn shipped_voicings_carry_no_private_text() {
         assert!(notes.chars().count() <= 4096, "{}: notes is {} characters", f.display(), notes.chars().count());
     }
 }
+/// The RMS of `samples`, in dB.
+fn rms_db(samples: &[f32]) -> f32 {
+    let mean = samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32;
+    20.0 * mean.sqrt().log10()
+}
+
+#[test]
+fn the_vtw_drawbar_law_sets_the_tap_gains() {
+    let v = load("roland-vtw.json").voicing;
+    let law = v.drawbar_law;
+    // The 8' drawbar is drawbar 2. Only it is out, at each position; the key
+    // click is off so the render is the held tone alone.
+    let render = |position: u32| {
+        let mut e = Engine::new();
+        e.activate(48000.0, &v);
+        let p = Params::new();
+        // Every drawbar starts at 8 (`Params::new`), so put them all in and
+        // leave only the 8' drawbar out.
+        for d in 0..9 {
+            p.set(d, 0);
+        }
+        p.set(2, position);
+        p.set(oscairn_organ::params::KEY_CLICK, 0);
+        e.note_on(60, 1.0, 0);
+        let (mut l, mut r) = (vec![0.0f32; 24000], vec![0.0f32; 24000]);
+        for c in 0..187 {
+            e.render(&p, &mut l[c * 128..(c + 1) * 128], &mut r[c * 128..(c + 1) * 128]);
+        }
+        l
+    };
+    // 0.2 s in, past the click and the contact transient.
+    let full = render(8);
+    let full_rms = rms_db(&full[9600..]);
+    for position in 1..8 {
+        let l = render(position);
+        let db = rms_db(&l[9600..]) - full_rms;
+        let want = 20.0 * (law[position as usize] / law[8]).log10();
+        assert!((db - want).abs() < 0.05, "position {position}: {db} dB against the law's {want} dB");
+    }
+}
+
+#[test]
+fn the_reader_refuses_a_bad_drawbar_law() {
+    let base = std::fs::read_to_string("Voicings/hammond-b3.json").unwrap();
+    let good: Value = serde_json::from_str(&base).unwrap();
+    let cases: Vec<(&str, Value)> = vec![
+        ("eight values", serde_json::json!([0.0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875])),
+        ("ten values", serde_json::json!([0.0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1.0, 1.0])),
+        ("a string", serde_json::json!("0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1")),
+        ("a number above 1", serde_json::json!([0.0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1.0000001])),
+        ("a decreasing pair", serde_json::json!([0.0, 0.5, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1.0])),
+        ("a first value of 0.1", serde_json::json!([0.1, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1.0])),
+        ("a last value of 0.9", serde_json::json!([0.0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 0.9])),
+    ];
+    for (what, law) in cases {
+        let mut doc = good.clone();
+        doc["drawbar_law"] = law.clone();
+        let text = doc.to_string();
+        let e = match model::parse(&text) {
+            Ok(_) => panic!("the reader accepted {what}"),
+            Err(e) => e,
+        };
+        assert!(e.contains("drawbar_law"), "{what}: the error {e:?} does not name the field");
+    }
+    // The law itself reads.
+    let mut doc = good;
+    doc["drawbar_law"] = serde_json::json!([0.0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1.0]);
+    assert!(model::parse(&doc.to_string()).is_ok());
+}

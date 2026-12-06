@@ -12,6 +12,10 @@ at 48 kHz with 10 keys held and all drawbars out, **17 µs with all 61 keys
 held** (1.5 and 2.2 µs on the development Mac); see [Benchmark](#benchmark)
 and [docs/performance.md](docs/performance.md).
 
+Every parameter is documented in [docs/parameters.md](docs/parameters.md) and every
+voicing-model field in [docs/models.md](docs/models.md); `tests/docs.rs` fails
+when either drifts from the code.
+
 ## What is done
 
 - **Tonewheel generator.** Not an equal-tempered table. The generator is a

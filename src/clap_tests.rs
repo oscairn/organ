@@ -710,10 +710,10 @@ fn a_model_load_sets_its_parameter_defaults_and_asks_for_a_rescan() {
     let host = recording_host(&mut rec);
     let mut h = with_models(&host, "Voicings");
     let names: Vec<&str> = Instance::from_raw(h.p).models.iter().map(|m| m.name.as_str()).collect();
-    assert_eq!(names, ["Default", "Hammond B-3", "Hammond C-3", "Hammond XK/SK", "setBfree"]);
+    assert_eq!(names, ["Default", "Hammond B-3", "Hammond C-3", "Hammond XK/SK", "Roland VTW", "setBfree"]);
     let mut info = std::mem::MaybeUninit::<clap_param_info>::uninit();
     assert!(unsafe { params_get_info(h.p, TONEWHEEL_MODEL as u32, info.as_mut_ptr()) });
-    assert_eq!(unsafe { info.assume_init() }.max_value, 4.0, "the host sees the instance's model count");
+    assert_eq!(unsafe { info.assume_init() }.max_value, 5.0, "the host sees the instance's model count");
     assert_eq!(value(&h, PERC_DROP), -3.0);
 
     let setbfree = model_index(&h, "setBfree");

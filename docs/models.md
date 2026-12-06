@@ -17,7 +17,7 @@ separate effect and is not covered here; see
 
 A model is a **data file**, not compiled code: one JSON object of kind
 `org.oscairn.organ/voicing`, format version 1, read by `src/model.rs`.
-`docs/voicing.schema.json` is its schema. The organ ships four, in
+`docs/voicing.schema.json` is its schema. The organ ships five, in
 `Voicings/` (below); they are packed as the asset library
 `org.oscairn.organ.voicings` (see [Packaging](#packaging)).
 
@@ -157,11 +157,12 @@ clonewheel research repository
 | `Voicings/hammond-c3.json` | `org.oscairn.organ.hammond-c3` | Hammond C-3 | the same as the B-3 | No source names a difference the engine can express; Hammond's manuals name them together (`robbing-and-perc-cancel.md:34`). |
 | `Voicings/setbfree.json` | `org.oscairn.organ.setbfree` | setBfree | `perc_cancel_1ft` true, `perc_normal_drawbar_drop_db` 20 log10(0.60512) = -4.3631697, `robbing_depth_db` -9, `compartment_crosstalk` 0.01 | `percTriggerBus` `src/tonegen.c:279`, cancel `:1601-1617`; `percDrawbarNormalGain` `:297`, applied `:3589`; `KEYCOMPRESSION` `src/tonegen.h:223`, table `src/tonegen.c:1871-1916`; crosstalk `:311`. Click, wheel level, leakage, waveform and taper stay built in: setBfree's click is a burst length, not a level. |
 | `Voicings/hammond-xk.json` | `org.oscairn.organ.hammond-xk` | Hammond XK/SK | `perc_cancel_1ft` true, `perc_normal_drawbar_drop_db` -3, `robbing_depth_db` 0 | Cancel `robbing-and-perc-cancel.md:34, 48`; Percussion Drawbar Level -3 dB or 0 dB, so -3 (`:39, 48`); no robbing found (`:25`); Leakage Level defaults to Off (`hammond-dsp-progress.md:808`). |
+| `Voicings/roland-vtw.json` | `org.oscairn.organ.roland-vtw` | Roland VTW | `wheel_level`: the VK7Wheel set, 0.00 dB for wheels 1-12 and -4.15 dB for wheels 13-91; `perc_cancel_1ft` false, `perc_normal_drawbar_drop_db` -5.36 | From Roland VTW firmware research: the VK7Wheel wave set's per-wheel record levels; the 1' bar is never switched, so there is no 1' cancel; with percussion normal the other bars drop by 20 log10(34/63) = -5.36 dB against percussion off at the initial percussion level (the high-wheel end of a per-wheel drop that reaches -7.7 dB at the low wheels). Percussion sounds on the 4' or 2 2/3' wheel, as the engine's. Not expressible in the format, so the built-in values stay for them (the file's `notes` lists them): the drawbar law D (0, 3, 6, 12, 21, 38, 63, 89, 127 of 127), the per-key-and-bar powers that sum per wheel, the per-wheel fineTune, the three leakage voices, the key click law, the per-wheel drop and the percussion envelope. The Roland wheel waveforms are not available, so the model uses the engine's own wheel waveforms (sine). |
 | `ComboVoicing::vox_continental()` | (in every model) | | level 0.35, 1.0, 0.5, 0.25; pulse 0.5, 0.25, 0.5, 0.25; filter `FLUTE`; output 0.275 | In the style of a Vox Continental from public descriptions; a starting point, not a measurement. |
 | `ComboVoicing::farfisa_compact()` | (in every model) | | level 0.8, 1.0, 0.9, 0.7; pulse 0.5 all; filter `STRINGS`; output 0.132 | In the style of a Farfisa Compact from public descriptions; a starting point, not a measurement. |
 
-Roland VK/VR and Nord C2 models are not shipped: the sources give nothing for
-them beyond the built-in model's values (the 1' cancel), so a file would be
+Roland VK/VR and Nord C2 models are still not shipped: the sources give nothing
+for them beyond the built-in model's values (the 1' cancel), so a file would be
 the built-in model under another name. They come when their research gives
 real values.
 

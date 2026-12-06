@@ -7,7 +7,7 @@ use std::path::Path;
 
 use oscairn_organ::dsp::Engine;
 use oscairn_organ::model::{self, Model, FIELDS};
-use oscairn_organ::params::Params;
+use oscairn_organ::params::{Params, OUT_OF_RANGE, PERC_CANCEL, PERC_DROP, ROBBING_DEPTH};
 use oscairn_organ::voicing::Voicing;
 use serde_json::Value;
 
@@ -45,7 +45,7 @@ fn every_shipped_model_reads_and_validates_against_the_schema() {
     let schema = schema();
     let files = shipped();
     let names: Vec<_> = files.iter().map(|f| f.file_name().unwrap().to_str().unwrap().to_string()).collect();
-    assert_eq!(names, ["hammond-b3.json", "hammond-c3.json", "hammond-xk.json", "setbfree.json"]);
+    assert_eq!(names, ["hammond-b3.json", "hammond-c3.json", "hammond-xk.json", "roland-vtw.json", "setbfree.json"]);
     let mut ids = BTreeSet::new();
     for f in &files {
         let m = model::read(f).unwrap_or_else(|e| panic!("{e}"));
@@ -172,5 +172,73 @@ fn the_schema_and_the_reader_refuse_the_same_bad_files() {
         let text = doc.to_string();
         assert!(model::parse(&text).is_err(), "the reader accepted a file without {key}");
         assert!(!schema_problems(&schema, &text).is_empty(), "the schema accepted a file without {key}");
+    }
+}
+
+/// The VTW model's `notes` give the drawbar law `D` and its dB, the only place
+/// the format can carry it (there is no drawbar-law member).
+fn vtw_drawbar_law(notes: &str) -> (Vec<i32>, Vec<f64>) {
+    let ints = notes.split("D (0..8, of 127): ").nth(1).expect("the notes give D").split(';').next().unwrap();
+    let d: Vec<i32> = ints.split(',').map(|x| x.trim().parse().unwrap()).collect();
+    let dbs = notes.split("dB re 127: ").nth(1).expect("the notes give the dB").split(';').next().unwrap();
+    let db: Vec<f64> = dbs
+        .split(',')
+        .map(|x| match x.trim() {
+            "-inf" => f64::NEG_INFINITY,
+            s => s.parse().unwrap(),
+        })
+        .collect();
+    (d, db)
+}
+
+#[test]
+fn the_vtw_model_sets_its_documented_parameter_defaults() {
+    let m = load("roland-vtw.json");
+    let defaults = model::parameter_defaults(&m.voicing);
+    // The 1' bar is never switched, so the 1' cancel is off; with percussion
+    // normal the bars drop by 20 log10(floor(127 * 70 / 256) / 63) = -5.36 dB
+    // (the research's level rows at the initial percussion level 70, wheels
+    // 36 and up); the research gives no value for the other two, so the
+    // built-in defaults stay.
+    assert_eq!(defaults[PERC_CANCEL], 0);
+    assert_eq!(defaults[ROBBING_DEPTH], (-9_000_000i32) as u32);
+    assert_eq!(defaults[PERC_DROP], (-5_360_000i32) as u32);
+    assert_eq!(defaults[OUT_OF_RANGE], 0);
+    assert!(!m.voicing.perc_cancel_1ft);
+    assert_eq!(m.voicing.robbing_depth_db, -9.0);
+    let drop = 20.0 * ((127 * 70 / 256) as f64 / 63.0).log10();
+    assert!((m.voicing.perc_normal_drawbar_drop_db as f64 - drop).abs() < 0.005, "{} against {drop}", m.voicing.perc_normal_drawbar_drop_db);
+    assert_eq!(m.voicing.out_of_range, oscairn_organ::wheels::OutOfRange::Extend);
+}
+
+#[test]
+fn the_vtw_drawbar_law_matches_the_research_table() {
+    let text = std::fs::read_to_string("Voicings/roland-vtw.json").unwrap();
+    let doc = serde_json::from_str::<Value>(&text).unwrap();
+    let notes = doc["notes"].as_str().unwrap();
+    let (d, db) = vtw_drawbar_law(notes);
+    assert_eq!(d, [0, 3, 6, 12, 21, 38, 63, 89, 127], "the notes' D");
+    assert_eq!(db.len(), d.len(), "the notes' dB");
+    for i in 0..d.len() {
+        if d[i] == 0 {
+            assert!(db[i].is_infinite() && db[i] < 0.0, "position {i}: {} is not -inf", db[i]);
+        } else {
+            let exact = 20.0 * (d[i] as f64 / 127.0).log10();
+            assert!((db[i] - exact).abs() < 0.1, "position {}: {} dB against {exact} dB", i, db[i]);
+        }
+    }
+}
+
+#[test]
+fn the_vtw_model_uses_the_vk7wheel_levels() {
+    let v = load("roland-vtw.json").voicing;
+    // The VK7Wheel column of the research's per-wheel table: 0.00 dB for
+    // wheels 1-12, -4.15 dB for wheels 13-91.
+    for w in 0..12 {
+        assert_eq!(v.wheel_level[w], 1.0, "wheel {}", w + 1);
+    }
+    let upper = 10.0f64.powf(-4.15 / 20.0) as f32;
+    for w in 12..91 {
+        assert!((v.wheel_level[w] - upper).abs() < 1e-7, "wheel {}: {} against {upper}", w + 1, v.wheel_level[w]);
     }
 }

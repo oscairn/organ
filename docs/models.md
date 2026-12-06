@@ -2,38 +2,92 @@
 
 A voicing model is the part of the organ's sound that belongs to an instrument
 rather than to the engine: the per-wheel level and leakage, the per-key taper,
-the wheel waveforms, the key clicks, the compartment crosstalk, the percussion
-and robbing behavior, and the transistor generator's tabs and filter. In the
-code it is the `Voicing` struct in `src/voicing.rs`. The engine reads it at
-`Engine::activate` (`src/dsp.rs`).
+the wheel waveforms, the key clicks, the compartment crosstalk, the
+transistor generator's tabs and filter, and the defaults of the parameters an
+instrument sets (percussion 1' cancel, percussion drawbar drop, loudness
+robbing, out of range). In the code it is the `Voicing` struct in
+`src/voicing.rs`. The engine reads it at `Engine::activate` (`src/dsp.rs`).
 
 The parameters are in [parameters.md](parameters.md). The rotary speaker is a
 separate effect and is not covered here; see
 [oscairn/effects](https://github.com/oscairn/effects).
 
-## What exists today, and what does not
+## What a model is
 
-Read this first, because it is shorter than the plan the issue describes.
+A model is a **data file**, not compiled code: one JSON object of kind
+`org.oscairn.organ/voicing`, format version 1, read by `src/model.rs`.
+`docs/voicing.schema.json` is its schema. The organ ships four, in
+`Voicings/` (below); they are packed as the asset library
+`org.oscairn.organ.voicings` (see [Packaging](#packaging)).
 
-- A model is **compiled Rust**: a `Voicing` value built by a constructor in
-  `src/voicing.rs`. Seven exist (table below).
-- There is **no model file format** on `main`. No `org.oscairn.organ/voicing`
-  asset type, no schema, no reader, no packager entry, and no host or package
-  documentation for one. Nothing in the repository loads a voicing from a file.
-- The plugin does **not select a model**: `plugin_activate` in `src/clap.rs`
-  calls `engine.activate(sample_rate, &Voicing::default())`. The shipped
-  constructors other than `default` are used by tests only. No parameter, state
-  field or layout control chooses one.
-- No parameter default is set by a model. The four parameters that have a
-  matching model field are listed in [parameters.md](parameters.md).
-- Consequently "old model files without newer fields" do not exist yet. What
-  does exist is the old **state** compatibility, below.
+The one model in the code is the **built-in** model, `Voicing::default()`,
+id `org.oscairn.organ.default`, name `Default`: what the organ plays with no
+file at all, and the value of every field a file leaves out.
 
-The owner's plan (oscairn/organ#2) is a model asset that also sets some
-parameter defaults, and old files without a field loading with the field's
-default. When that is built this file must be rewritten: the sections on making,
-validating, packaging, installing and selecting your own model describe only the
-steps that work today (a source change and a rebuild).
+Not built yet on `main`: choosing a model from the plugin. `plugin_activate`
+in `src/clap.rs` still activates the engine with the built-in model, and no
+parameter takes a default from a model. That is the next step of
+oscairn/organ#2; this file will gain the sections on installing and selecting
+a model with it.
+
+## The file format
+
+```json
+{
+  "kind": "org.oscairn.organ/voicing",
+  "version": 1,
+  "id": "com.example.organ.bright",
+  "name": "Bright"
+}
+```
+
+That is a whole, valid model: the built-in model under another name. The
+rules, which the reader (`src/model.rs`) and the schema both apply:
+
+- The file is a JSON object of at most 1 MiB (`MAX_FILE_BYTES`).
+- `kind` must be `org.oscairn.organ/voicing` and `version` must be 1; anything
+  else is refused, naming what it found. A file for another plugin's model
+  kind is never read as an organ voicing.
+- A member the format does not define is refused (`unknown field ...`), as the
+  host's own file readers refuse them.
+- Every member is checked for its type, range and length, and an array for
+  its exact length. A value out of range is refused, not clamped.
+- A member left out takes the built-in model's value, so a file written
+  before a member existed still loads.
+- The error names the file, the member (with its index in an array) and the
+  allowed range, for example `robbing_depth_db is -20: -12 to 0`.
+
+Not checked: a member given twice (JSON parsers keep the last one; so does
+this one).
+
+`tests/docs.rs` fails if this table and `docs/voicing.schema.json` disagree
+on a member, whether it is required, its type or its range, and
+`tests/models.rs` fails if the schema and the reader do not name the same
+members or do not refuse the same bad files.
+
+| Member | Type | Required | Range | Meaning |
+| --- | --- | --- | --- | --- |
+| `kind` | const | yes | `"org.oscairn.organ/voicing"` | What the file is. |
+| `version` | const | yes | `1` | The format version. |
+| `id` | string | yes | 1 to 128 characters: letters, digits, `.`, `-`, `_` | The model's identity, reverse-DNS style. Saved states name the model by it, so it must not change once a model is shared. |
+| `name` | string | yes | 1 to 64 characters, no control characters | What the plugin shows for the model. |
+| `notes` | string | no | 1 to 4096 characters | Free text for where the values come from. The engine does not read it. |
+| `wheel_level` | array | no | 91 numbers, 0 to 4 | `Voicing.wheel_level`, wheels 1 to 91. |
+| `leakage` | array | no | 91 numbers, 0 to 1 | `Voicing.leakage`. |
+| `key_taper` | array | no | 61 numbers, 0 to 4 | `Voicing.key_taper`, keys C2 to C7. |
+| `wave` | array | no | at most 91 entries `{"wheel": 1 to 91, "cycle": 2 to 4096 numbers, -1 to 1}`, each wheel at most once | `Voicing.wave`: the wheels that play a single cycle. A wheel not listed is a sine. |
+| `noise_click` | number | no | 0 to 4 | `Voicing.noise_click`. |
+| `combo` | array | no | 2 entries, each `{"level": 4 numbers 0 to 1, "pulse": 4 numbers 0.01 to 0.99, "filter", "output": 0 to 4}`; `filter` is `{"type": "bypass"}` or `{"type": "lowpass"`, `"highpass"` or `"bandpass", "hz": 20 to 20000, "q": 0.1 to 20}` | `Voicing.combo`: Vox Continental, then Farfisa Compact, each entry whole. A cutoff above 0.45 times the sample rate is taken as 0.45 times it. |
+| `out_of_range` | enum | no | `"extend"` or `"fold"` | `Voicing.out_of_range`. |
+| `compartment_crosstalk` | number | no | 0 to 0.5 | `Voicing.compartment_crosstalk`. |
+| `perc_cancel_1ft` | boolean | no | true or false | `Voicing.perc_cancel_1ft`. |
+| `perc_normal_drawbar_drop_db` | number | no | -6 to 0 | `Voicing.perc_normal_drawbar_drop_db`; the range is the parameter's. |
+| `robbing_depth_db` | number | no | -12 to 0 | `Voicing.robbing_depth_db`; the range is the parameter's. |
+
+The ranges of the tables (`wheel_level`, `leakage`, `key_taper`,
+`noise_click`, `combo.output`) are bounds against nonsense, not measured
+limits: 4 is +12 dB.
+
 
 ## The fields
 
@@ -43,8 +97,10 @@ row's type differs from the source, or if a scalar field's default here differs
 from `Voicing::default()` or `ComboVoicing::default()`.
 
 "Hidden" means the field is model-only: no CLAP parameter exposes it. A field
-marked with a parameter is the model's counterpart of that parameter.
-"Read" says whether the engine reads the field on `main`.
+marked with a parameter is the model's counterpart of that parameter: a model
+gives that parameter its default. "Read" says whether the engine reads the
+field on `main`. The file member of each field has the field's name; its range
+in a file is in [the file format](#the-file-format) above.
 
 Wheels are numbered 1 to 91 (C1 to F#8) and indexed 0 to 90. Keys of the manual
 are indexed 0 to 60 (MIDI 36 to 96). Linear gains are plain multipliers.
@@ -58,16 +114,14 @@ are indexed 0 to 60 (MIDI 36 to 96). Linear gains are plain multipliers.
 | `Voicing.key_taper` | `[f32; KEY_COUNT]` | 1.0 for every key | yes | hidden | linear gain, 61 entries; the code does not limit the range | One gain applied to the whole set of taps of a key (not per drawbar). A key outside the manual takes the taper of the manual key nearest to it. |
 | `Voicing.wave` | `[Wave; WHEEL_COUNT]` | `Wave::Sine` for every wheel | yes | hidden | `Sine`, or `Cycle(Vec<f32>)`: one cycle of samples | The waveform of each wheel. A `Cycle` is band-limited at `activate` for the wheel's frequency (harmonics at or above 0.45 times the sample rate are dropped) into a 256-point table. |
 | `Voicing.noise_click` | `f32` | 1.0 | yes | hidden | linear gain; 1.0 is the plugin's own noise click, 0.0 none | Level of the shared noise burst on key-on and key-off, multiplying the click level the Key Click parameter sets. |
-| `Voicing.sample_click` | `f32` | 0.0 | yes | hidden | linear gain; 0.0 is no sampled click | Level of the recorded key clicks from `clicks`, on the same Key Click level. |
-| `Voicing.clicks` | `Option<&'a dyn ClickBank>` | none | yes | hidden | a bank with one key-on and one key-off clip per MIDI key, any sample rate | The recorded key-on and key-off clips (`ClickBank`; `MemoryClickBank` is the in-memory one). They are resampled to the host rate at `activate`. A key without a clip has no sampled click. At most 16 sampled clicks sound at once; a seventeenth steals the oldest. |
+| `Voicing.sample_click` | `f32` | 0.0 | yes | hidden | linear gain; 0.0 is no sampled click | Level of the recorded key clicks from `clicks`, on the same Key Click level. Not in the file format: a file cannot carry clicks yet (they come as OSP sample references), and without clicks the level changes nothing. |
+| `Voicing.clicks` | `Option<&'a dyn ClickBank>` | none | yes | hidden | a bank with one key-on and one key-off clip per MIDI key, any sample rate | The recorded key-on and key-off clips (`ClickBank`; `MemoryClickBank` is the in-memory one). They are resampled to the host rate at `activate`. A key without a clip has no sampled click. At most 16 sampled clicks sound at once; a seventeenth steals the oldest. Not in the file format yet (see `sample_click`). |
 | `Voicing.combo` | `[ComboVoicing; 2]` | `[vox_continental(), farfisa_compact()]` | yes | hidden (the Voicing parameter picks the entry) | two entries | The transistor generator's two voicings. Index 0 is `Vox Continental`, index 1 `Farfisa Compact`. See `ComboVoicing` below. |
-| `Voicing.out_of_range` | `OutOfRange` | Extend | at `activate` only | Out of Range (20) | `Extend` or `Fold` | What the tonewheel generator plays for a key outside C2-C7. The Out of Range parameter replaces this on the first render, so on `main` the model's value has no lasting effect. |
+| `Voicing.out_of_range` | `OutOfRange` | Extend | at `activate` only | Out of Range (20) | `Extend` or `Fold`; file: `"extend"` or `"fold"` | What the tonewheel generator plays for a key outside C2-C7. The Out of Range parameter replaces this on the first render, so the model's value has no lasting effect until a model load sets the parameter's default from it (oscairn/organ#2, the selection step). |
 | `Voicing.compartment_crosstalk` | `f32` | 0.0 | yes | hidden | fraction of the partner wheel mixed in; 0.01 is -40 dB; 0.0 is off | Each wheel sounds at (1 - level) of its own gain plus level of its compartment partner's gain (`WHEEL_PAIR`, src/wheels.rs). Wheels 37-41 have no partner. |
-| `Voicing.perc_cancel_1ft` | `bool` | true | no | Percussion 1' Cancel (22) | true or false | Whether percussion silences the 1' drawbar. Recorded for the shipped models; the engine reads the parameter, not this field. |
-| `Voicing.perc_cancel_scope` | `PercCancelScope` | Always | no | hidden | `Always` or `PresetBOnly` | Which keys the cancel applies to: every key, or only the B preset as the XK-5 manual describes it. No engine code uses it. |
-| `Voicing.perc_normal_drawbar_drop_db` | `f32` | 0.0 | no | Percussion Drawbar Drop (23) | dB, 0 is none, negative lowers | How far percussion at Normal lowers the drawbars. Recorded; the engine reads the parameter. |
-| `Voicing.robbing` | `bool` | false | no | hidden | true or false | Whether the model has loudness robbing. Recorded; the engine's robbing is on when the Robbing Depth parameter is not 0. |
-| `Voicing.robbing_depth_db` | `f32` | 0.0 | no | Robbing Depth (21) | dB, the gain at the most keys down | The depth of the robbing curve. Recorded; the engine reads the parameter. |
+| `Voicing.perc_cancel_1ft` | `bool` | true | not yet | Percussion 1' Cancel (22) | true or false | Whether percussion silences the 1' drawbar. The engine reads the parameter; the selection step makes this the parameter's default. Source of the default: Hammond's manuals (XK-2 p.31, B-3/C-3/RT-3). |
+| `Voicing.perc_normal_drawbar_drop_db` | `f32` | -3.0 | not yet | Percussion Drawbar Drop (23) | dB, -6 to 0; 0 is none | How far percussion at Normal lowers the drawbars. The engine reads the parameter; the selection step makes this the parameter's default. Source of the default: the XK-2's Percussion Drawbar Level, -3 dB (XK-2 manual p.32). |
+| `Voicing.robbing_depth_db` | `f32` | -9.0 | not yet | Robbing Depth (21) | dB, -12 to 0; 0 is no robbing | The depth of the robbing curve. The engine reads the parameter; the selection step makes this the parameter's default. Source of the default: setBfree's key compression table, 0 to -9 dB (src/tonegen.c:1871-1916). |
 
 ### `ComboVoicing` (the transistor generator)
 
@@ -85,107 +139,153 @@ footages 16', 8', 4' and 2', in that order.
 (bandpass, 1400 Hz, q 1.2) and `STRINGS` (highpass, 180 Hz, q 0.7).
 `ComboVoicing::default()` is `vox_continental()`.
 
+
 ## The shipped models
 
-Each constructor starts from `Voicing::default()` and changes the fields below.
-The sources are the ones the code comments cite: `src/tonegen.c` and
-`src/tonegen.h` are setBfree's, the research notes are in the private
+Each file states only what its sources give; everything else is the built-in
+model's. The sources are in each file's `notes`. `src/tonegen.c` and
+`src/tonegen.h` are setBfree's; the research notes are in the private
 clonewheel research repository
-(`research/clonewheel-research/notes/robbing-and-perc-cancel.md`, `docs/hammond-parameters-and-model.md`,
-`docs/hammond-dsp-progress.md`, `docs/nord-c2d-study.md`).
+(`research/clonewheel-research/notes/robbing-and-perc-cancel.md`,
+`docs/hammond-parameters-and-model.md`, `docs/hammond-dsp-progress.md`).
+`tests/models.rs` checks every number below against its source.
 
-| Constructor | Fields it sets | Source |
-| --- | --- | --- |
-| `Voicing::default()` | all of the defaults above | The placeholders the engine started with: sine wheels, no leakage, a flat taper, a flat level. `wheel_level`, `leakage` and `key_taper` are uniform placeholders (TODO(historical) in `src/voicing.rs`): the real wheels differ, nothing sourced was found. |
-| `hammond_b3()` | `key_taper`: setBfree's 8' column, -7 dB below key index 17, -3.5 dB below 22, 0 dB below 37, +3.5 dB below 49, +7 dB from 49; `compartment_crosstalk` 0.01 | setBfree taper model `src/tonegen.c:565-577`, the five dB values `src/tonegen.c:132-137`; crosstalk `defaultCompartmentCrosstalk` `src/tonegen.c:311` and `wheelPairs` `src/tonegen.c:181-191`, `850-861`. setBfree tapers per key and bus; the engine has one gain per key, so the 8' bus column is used. |
-| `hammond_c3()` | the same as `hammond_b3()` | No source names a difference the engine can express; the notes treat the B-3 and C-3 as one behavior (`robbing-and-perc-cancel.md:34`). |
-| `setbfree_default()` | `perc_cancel_1ft` true, `perc_cancel_scope` `Always`, `perc_normal_drawbar_drop_db` 20 log10(0.60512) = -4.36, `robbing` true, `robbing_depth_db` -9.0, `compartment_crosstalk` 0.01 | `percTriggerBus` `src/tonegen.c:279`, cancel `src/tonegen.c:1601-1617` and `2163-2167`; `percDrawbarNormalGain` `src/tonegen.c:297`, applied `src/tonegen.c:3589`; `KEYCOMPRESSION` `src/tonegen.h:223`, table `src/tonegen.c:1871-1916`; crosstalk `src/tonegen.c:311`. Key click level, wheel level, leakage, waveform and taper stay the default's: setBfree's click is a burst length, not a level. |
-| `hammond_xk_sk()` | `perc_cancel_1ft` true, `perc_cancel_scope` `PresetBOnly`, `perc_normal_drawbar_drop_db` -3.0 | `robbing-and-perc-cancel.md:34, 48` (cancel), `:68` (XK-5 preset B), `:39, 48` (Normal level -3 dB or 0 dB, so -3). Notes state no robbing (`:25`); leakage is a parameter defaulting to Off (`hammond-dsp-progress.md:808`). |
-| `roland_vk_vr()` | `perc_cancel_1ft` true (the default) | "When percussion is on, the 1' pitch will not be produced", VK-8 manual p.28 (`robbing-and-perc-cancel.md:50`). The notes state no drawbar drop and no robbing. This model equals the default. |
-| `nord_c2()` | `perc_cancel_1ft` true (the default) | The C2's "Perc Drawbar 9 Cancel" is optional (`robbing-and-perc-cancel.md:49`); the C2D panel names it `Perc DB9 Mut` (`nord-c2d-study.md:105`). The notes state no drawbar drop and no robbing. This model equals the default. |
-| `ComboVoicing::vox_continental()` | level 0.35, 1.0, 0.5, 0.25; pulse 0.5, 0.25, 0.5, 0.25; filter `FLUTE`; output 0.275 | In the style of a Vox Continental from public descriptions; a starting point, not a measurement. |
-| `ComboVoicing::farfisa_compact()` | level 0.8, 1.0, 0.9, 0.7; pulse 0.5 all; filter `STRINGS`; output 0.132 | In the style of a Farfisa Compact from public descriptions; a starting point, not a measurement. |
+| File | Id | Name | Members it sets | Source |
+| --- | --- | --- | --- | --- |
+| (built in) | `org.oscairn.organ.default` | Default | none: every field's default above | Sine wheels, no leakage, a flat taper and a flat level are placeholders (TODO(historical) in `src/voicing.rs`): no sourced values were found. The three parameter defaults are sourced in the field table. |
+| `Voicings/hammond-b3.json` | `org.oscairn.organ.hammond-b3` | Hammond B-3 | `key_taper`: setBfree's 8' bus column, -7 dB below key 17, -3.5 dB below 22, 0 dB below 37, +3.5 dB below 49, +7 dB from 49; `compartment_crosstalk` 0.01; `perc_cancel_1ft` true; `perc_normal_drawbar_drop_db` -3; `robbing_depth_db` -9 | Taper `src/tonegen.c:565-577`, its dB values `:132-137` (setBfree tapers per key and bus; the engine has one gain per key, so the 8' column is used); crosstalk `src/tonegen.c:311`; cancel and drop: Hammond XK-2 manual pp.31-32, which describes the original organs (`robbing-and-perc-cancel.md:34, 39`); robbing: no measurement of a B-3 exists, setBfree's table (`src/tonegen.c:1871-1916`) is the only figure (`robbing-and-perc-cancel.md:15, 21`). |
+| `Voicings/hammond-c3.json` | `org.oscairn.organ.hammond-c3` | Hammond C-3 | the same as the B-3 | No source names a difference the engine can express; Hammond's manuals name them together (`robbing-and-perc-cancel.md:34`). |
+| `Voicings/setbfree.json` | `org.oscairn.organ.setbfree` | setBfree | `perc_cancel_1ft` true, `perc_normal_drawbar_drop_db` 20 log10(0.60512) = -4.3631697, `robbing_depth_db` -9, `compartment_crosstalk` 0.01 | `percTriggerBus` `src/tonegen.c:279`, cancel `:1601-1617`; `percDrawbarNormalGain` `:297`, applied `:3589`; `KEYCOMPRESSION` `src/tonegen.h:223`, table `src/tonegen.c:1871-1916`; crosstalk `:311`. Click, wheel level, leakage, waveform and taper stay built in: setBfree's click is a burst length, not a level. |
+| `Voicings/hammond-xk.json` | `org.oscairn.organ.hammond-xk` | Hammond XK/SK | `perc_cancel_1ft` true, `perc_normal_drawbar_drop_db` -3, `robbing_depth_db` 0 | Cancel `robbing-and-perc-cancel.md:34, 48`; Percussion Drawbar Level -3 dB or 0 dB, so -3 (`:39, 48`); no robbing found (`:25`); Leakage Level defaults to Off (`hammond-dsp-progress.md:808`). |
+| `ComboVoicing::vox_continental()` | (in every model) | | level 0.35, 1.0, 0.5, 0.25; pulse 0.5, 0.25, 0.5, 0.25; filter `FLUTE`; output 0.275 | In the style of a Vox Continental from public descriptions; a starting point, not a measurement. |
+| `ComboVoicing::farfisa_compact()` | (in every model) | | level 0.8, 1.0, 0.9, 0.7; pulse 0.5 all; filter `STRINGS`; output 0.132 | In the style of a Farfisa Compact from public descriptions; a starting point, not a measurement. |
+
+Roland VK/VR and Nord C2 models are not shipped: the sources give nothing for
+them beyond the built-in model's values (the 1' cancel), so a file would be
+the built-in model under another name. They come when their research gives
+real values.
 
 ## A complete model
 
-This is a whole model: every field of `Voicing` is stated, so nothing is left to
-the default by accident. The numbers are illustrative, not measurements of any
-instrument.
+Every member is stated, so nothing is left to the built-in model by accident.
+The numbers are illustrative, not measurements of any instrument. The arrays
+are written out in full, as a file must have them (`tests/docs.rs` reads this
+block with the organ's reader, so it stays valid).
 
-```rust
-use oscairn_organ::voicing::{ComboVoicing, PercCancelScope, Voicing, Wave};
-use oscairn_organ::wheels::{KEY_COUNT, OutOfRange, WHEEL_COUNT};
-
-pub fn my_organ() -> Voicing<'static> {
-    // A cycle with a second harmonic at one third of the fundamental's level,
-    // 64 samples long; the engine band-limits it per wheel at activate.
-    let cycle: Vec<f32> = (0..64)
-        .map(|i| {
-            let t = 2.0 * std::f32::consts::PI * i as f32 / 64.0;
-            t.sin() + (2.0 * t).sin() / 3.0
-        })
-        .collect();
-    Voicing {
-        // Quieter top wheels: 1.0 for wheels 1-60, 0.8 for wheels 61-91.
-        wheel_level: std::array::from_fn(|w| if w < 60 { 1.0 } else { 0.8 }),
-        // A trace of quadrature leakage on every wheel.
-        leakage: [0.002; WHEEL_COUNT],
-        // A flat taper.
-        key_taper: [1.0; KEY_COUNT],
-        // The two lowest wheels use the table; the rest are sines.
-        wave: std::array::from_fn(|w| if w < 2 { Wave::Cycle(cycle.clone()) } else { Wave::Sine }),
-        noise_click: 0.5,
-        sample_click: 0.0,
-        clicks: None,
-        combo: [ComboVoicing::vox_continental(), ComboVoicing::farfisa_compact()],
-        out_of_range: OutOfRange::Extend,
-        compartment_crosstalk: 0.01,
-        perc_cancel_1ft: true,
-        perc_cancel_scope: PercCancelScope::Always,
-        perc_normal_drawbar_drop_db: -3.0,
-        robbing: true,
-        robbing_depth_db: -9.0,
-    }
+```json
+{
+  "kind": "org.oscairn.organ/voicing",
+  "version": 1,
+  "id": "com.example.organ.worked-example",
+  "name": "Worked example",
+  "notes": "Illustrative values only: quieter top wheels, a trace of leakage, a flat taper, two low wheels on a table.",
+  "wheel_level": [
+    1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0,
+    1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0,
+    1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0,
+    1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.8, 0.8, 0.8, 0.8,
+    0.8, 0.8, 0.8, 0.8, 0.8, 0.8, 0.8, 0.8, 0.8, 0.8, 0.8, 0.8, 0.8, 0.8, 0.8, 0.8,
+    0.8, 0.8, 0.8, 0.8, 0.8, 0.8, 0.8, 0.8, 0.8, 0.8, 0.8
+  ],
+  "leakage": [
+    0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002,
+    0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002,
+    0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002,
+    0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002,
+    0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002,
+    0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002
+  ],
+  "key_taper": [
+    1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0,
+    1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0,
+    1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0,
+    1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0
+  ],
+  "wave": [
+    {"wheel": 1, "cycle": [
+      0.0, 0.2582, 0.4947, 0.6908, 0.8323, 0.9115, 0.9277, 0.8866,
+      0.8, 0.6826, 0.5506, 0.4188, 0.299, 0.1981, 0.1176, 0.054,
+      0.0, -0.054, -0.1176, -0.1981, -0.299, -0.4188, -0.5506, -0.6826,
+      -0.8, -0.8866, -0.9277, -0.9115, -0.8323, -0.6908, -0.4947, -0.2582
+    ]},
+    {"wheel": 2, "cycle": [
+      0.0, 0.2582, 0.4947, 0.6908, 0.8323, 0.9115, 0.9277, 0.8866,
+      0.8, 0.6826, 0.5506, 0.4188, 0.299, 0.1981, 0.1176, 0.054,
+      0.0, -0.054, -0.1176, -0.1981, -0.299, -0.4188, -0.5506, -0.6826,
+      -0.8, -0.8866, -0.9277, -0.9115, -0.8323, -0.6908, -0.4947, -0.2582
+    ]}
+  ],
+  "noise_click": 0.5,
+  "combo": [
+    {"level": [0.35, 1.0, 0.5, 0.25], "pulse": [0.5, 0.25, 0.5, 0.25], "filter": {"type": "lowpass", "hz": 2200, "q": 0.7}, "output": 0.275},
+    {"level": [0.8, 1.0, 0.9, 0.7], "pulse": [0.5, 0.5, 0.5, 0.5], "filter": {"type": "highpass", "hz": 180, "q": 0.7}, "output": 0.132}
+  ],
+  "out_of_range": "extend",
+  "compartment_crosstalk": 0.01,
+  "perc_cancel_1ft": true,
+  "perc_normal_drawbar_drop_db": -3.0,
+  "robbing_depth_db": -9.0
 }
 ```
 
+The first wheel's cycle is a sine with its second harmonic at a third of its
+level, 32 samples long, scaled to stay within -1 to 1; the engine band-limits
+it per wheel at `activate`.
+
 ## Making your own model
 
-What works today:
+1. Copy a shipped file or the example above and give it your own `id` (a
+   reverse-DNS name you control, such as `com.example.organ.mine`) and
+   `name`. The id is how a saved state finds the model again, so keep it once
+   the model is in use.
+2. Change the members whose values you have a source for, and say where each
+   comes from in `notes`, as the shipped files do. Leave out what you have no
+   value for: it stays the built-in model's.
+3. A table is in its native order: `wheel_level`, `leakage` and `wave` by
+   wheel 1 to 91 (C1 to F#8), `key_taper` by key C2 to C7. Gains are linear
+   multipliers, not dB.
 
-1. Add a constructor like `my_organ` above to `src/voicing.rs`, or write it in a
-   test or example of your own: `Voicing` and its types are public.
-   Starting from `Self::default()` with `..Self::default()` keeps every field you
-   do not name at its default.
-2. Take values from a source you can name, and say which in a comment next to
-   them, as the shipped constructors do.
-3. Use it: to hear it in the plugin, change the `Voicing::default()` in
-   `plugin_activate` (`src/clap.rs`) and rebuild; to render it without the
-   plugin, `activate` an `Engine` with it, as `tests/crosstalk.rs` does:
+## Validating
 
-   ```rust
-   let mut e = oscairn_organ::dsp::Engine::new();
-   e.activate(48000.0, &my_organ());
-   let params = oscairn_organ::params::Params::new();
-   let (mut l, mut r) = ([0.0f32; 128], [0.0f32; 128]);
-   e.note_on(60, 1.0, 0);
-   e.render(&params, &mut l, &mut r);
-   ```
+```sh
+cargo run --release --bin voicing-check -- my-organ.json
+```
 
-4. Validate: `cargo test --locked --release` (what CI runs). The checks that look
-   at a voicing are the length and finiteness test (`b3_tables_have_the_right_length_and_are_finite`
-   in `src/voicing.rs`, which you can copy for your model), the fingerprint tests
-   (`tests/fingerprint.rs`, `tests/range_fingerprint.rs`, which pin the default's
-   output) and the level test (`tests/levels.rs`).
-5. Document it: add a row to the shipped-models table above, and a row to the
-   field table if you add a field. `tests/docs.rs` enforces the field list.
+prints `my-organ.json: ok, <id> "<name>"`, or `refused:` and what is wrong,
+with the same reader the plugin uses, and exits non-zero when a file is
+refused. Any JSON Schema 2020-12 validator can also check a file against
+`docs/voicing.schema.json`; the reader is the reference (the schema cannot
+say that a wheel is listed once in `wave`).
 
-Not possible today: packaging a model as an asset, installing it into a
-running host and selecting it from the plugin. There is no asset type and no
-selector. The host's asset and package documentation (`docs/library-archive.md`
-and RFC 0009 in oscairn/oscairn) describes asset libraries in general, such as
-wavetables; it does not mention a voicing asset, and the organ does not read
-one.
+In this repository `cargo test --locked --release` (what CI runs) also reads
+every file in `Voicings/` with the reader and the schema (`tests/models.rs`)
+and checks the shipped numbers against their sources.
+
+## Packaging
+
+A model is installed as an [asset library](https://github.com/oscairn/oscairn/blob/main/docs/library-archive.md#asset-packages)
+(RFC 0009): an asset package whose files are the models, under `Voicings/`
+in the library's tree. The organ's own models are the library
+`org.oscairn.organ.voicings`:
+
+```sh
+tools/voicings-package.sh ~/oscairn/publisher.key 1.0.0 org.oscairn.organ.voicings-1.0.0.olib
+```
+
+checks every file in `Voicings/` with `voicing-check`, then packs them with
+the host's `oscairn-sign asset-package` (built with Oscairn; on the `PATH`, or
+named by `OSCAIRN_SIGN`) under the plugin's license. Your own models are
+packed the same way, as the library `org.oscairn.organ.user-voicings`, with
+your own name, license and folder:
+
+```sh
+LICENSE_ID=CC0-1.0 LICENSE_FILE=my-voicings/LICENSE \
+    tools/voicings-package.sh my.key 1.0.0 my-voicings.olib org.oscairn.organ.user-voicings "My organ voicings" my-voicings/
+```
+
+where `my-voicings/` holds the `.json` files (any other file in it is left
+out). A device holds one version of a library at a time, so all of your own
+models go in that one library.
 
 ## Compatibility of saved states
 

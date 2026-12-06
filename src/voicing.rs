@@ -265,8 +265,8 @@ pub struct Voicing<'a> {
     ///
     /// setBfree's `defaultCompartmentCrosstalk` (src/tonegen.c:311) is 0.01
     /// and its `wheelPairs` (src/tonegen.c:181-191) name the partner; the
-    /// engine applies the mix to the per-wheel gains (`build_gains`,
-    /// src/dsp.rs).
+    /// engine applies the mix to each key's per-wheel gains as they enter
+    /// the wheel sums (`pool`, src/dsp.rs).
     pub compartment_crosstalk: f32,
     /// Whether percussion cancels the key's 1' drawbar while it sounds.
     ///

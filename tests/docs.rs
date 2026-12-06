@@ -6,10 +6,12 @@
 //! `src/voicing.rs`) and the default of each scalar field (against
 //! `Voicing::default()` and `ComboVoicing::default()`); every member of the
 //! voicing model file (against `model::FIELDS` and `docs/voicing.schema.json`:
-//! required, type and range); and the worked example in docs/models.md, which
-//! the organ's reader must accept. Not checked: the "Unit / value labels",
-//! "Model default" and "What it does" columns, and the defaults of the array
-//! and enum-with-data fields (free text in the docs).
+//! required, type and range); the worked example in docs/models.md, which
+//! the organ's reader must accept; that the shipped-models table names every
+//! file in `Voicings/` once, with the file's id and name; and that no file in
+//! `docs/` cites a path under `research/` or says "private". Not checked: the
+//! "Unit / value labels", "Model default" and "What it does" columns, and the
+//! defaults of the array and enum-with-data fields (free text in the docs).
 
 use oscairn_organ::model::{self, FIELDS};
 use oscairn_organ::params::{raw_value, INFO, PARAM_COUNT};
@@ -17,6 +19,7 @@ use oscairn_organ::voicing::{ComboVoicing, Voicing};
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::fs;
+use std::path::Path;
 
 /// The cells of every table row of `path` whose first cell passes `keep`.
 fn rows(path: &str, keep: impl Fn(&str) -> bool) -> Vec<Vec<String>> {
@@ -184,4 +187,52 @@ fn the_worked_example_in_models_md_is_a_valid_model() {
     let block = after.split("```json\n").nth(1).and_then(|b| b.split("\n```").next()).expect("no json block");
     let m = model::parse(block).unwrap_or_else(|e| panic!("the worked example is refused: {e}"));
     assert_eq!(m.voicing.noise_click, 0.5);
+}
+
+/// Every file in Voicings/ has exactly one row in the shipped-models table of
+/// docs/models.md, the row's Id and Name are the file's, and no row names a
+/// file that does not exist.
+#[test]
+fn the_shipped_models_table_matches_the_voicing_files() {
+    let mut files: Vec<String> = fs::read_dir("Voicings")
+        .unwrap_or_else(|e| panic!("Voicings/: {e}"))
+        .map(|e| e.unwrap().file_name().to_str().unwrap().to_string())
+        .collect();
+    files.sort();
+    let doc = rows("docs/models.md", |c| c.starts_with("Voicings/"));
+    let mut listed: Vec<&str> = doc.iter().map(|c| c[0].as_str()).collect();
+    listed.sort_unstable();
+    let expected: Vec<String> = files.iter().map(|f| format!("Voicings/{f}")).collect();
+    assert_eq!(listed, expected, "docs/models.md's shipped-models table and Voicings/ name different files");
+    for cells in &doc {
+        assert!(cells.len() >= 3, "{}: the row has {} cells, expected 5", cells[0], cells.len());
+        let m = model::read(Path::new(&cells[0])).unwrap_or_else(|e| panic!("{}: {e}", cells[0]));
+        assert_eq!(cells[1], m.id, "{}: id", cells[0]);
+        assert_eq!(cells[2], m.name, "{}: name", cells[0]);
+    }
+}
+
+/// No file in docs/ cites a path under research/ or says "private".
+#[test]
+fn docs_cite_no_private_research_paths() {
+    let mut files = Vec::new();
+    let mut stack = vec![std::path::PathBuf::from("docs")];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display())) {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    assert!(!files.is_empty(), "docs/ has no files");
+    for path in files {
+        let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let lower = text.to_lowercase();
+        assert!(!lower.contains("research/"), "{}: cites a path under research/", path.display());
+        assert!(!lower.contains("private"), "{}: says private", path.display());
+    }
 }

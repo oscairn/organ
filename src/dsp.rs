@@ -1497,7 +1497,7 @@ impl Engine {
                 let r1 = self.release[k] * decay;
                 if r1 < SILENCE {
                     let (taps, x) = self.key_taps(k, r1);
-                    pool(&mut self.gain_rel, &mut self.rel_refs, &taps, &x, false);
+                    pool(&mut self.gain_rel, &mut self.rel_refs, &taps, &x, self.compartment_crosstalk, false);
                     // The transistor generator's releasing gains leave with
                     // the key, at the level the segment ramped them to.
                     for f in 0..FOOTAGES {
@@ -1721,34 +1721,16 @@ impl Engine {
             return;
         }
         let (taps, x) = self.key_taps(k, 1.0);
+        let xt = self.compartment_crosstalk;
         if on {
             if self.release[k] > 0.0 {
                 let (_, xr) = self.key_taps(k, self.release[k]);
-                pool(&mut self.gain_rel, &mut self.rel_refs, &taps, &xr, false);
+                pool(&mut self.gain_rel, &mut self.rel_refs, &taps, &xr, xt, false);
             }
-            pool(&mut self.gain_held, &mut self.held_refs, &taps, &x, true);
+            pool(&mut self.gain_held, &mut self.held_refs, &taps, &x, xt, true);
         } else {
-            pool(&mut self.gain_held, &mut self.held_refs, &taps, &x, false);
-            pool(&mut self.gain_rel, &mut self.rel_refs, &taps, &x, true);
-        }
-    }
-
-    /// Mix each wheel's compartment partner into its terminal gain.
-    ///
-    /// setBfree's default compartment model (src/tonegen.c:850-861): a
-    /// wheel's terminal is the wheel at `1 - level` and its `wheelPairs`
-    /// partner at `level`. The engine sums `wheel * gain` and the pairing is
-    /// an involution, so the same mix on the per-wheel gains is the same
-    /// signal: wheel `w` sounds at `(1 - level) * g[w] + level * g[partner]`.
-    /// Only the ninety-one generator wheels are paired; the extra wheels keep
-    /// their gain. Called only when the level is not zero, so an off model
-    /// renders bit for bit as before.
-    fn mix_compartment(&self, g: &mut [f32; NW]) {
-        let old = *g;
-        let xt = self.compartment_crosstalk;
-        for w in 0..WHEEL_COUNT {
-            let p = WHEEL_PAIR[w] as usize;
-            g[w] = if p == 0 { (1.0 - xt) * old[w] } else { (1.0 - xt) * old[w] + xt * old[p - 1] };
+            pool(&mut self.gain_held, &mut self.held_refs, &taps, &x, xt, false);
+            pool(&mut self.gain_rel, &mut self.rel_refs, &taps, &x, xt, true);
         }
     }
 
@@ -1762,15 +1744,11 @@ impl Engine {
             kbits &= kbits - 1;
             if self.held & (1 << k) != 0 {
                 let (taps, x) = self.key_taps(k, 1.0);
-                pool(&mut h, &mut hr, &taps, &x, true);
+                pool(&mut h, &mut hr, &taps, &x, self.compartment_crosstalk, true);
             } else if self.release[k] > 0.0 {
                 let (taps, x) = self.key_taps(k, self.release[k]);
-                pool(&mut r, &mut rr, &taps, &x, true);
+                pool(&mut r, &mut rr, &taps, &x, self.compartment_crosstalk, true);
             }
-        }
-        if self.compartment_crosstalk != 0.0 {
-            self.mix_compartment(&mut h);
-            self.mix_compartment(&mut r);
         }
         (self.gain_held, self.held_refs, self.gain_rel, self.rel_refs) = (h, hr, r, rr);
         // Only the voicing in use is rebuilt; the other one's sums are stale
@@ -2030,15 +2008,34 @@ fn for_each_unrolled(acc: &mut [[f32; 4]], f: &mut impl FnMut(&mut [f32; 4])) {
 /// in `refs` (`on`), or take them out. A wheel no key in the sum taps goes
 /// back to exactly zero, so float residue cannot build up and its group can
 /// stand still.
-fn pool(g: &mut [f32; NW], refs: &mut [u8; NW], taps: &[usize; TAPS], x: &[f32; TAPS], on: bool) {
-    for d in 0..TAPS {
-        let w = taps[d];
+///
+/// With compartment crosstalk `xt` (oscairn/organ#2) the key's taps are mixed
+/// as setBfree mixes a wheel's terminal (src/tonegen.c:850-861): `1 - xt` of
+/// each tap on its wheel and `xt` on the wheel's partner (`WHEEL_PAIR`), the
+/// partner's share counted as a tap of the partner. The mix is linear, so the
+/// sum of the keys' mixed taps is the mixed sum, and a note event changes it
+/// in place like any other. Wheels 37-41 have no partner; the extra wheels
+/// are not mixed.
+fn pool(g: &mut [f32; NW], refs: &mut [u8; NW], taps: &[usize; TAPS], x: &[f32; TAPS], xt: f32, on: bool) {
+    let mut tap = |w: usize, x: f32| {
         if on {
-            g[w] += x[d];
+            g[w] += x;
             refs[w] += 1;
         } else {
             refs[w] -= 1;
-            g[w] = if refs[w] == 0 { 0.0 } else { g[w] - x[d] };
+            g[w] = if refs[w] == 0 { 0.0 } else { g[w] - x };
+        }
+    };
+    for d in 0..TAPS {
+        let w = taps[d];
+        if xt == 0.0 || w >= WHEEL_COUNT {
+            tap(w, x[d]);
+        } else {
+            tap(w, (1.0 - xt) * x[d]);
+            let partner = WHEEL_PAIR[w] as usize;
+            if partner != 0 {
+                tap(partner - 1, xt * x[d]);
+            }
         }
     }
 }

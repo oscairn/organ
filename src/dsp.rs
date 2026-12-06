@@ -323,14 +323,14 @@ impl Derived {
         }
         // As on a B3: with the percussion on, the 1' drawbar is silent on every
         // key. The XK-2's "Percussion Drawbar Cancel" switch turns that off
-        // (research/clonewheel-research/notes/robbing-and-perc-cancel.md:34,48);
+        // (Hammond XK-2 manual p.31);
         // it is on by default, so the default sound is unchanged.
         if params.get(PERC_ENABLE) != 0 && params.get(crate::params::PERC_CANCEL) != 0 {
             gain[8] = 0.0;
         }
         // Percussion at Normal level lowers the drawbars (the XK-2's
         // "Percussion Drawbar Level", -3 dB or 0 dB:
-        // research/clonewheel-research/notes/robbing-and-perc-cancel.md:39).
+        // XK-2 manual p.32).
         // The drop is the parameter, in dB; it scales every drawbar tap, and
         // the percussion's own level is untouched. Soft level leaves the
         // drawbars alone. At 0 dB the factor is exactly 1.0, so the taps are

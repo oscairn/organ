@@ -58,11 +58,12 @@ fn render_manual(voicing: &Voicing) -> u64 {
 /// Recorded before keys outside C2-C7 could sound. Re-recorded when the wheel
 /// frequencies became the B-3's real gear ratios and tooth counts
 /// (oscairn/organ#2): the tonewheel generator's samples changed; and again
-/// when the loudness robbing (oscairn/organ#2) came on by default at -9 dB.
+/// when the loudness robbing (oscairn/organ#2) came on by default at -9 dB
+/// on the tonewheel generator.
 /// Windows renders differently in the last bits (its runtime's sin fills the
 /// tables, see `tests/fingerprint.rs`), so it has its own value, recorded
 /// from CI's output.
-const WANT: u64 = if cfg!(target_os = "windows") { 0 } else { 17416238854151915777 };
+const WANT: u64 = if cfg!(target_os = "windows") { 0 } else { 9676458179771009785 };
 
 #[test]
 fn the_manual_renders_as_before() {

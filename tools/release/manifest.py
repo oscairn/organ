@@ -8,7 +8,9 @@
 prefix; until the packages schema adopts it, source.tag stays the real tag name).
 The version comes from the tag and must equal the version the plugin itself reports
 in its clap_plugin_descriptor_t (version.py) and the CMake project version. The
-builds rows come from every <NAME>-<platform>.clap found in <distdir>.
+builds rows come from every <NAME>-<platform>.clap found in <distdir>. With ASSET_PACKAGE_FILE in
+release.conf, the voicings package <distdir>/<ASSET_PACKAGE_FILE> (voicings_package.py) is named in
+`assetPackage` and, at ASSET_PACKAGE_VERSION, in `dependencies.assets`.
 """
 import datetime
 import json
@@ -128,6 +130,16 @@ def main():
         'clap': clap_version(),
         'oscairnClap': oscairn_clap,
     }
+    if c.get('ASSET_PACKAGE_FILE'):
+        # The asset package (voicings_package.py): a package of its own, published in the same run, that the plugin needs.
+        path = os.path.join(dist, c['ASSET_PACKAGE_FILE'])
+        if not os.path.isfile(path):
+            sys.exit(f'manifest.py: {path} missing; run tools/release/voicings_package.py first')
+        manifest['dependencies'] = {'assets': [{'id': c['ASSET_PACKAGE_ID'], 'version': c['ASSET_PACKAGE_VERSION']}]}
+        manifest['assetPackage'] = {'id': c['ASSET_PACKAGE_ID'], 'version': c['ASSET_PACKAGE_VERSION'],
+                                    'file': c['ASSET_PACKAGE_FILE'], 'sha256': sha256(path), 'size': os.path.getsize(path)}
+        if c.get('ASSET_PACKAGE_LICENSE'):
+            manifest['assetPackage']['license'] = c['ASSET_PACKAGE_LICENSE']
     with open(out, 'w', encoding='utf-8') as f:
         json.dump(manifest, f, indent=2)
         f.write('\n')

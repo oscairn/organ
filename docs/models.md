@@ -287,6 +287,16 @@ where `my-voicings/` holds the `.json` files (any other file in it is left
 out). A device holds one version of a library at a time, so all of your own
 models go in that one library.
 
+The release builds the organ's own library too: `tools/release/voicings_package.py`
+packs `Voicings/*.json` (after `voicing-check`) as an unsigned archive,
+`oscairn-organ-voicings.olib`, a file of the plugin's GitHub release. The
+release manifest names it (`assetPackage`) and lists it in
+`dependencies.assets`, so installing the organ installs it; the release's
+self-check opens the archive and checks it. Its version is `ASSET_PACKAGE_VERSION`
+in `tools/release/release.conf`, not the plugin's: raise it whenever `Voicings/`
+changes. The repository's import signs and publishes it with the plugin once
+oscairn/packages accepts a same-run asset package.
+
 ## Installing
 
 The organ looks for model files when an instance starts (`plugin_init`), so a

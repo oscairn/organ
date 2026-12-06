@@ -145,8 +145,8 @@ footages 16', 8', 4' and 2', in that order.
 Each file states only what its sources give; everything else is the built-in
 model's. The sources are in each file's `notes`. `src/tonegen.c` and
 `src/tonegen.h` are setBfree's; the Hammond figures come from the Hammond
-XK-2 manual and Hammond's own documentation of the original organs, and the
-Roland VTW figures from Roland VTW firmware research. `tests/models.rs`
+XK-2 and XK-5 manuals, and the Roland VTW figures from Roland VTW firmware
+research. `tests/models.rs`
 checks every number below against its source.
 
 | File | Id | Name | Members it sets | Source |

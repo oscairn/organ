@@ -319,9 +319,26 @@ impl Derived {
         for d in 0..TAPS {
             gain[d] = drawbars[d] as f32 * (TAP_AMP / 8.0);
         }
-        // As on a B3: with the percussion on, the 1' drawbar is silent on every key.
-        if params.get(PERC_ENABLE) != 0 {
+        // As on a B3: with the percussion on, the 1' drawbar is silent on every
+        // key. The XK-2's "Percussion Drawbar Cancel" switch turns that off
+        // (research/clonewheel-research/notes/robbing-and-perc-cancel.md:34,48);
+        // it is on by default, so the default sound is unchanged.
+        if params.get(PERC_ENABLE) != 0 && params.get(crate::params::PERC_CANCEL) != 0 {
             gain[8] = 0.0;
+        }
+        // Percussion at Normal level lowers the drawbars (the XK-2's
+        // "Percussion Drawbar Level", -3 dB or 0 dB:
+        // research/clonewheel-research/notes/robbing-and-perc-cancel.md:39).
+        // The drop is the parameter, in dB; it scales every drawbar tap, and
+        // the percussion's own level is untouched. Soft level leaves the
+        // drawbars alone. At 0 dB the factor is exactly 1.0, so the taps are
+        // bit for bit what they were.
+        if params.get(PERC_ENABLE) != 0 && params.get(crate::params::PERC_LEVEL) != 0 {
+            let drop_db = crate::params::raw_value(crate::params::PERC_DROP, params.get(crate::params::PERC_DROP)) as f32;
+            let drop = db_to_gain(drop_db);
+            for slot in gain.iter_mut() {
+                *slot *= drop;
+            }
         }
         // Modes 1-3 are the scanner's vibrato, 4-6 the scanner's chorus, 7 the
         // transistor generator's pitch vibrato. Mode 7 leaves the scanner dry.

@@ -18,7 +18,7 @@
         {"element": "slider", "label": "1 1/3'", "parameter": {"id": 7}, "visible": {"parameter": {"id": 18}, "value": 0}, "place": {"x": 14, "y": 0, "w": 2, "h": 1}},
         {"element": "slider", "label": "1'", "parameter": {"id": 8}, "visible": {"parameter": {"id": 18}, "value": 0}, "place": {"x": 16, "y": 0, "w": 2, "h": 1}},
         {"element": "slider", "label": "16'", "parameter": {"id": 0}, "visible": {"parameter": {"id": 18}, "value": 1}, "place": {"x": 0, "y": 0, "w": 4, "h": 1}},
-        {"element": "slider", "label": "8'", "parameter": {"id": 2}, "visible": {"parameter": {"id": 18}, "value": 1}, "place": {"x": 4, "y": 0, "w": 4, "h": 1}},
+        {"element": "slider", "label": "8'", "parameter": {"id": 2}, "visible": {"parameter": {"id": 18}, "value": 1}, "place": {"x": 6, "y": 0, "w": 6, "h": 1}},
         {"element": "slider", "label": "4'", "parameter": {"id": 3}, "visible": {"parameter": {"id": 18}, "value": 1}, "place": {"x": 8, "y": 0, "w": 4, "h": 1}},
         {"element": "slider", "label": "2'", "parameter": {"id": 5}, "visible": {"parameter": {"id": 18}, "value": 1}, "place": {"x": 12, "y": 0, "w": 4, "h": 1}},
         {"element": "label", "text": "Percussion", "visible": {"parameter": {"id": 18}, "value": 0}},
@@ -52,7 +52,9 @@
       "title": "Percussion",
       "elements": [
         {"element": "label", "text": "Percussion"},
-        {"element": "knob", "label": "Robbing", "parameter": {"id": 21}, "visible": {"parameter": {"id": 18}, "value": 0}, "place": {"x": 0, "y": 0, "w": 6, "h": 1}}
+        {"element": "knob", "label": "Robbing", "parameter": {"id": 21}, "visible": {"parameter": {"id": 18}, "value": 0}, "place": {"x": 0, "y": 0, "w": 6, "h": 1}},
+        {"element": "switch", "label": "1' Cancel", "parameter": {"id": 22}, "visible": {"parameter": {"id": 18}, "value": 0}, "place": {"x": 6, "y": 0, "w": 6, "h": 1}},
+        {"element": "knob", "label": "Drawbar Drop", "parameter": {"id": 23}, "visible": {"parameter": {"id": 18}, "value": 0}, "place": {"x": 12, "y": 0, "w": 6, "h": 1}}
       ]
     }
   ]

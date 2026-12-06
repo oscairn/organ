@@ -553,6 +553,7 @@ fn choice_names(id: clap_id) -> Option<[&'static str; 2]> {
         GENERATOR => ["Tonewheel", "Transistor"],
         VOICING => ["Vox Continental", "Farfisa Compact"],
         OUT_OF_RANGE => ["Extend", "Fold"],
+        PERC_CANCEL => ["Off", "On"],
         _ => return None,
     })
 }

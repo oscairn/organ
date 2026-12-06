@@ -123,6 +123,20 @@ pub const KEY_BASE: u8 = 36;
 /// a fourth (+31), 1' three octaves (+36).
 pub const DRAWBAR_OFFSET: [i32; 9] = [-12, 7, 0, 12, 19, 24, 28, 31, 36];
 
+/// The wheel each wheel is paired with in its compartment, or 0 for none.
+///
+/// setBfree's `wheelPairs` (src/tonegen.c:181-191), one-based with 0 = not
+/// used: wheel 1 pairs with 49, ... 36 with 84, 42 with 85, ... 48 with 91,
+/// and wheels 37-41 have no pair. Stored zero-based as the partner index plus
+/// one, so 0 is none and `WHEEL_PAIR[WHEEL_PAIR[w] - 1] == w + 1` for every
+/// paired wheel.
+pub const WHEEL_PAIR: [u16; WHEEL_COUNT] = [
+    49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72,
+    73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 0, 0, 0, 0, 0, 85, 86, 87, 88, 89, 90, 91, 1, 2, 3,
+    4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29,
+    30, 31, 32, 33, 34, 35, 36, 42, 43, 44, 45, 46, 47, 48,
+];
+
 /// Wheel-index offset of the percussion's second harmonic (the 4' wheel).
 pub const PERC_SECOND_OFFSET: i32 = 12;
 

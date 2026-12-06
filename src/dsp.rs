@@ -42,8 +42,8 @@ use std::sync::atomic::Ordering;
 use crate::params::{Params, KEY_CLICK, PERC_ENABLE, PERC_LEVEL, PERC_TRIGGER, VIBRATO};
 use crate::voicing::{Voicing, Wave, FOOTAGES};
 use crate::wheels::{
-    fold_pitch, key_wheel, source_wheel, wheel_freq, OutOfRange, ALL_WHEELS, DRAWBAR_OFFSET, KEY_BASE, KEY_COUNT,
-    PERC_SECOND_OFFSET, PERC_THIRD_OFFSET, WHEEL_COUNT, WHEEL_PAIR,
+    fold_octaves, fold_pitch, key_wheel, source_wheel, wheel_freq, OutOfRange, ALL_WHEELS, DRAWBAR_OFFSET, KEY_BASE,
+    KEY_COUNT, PERC_SECOND_OFFSET, PERC_THIRD_OFFSET, WHEEL_COUNT, WHEEL_PAIR,
 };
 
 /// Every MIDI note is a key: the manual's sixty-one and the keys outside it
@@ -74,6 +74,10 @@ const TABLE_POINTS: usize = 256;
 /// Sampled-click voices. A seventeenth click steals the oldest.
 const CLICK_VOICES: usize = 16;
 const TAP_AMP: f32 = 1.0 / TAPS as f32;
+/// The largest number of octaves any key and drawbar can fold: the largest ask
+/// is MIDI 127's 1' (127 + 36 = 163) and the lowest ladder bottom is 0, so at
+/// most (163 - 0) / 12 = 13.
+const MAX_FOLD_OCTAVES: usize = 13;
 
 /// The transistor generator's pitch range: every pitch any key's footage can
 /// reach. A key's 16' footage is the pitch an octave below the key (MIDI 24
@@ -591,6 +595,15 @@ pub struct Engine {
     perc_gain_active: bool,
     /// The drawbar gains `gain_held` was built with.
     gain_drawbars: [f32; TAPS],
+    /// The gain each key's tap gets for the octaves the generator's ladder
+    /// fold shifted it by: `10^(n * foldback_db_per_octave / 20)`, per key
+    /// and drawbar. Built at `activate` and `take_voicing` (and rebuilt with
+    /// the taps when the Out of Range parameter changes), never on the audio
+    /// thread per sample.
+    fold_gain: [[f32; TAPS]; KEYS],
+    /// The voicing's attenuation of the ladder fold, in dB per octave
+    /// (`Voicing::foldback_db_per_octave`); `build_fold_gain` reads it.
+    foldback_db_per_octave: f32,
     /// The wheel each key's drawbar taps.
     tap: [[usize; TAPS]; KEYS],
     held: KeySet,
@@ -707,6 +720,8 @@ impl Engine {
             gain_perc_end: [0.0; NW],
             perc_gain_active: false,
             gain_drawbars: [0.0; TAPS],
+            fold_gain: [[1.0; TAPS]; KEYS],
+            foldback_db_per_octave: 0.0,
             tap: [[0; TAPS]; KEYS],
             held: 0,
             sustain: false,
@@ -768,6 +783,7 @@ impl Engine {
         self.sample_click = voicing.sample_click;
         self.compartment_crosstalk = voicing.compartment_crosstalk;
         self.drawbar_law = voicing.drawbar_law;
+        self.foldback_db_per_octave = voicing.foldback_db_per_octave;
         self.resample_clicks(voicing);
         self.any_leakage = voicing.leakage.iter().any(|&l| l != 0.0);
         self.leak.fill(0.0);
@@ -958,9 +974,10 @@ impl Engine {
     pub fn take_voicing(&mut self, other: &mut Engine) {
         use std::mem::swap;
         self.noise_click = other.noise_click;
-        self.sample_click = other.sample_click;
         self.compartment_crosstalk = other.compartment_crosstalk;
         self.drawbar_law = other.drawbar_law;
+        self.foldback_db_per_octave = other.foldback_db_per_octave;
+        self.build_fold_gain();
         swap(&mut self.click_data, &mut other.click_data);
         swap(&mut self.click_clip, &mut other.click_clip);
         for v in self.click_voice.iter_mut() {
@@ -1286,6 +1303,29 @@ impl Engine {
                 let e = 2.0 * (om / 2.0).sin();
                 self.perc_e[k][h] = e as f32;
                 self.perc_c0[k][h] = (om.sin() / e) as f32;
+            }
+        }
+        self.build_fold_gain();
+    }
+
+    /// Fill `fold_gain` from `foldback_db_per_octave` and the octave count of
+    /// every key and tap for `out_of_range`. No allocation, and no `powf` per
+    /// key and tap: the factor depends only on the octave count, so it is one
+    /// table of `MAX_FOLD_OCTAVES + 1` entries.
+    fn build_fold_gain(&mut self) {
+        let mode = self.out_of_range;
+        // The largest ask any key and drawbar can make is MIDI 127's 1'
+        // (127 + 36 = 163) and the lowest ladder bottom is 0, so no tap folds
+        // more than (163 - 0) / 12 = 13 octaves.
+        let mut by_octave = [1.0f32; MAX_FOLD_OCTAVES + 1];
+        for (n, slot) in by_octave.iter_mut().enumerate().skip(1) {
+            *slot = db_to_gain(self.foldback_db_per_octave * n as f32);
+        }
+        for k in 0..KEYS {
+            let key = KEY_LOW + k as u8;
+            for d in 0..TAPS {
+                let octaves = fold_octaves(key, DRAWBAR_OFFSET[d], mode) as usize;
+                self.fold_gain[k][d] = by_octave[octaves.min(MAX_FOLD_OCTAVES)];
             }
         }
     }
@@ -1830,7 +1870,8 @@ impl Engine {
         }
     }
 
-    /// Key `k`'s nine wheels and its gain on each at `level`.
+    /// Key `k`'s nine wheels and its gain on each at `level`, with the
+    /// generator's ladder-fold attenuation of each tap (`fold_gain`).
     fn key_taps(&self, k: usize, level: f32) -> ([usize; TAPS], [f32; TAPS]) {
         // While the percussion sounds it takes over the key's 1' drawbar.
         let g8 = if self.perc[k] > 0.0 { 0.0 } else { self.gain_drawbars[8] };
@@ -1838,7 +1879,7 @@ impl Engine {
         let mut x = [0.0f32; TAPS];
         for d in 0..TAPS {
             let gd = if d == 8 { g8 } else { self.gain_drawbars[d] };
-            x[d] = gd * level * self.wheel_level[self.tap[k][d]];
+            x[d] = gd * level * self.wheel_level[self.tap[k][d]] * self.fold_gain[k][d];
         }
         (self.tap[k], x)
     }

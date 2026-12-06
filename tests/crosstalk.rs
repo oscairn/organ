@@ -72,3 +72,35 @@ fn b3_crosstalk_puts_the_pair_wheel_at_minus_40_db() {
         assert!(off < -60.0, "the default model at {rate} Hz: {off} dB");
     }
 }
+#[test]
+fn a_released_key_leaves_no_crosstalk_behind() {
+    // A note event updated the wheel sums without the partner mix: after a
+    // key's release ended, the held sum kept a -40 dB trace of its partner
+    // wheels and lacked 1% of its own, until the next rebuild.
+    let voicing = Voicing { compartment_crosstalk: 0.01, ..Voicing::default() };
+    let params = Params::new();
+    let render = |release: bool| {
+        let mut e = Engine::new();
+        e.activate(48000.0, &voicing);
+        e.note_on(56, 1.0, 0);
+        if release {
+            e.note_on(60, 1.0, 0);
+        }
+        let (mut l, mut r) = ([0.0f32; 128], [0.0f32; 128]);
+        e.render(&params, &mut l, &mut r);
+        if release {
+            e.note_off(60, 0);
+        }
+        // One second: the release (0.41 s to the cutoff) is over.
+        let mut out = Vec::new();
+        for _ in 0..375 {
+            e.render(&params, &mut l, &mut r);
+            out.extend_from_slice(&l);
+        }
+        out
+    };
+    let (released, only) = (render(true), render(false));
+    let tail = released.len() - 4800;
+    let d = released[tail..].iter().zip(&only[tail..]).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+    assert!(d < 1e-5, "0.1 s after the release ended the output is {d} from the key held alone");
+}

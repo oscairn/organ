@@ -5,10 +5,14 @@
 //! boxed whole at `create_plugin`, `plugin_data` points at the `Instance` data
 //! beside it, and `destroy` frees the box.
 
-use std::ffi::{c_char, c_void, CStr};
+use std::ffi::{c_char, c_void, CStr, CString};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::OnceLock;
 
 use clap_sys::events::*;
 use clap_sys::ext::audio_ports::*;
+use clap_sys::ext::log::*;
 use clap_sys::ext::note_ports::*;
 use clap_sys::ext::params::*;
 use clap_sys::ext::render::*;
@@ -24,9 +28,11 @@ use clap_sys::stream::*;
 use clap_sys::string_sizes::{CLAP_NAME_SIZE, CLAP_PATH_SIZE};
 use clap_sys::version::CLAP_VERSION;
 
-use crate::dsp::Engine;
-use crate::params::{Params, INFO, PARAM_COUNT};
+use crate::dsp::{Engine, VoicingSwap};
+use crate::model::{self, Listed, Model};
+use crate::params::{Params, INFO, PARAM_COUNT, TONEWHEEL_MODEL};
 use crate::state;
+use crate::voicing::Voicing;
 
 pub const PLUGIN_ID: &CStr = c"org.oscairn.organ";
 pub const PLUGIN_NAME: &CStr = c"Oscairn Organ";
@@ -57,6 +63,25 @@ static FEATURES: Features = Features([
     std::ptr::null(),
 ]);
 
+/// The plugin file's path, from `clap_entry.init`: the organ's own models are
+/// beside it under a host without Oscairn's assets extension.
+static PLUGIN_PATH: OnceLock<PathBuf> = OnceLock::new();
+
+/// Oscairn's host assets extension (oscairn-clap `assets.h`): only
+/// `library_root`, which drafts 2 to 4 have at the same place.
+#[repr(C)]
+struct OscairnHostAssets {
+    resolve: *const c_void,
+    library_root: Option<unsafe extern "C" fn(*const c_void, *const c_char, *const c_char, *mut c_char, u32) -> bool>,
+}
+const OSCAIRN_EXT_ASSETS: [&CStr; 3] = [c"oscairn.assets/draft-4", c"oscairn.assets/draft-3", c"oscairn.assets/draft-2"];
+/// The asset libraries the organ's models come in (docs/models.md): its own,
+/// then the user's.
+const VOICING_LIBRARIES: [(&CStr, &CStr); 2] =
+    [(c"org.oscairn.organ.voicings", c"1.0.0"), (c"org.oscairn.organ.user-voicings", c"")];
+/// `want_model` when no model is asked for.
+const NO_MODEL: u32 = u32::MAX;
+
 // repr(C): the host is handed a pointer to the Instance as a clap_plugin, so `api` must be at offset 0.
 #[repr(C)]
 struct Instance {
@@ -64,6 +89,23 @@ struct Instance {
     engine: Engine,
     params: Params,
     processing: bool,
+    host: *const clap_host,
+    /// The host's params and log extensions, from `init`; null without them.
+    host_params_ext: *const clap_host_params,
+    host_log: *const clap_host_log,
+    /// Main thread: the models this instance lists (the built-in one first),
+    /// the one loaded, its voicing and the parameter defaults it gives.
+    models: Vec<Listed>,
+    model: usize,
+    voicing: Voicing<'static>,
+    defaults: [u32; PARAM_COUNT],
+    /// Main thread: the sample rate of the last `activate`, while active.
+    active_rate: Option<f64>,
+    /// The model the host asked for (a Tonewheel Model value), for the main
+    /// thread to load; `NO_MODEL` when none.
+    want_model: AtomicU32,
+    /// A model's prepared engine, on its way to the audio thread.
+    swap: VoicingSwap,
     /// Last value sent to the host in a parameter flush output.
     last_flushed: [u32; PARAM_COUNT],
     /// Bit i set while parameter i was set by the host and the engine has not
@@ -182,6 +224,9 @@ impl Instance {
         if id < PARAM_COUNT as u32 {
             self.host_params |= 1u32 << id;
             self.engine.param(id, value, time);
+            if id == TONEWHEEL_MODEL as u32 {
+                self.ask_for_model(value);
+            }
         }
     }
 
@@ -200,6 +245,82 @@ impl Instance {
 }
 
 impl Instance {
+    /// A message for the user: through the host's log, or stderr without one.
+    fn log(&self, severity: clap_log_severity, msg: &str) {
+        let log = unsafe { self.host_log.as_ref() }.and_then(|l| l.log);
+        match (log, CString::new(msg)) {
+            (Some(log), Ok(text)) => unsafe { log(self.host, severity, text.as_ptr()) },
+            _ => eprintln!("Oscairn Organ: {msg}"),
+        }
+    }
+
+    /// The host changed the Tonewheel Model parameter (audio or main thread):
+    /// the main thread loads the model (`plugin_on_main_thread`).
+    fn ask_for_model(&self, value: f64) {
+        self.want_model.store(crate::params::clamp_raw(TONEWHEEL_MODEL, value), Ordering::Relaxed);
+        if let Some(callback) = unsafe { self.host.as_ref() }.and_then(|h| h.request_callback) {
+            unsafe { callback(self.host) };
+        }
+    }
+
+    /// Ask the host to read the parameters again.
+    fn rescan(&self, flags: clap_param_rescan_flags) {
+        if let Some(rescan) = unsafe { self.host_params_ext.as_ref() }.and_then(|h| h.rescan) {
+            unsafe { rescan(self.host, flags) };
+        }
+    }
+
+    /// Main thread: list the models in `folders` (and the built-in one).
+    fn list_models(&mut self, folders: &[PathBuf]) {
+        let mut refused = Vec::new();
+        self.models = model::list(folders, &mut refused);
+        for reason in refused {
+            self.log(CLAP_LOG_WARNING, &format!("voicing model refused: {reason}"));
+        }
+    }
+
+    /// Main thread: load model `index` and hand it to the engine, without a
+    /// lock or an allocation on the audio thread. The parameters it has a
+    /// field for take its values as their defaults; with `set_values` (the
+    /// user chose the model) they are set to them too, while a state load
+    /// keeps the values it saved. The host is asked to read the parameters'
+    /// info and values again. A model that cannot be read is refused and
+    /// logged: the loaded one stays, and the parameter goes back to it.
+    fn select_model(&mut self, index: usize, set_values: bool) -> Result<(), String> {
+        let read = match self.models.get(index) {
+            None => Err(format!("there is no voicing model {index}")),
+            Some(Listed { path: None, .. }) => Ok(Model::built_in()),
+            Some(Listed { path: Some(path), id, .. }) => model::read(path).and_then(|m| {
+                if &m.id == id { Ok(m) } else { Err(format!("{}: its id changed to {} since it was listed", path.display(), m.id)) }
+            }),
+        };
+        let m = match read {
+            Ok(m) => m,
+            Err(e) => {
+                self.log(CLAP_LOG_ERROR, &format!("voicing model refused: {e}"));
+                self.params.set(TONEWHEEL_MODEL, self.model as u32);
+                self.rescan(CLAP_PARAM_RESCAN_VALUES);
+                return Err(e);
+            }
+        };
+        self.defaults = model::parameter_defaults(&m.voicing);
+        if set_values {
+            for &i in &model::MODEL_PARAMETERS {
+                self.params.set(i, self.defaults[i]);
+            }
+        }
+        self.params.set(TONEWHEEL_MODEL, index as u32);
+        self.model = index;
+        if let Some(rate) = self.active_rate {
+            let mut prepared = Box::new(Engine::new());
+            prepared.activate(rate, &m.voicing);
+            self.swap.publish(prepared);
+        }
+        self.voicing = m.voicing;
+        self.rescan(CLAP_PARAM_RESCAN_INFO | CLAP_PARAM_RESCAN_VALUES);
+        Ok(())
+    }
+
     fn from_raw(plugin: *const clap_plugin) -> &'static mut Instance {
         // The clap_plugin is the first field of the box; plugin_data points at
         // the Instance itself.
@@ -210,8 +331,41 @@ impl Instance {
     }
 }
 
-unsafe extern "C" fn entry_init(_path: *const c_char) -> bool {
+unsafe extern "C" fn entry_init(path: *const c_char) -> bool {
+    if !path.is_null() {
+        if let Ok(p) = unsafe { CStr::from_ptr(path) }.to_str() {
+            let _ = PLUGIN_PATH.set(PathBuf::from(p));
+        }
+    }
     true
+}
+
+/// The folders the organ's models are in, its own first (docs/models.md,
+/// "Installing"). Under a host with Oscairn's assets extension, the
+/// `Voicings` folder of each of `VOICING_LIBRARIES` that is installed;
+/// otherwise `Oscairn Organ/Voicings` beside the plugin file.
+fn model_folders(host: *const clap_host) -> Vec<PathBuf> {
+    let get = unsafe { host.as_ref() }.and_then(|h| h.get_extension);
+    let assets = get.and_then(|get| {
+        OSCAIRN_EXT_ASSETS
+            .iter()
+            .map(|id| unsafe { get(host, id.as_ptr()) } as *const OscairnHostAssets)
+            .find(|p| !p.is_null())
+    });
+    match assets.and_then(|a| unsafe { (*a).library_root }) {
+        Some(library_root) => VOICING_LIBRARIES
+            .iter()
+            .filter_map(|(id, version)| {
+                let mut path = [0 as c_char; 4096];
+                let found = unsafe { library_root(host as *const c_void, id.as_ptr(), version.as_ptr(), path.as_mut_ptr(), path.len() as u32) };
+                let root = unsafe { CStr::from_ptr(path.as_ptr()) }.to_str().ok()?;
+                found.then(|| PathBuf::from(root).join("Voicings"))
+            })
+            .collect(),
+        // A host with the extension but no library_root (draft 1) has no asset libraries for us.
+        None if assets.is_some() => Vec::new(),
+        None => PLUGIN_PATH.get().and_then(|p| p.parent()).map(|d| vec![d.join("Oscairn Organ").join("Voicings")]).unwrap_or_default(),
+    }
 }
 
 unsafe extern "C" fn entry_deinit() {}
@@ -256,7 +410,6 @@ unsafe extern "C" fn factory_create(
     if id.is_null() || CStr::from_ptr(id) != PLUGIN_ID {
         return std::ptr::null();
     }
-    let host = host as *mut clap_host;
     let params = Params::new();
     // The host's values are the starting point: the first block must not
     // report every default as a change.
@@ -282,6 +435,16 @@ unsafe extern "C" fn factory_create(
         engine: Engine::new(),
         params,
         processing: false,
+        host,
+        host_params_ext: std::ptr::null(),
+        host_log: std::ptr::null(),
+        models: model::list(&[], &mut Vec::new()),
+        model: 0,
+        voicing: Voicing::default(),
+        defaults: INFO.map(|info| info.default),
+        active_rate: None,
+        want_model: AtomicU32::new(NO_MODEL),
+        swap: VoicingSwap::new(),
         last_flushed,
         host_params: 0,
         note_pending: [[(-1, -1, -1, 0); 4]; 128],
@@ -289,12 +452,17 @@ unsafe extern "C" fn factory_create(
     });
     let mut instance = instance;
     instance.api.plugin_data = &mut *instance as *mut Instance as *mut c_void;
-    // Keep the host pointer reachable for extensions that need it.
-    let _ = host;
     Box::into_raw(instance) as *const clap_plugin
 }
 
-unsafe extern "C" fn plugin_init(_p: *const clap_plugin) -> bool {
+unsafe extern "C" fn plugin_init(p: *const clap_plugin) -> bool {
+    let inst = Instance::from_raw(p);
+    if let Some(get) = unsafe { inst.host.as_ref() }.and_then(|h| h.get_extension) {
+        inst.host_params_ext = unsafe { get(inst.host, CLAP_EXT_PARAMS.as_ptr()) } as *const clap_host_params;
+        inst.host_log = unsafe { get(inst.host, CLAP_EXT_LOG.as_ptr()) } as *const clap_host_log;
+    }
+    let folders = model_folders(inst.host);
+    inst.list_models(&folders);
     true
 }
 
@@ -311,11 +479,17 @@ unsafe extern "C" fn plugin_activate(
     _max: u32,
 ) -> bool {
     let inst = Instance::from_raw(p);
-    inst.engine.activate(sample_rate, &crate::voicing::Voicing::default());
+    // Not processing: a model prepared for the old rate is dropped, and the
+    // engine is built with the loaded model.
+    inst.swap.clear();
+    inst.engine.activate(sample_rate, &inst.voicing);
+    inst.active_rate = Some(sample_rate);
     true
 }
 
-unsafe extern "C" fn plugin_deactivate(_p: *const clap_plugin) {}
+unsafe extern "C" fn plugin_deactivate(p: *const clap_plugin) {
+    Instance::from_raw(p).active_rate = None;
+}
 
 unsafe extern "C" fn plugin_start_processing(p: *const clap_plugin) -> bool {
     Instance::from_raw(p).processing = true;
@@ -330,7 +504,13 @@ unsafe extern "C" fn plugin_reset(p: *const clap_plugin) {
     Instance::from_raw(p).engine.reset();
 }
 
-unsafe extern "C" fn plugin_on_main_thread(_p: *const clap_plugin) {}
+unsafe extern "C" fn plugin_on_main_thread(p: *const clap_plugin) {
+    let inst = Instance::from_raw(p);
+    let want = inst.want_model.swap(NO_MODEL, Ordering::Relaxed);
+    if want != NO_MODEL {
+        let _ = inst.select_model(want as usize, true);
+    }
+}
 
 unsafe extern "C" fn plugin_process(p: *const clap_plugin, process: *const clap_process) -> clap_process_status {
     let inst = Instance::from_raw(p);
@@ -338,6 +518,8 @@ unsafe extern "C" fn plugin_process(p: *const clap_plugin, process: *const clap_
         return CLAP_PROCESS_SLEEP;
     }
     let proc = unsafe { &*process };
+    // A model the main thread prepared takes over before this block's events.
+    inst.swap.take_into(&mut inst.engine);
     let events = proc.in_events;
     if !events.is_null() {
         let in_events = unsafe { &*events };
@@ -449,6 +631,9 @@ fn set_param(inst: &mut Instance, id: clap_id, value: f64) {
         inst.params.set(id as usize, raw);
         // The host set this value; do not echo it back.
         inst.last_flushed[id as usize] = raw;
+        if id == TONEWHEEL_MODEL as u32 {
+            inst.ask_for_model(value);
+        }
     }
 }
 
@@ -493,7 +678,7 @@ unsafe extern "C" fn params_count(_p: *const clap_plugin) -> u32 {
 }
 
 unsafe extern "C" fn params_get_info(
-    _p: *const clap_plugin,
+    p: *const clap_plugin,
     index: u32,
     out: *mut clap_param_info,
 ) -> bool {
@@ -501,6 +686,10 @@ unsafe extern "C" fn params_get_info(
         return false;
     }
     let info = &INFO[index as usize];
+    let inst = Instance::from_raw(p);
+    // The loaded model's defaults, and the model count for its own parameter.
+    let max = if index as usize == TONEWHEEL_MODEL { (inst.models.len() - 1) as f64 } else { info.max };
+    let default = inst.defaults[index as usize];
     unsafe {
         (*out).id = info.id;
         (*out).flags = if info.stepped {
@@ -519,8 +708,8 @@ unsafe extern "C" fn params_get_info(
             (*out).module[i] = 0;
         }
         (*out).min_value = info.min;
-        (*out).max_value = info.max;
-        (*out).default_value = crate::params::raw_value(info.id as usize, info.default);
+        (*out).max_value = max;
+        (*out).default_value = crate::params::raw_value(info.id as usize, default);
     }
     true
 }
@@ -559,7 +748,7 @@ fn choice_names(id: clap_id) -> Option<[&'static str; 2]> {
 }
 
 unsafe extern "C" fn params_value_to_text(
-    _p: *const clap_plugin,
+    p: *const clap_plugin,
     id: clap_id,
     value: f64,
     out: *mut c_char,
@@ -568,7 +757,15 @@ unsafe extern "C" fn params_value_to_text(
     if out.is_null() || cap == 0 {
         return false;
     }
-    let text = if id == crate::params::VOLUME as u32 {
+    let text = if id == TONEWHEEL_MODEL as u32 {
+        if p.is_null() {
+            return false;
+        }
+        match Instance::from_raw(p).models.get(value.round().max(0.0) as usize) {
+            Some(m) => m.name.clone(),
+            None => return false,
+        }
+    } else if id == crate::params::VOLUME as u32 {
         format!("{:.0}%", value * 100.0)
     } else if let Some(names) = choice_names(id) {
         names[(value.round() as usize).min(1)].to_string()
@@ -592,7 +789,7 @@ unsafe extern "C" fn params_value_to_text(
 }
 
 unsafe extern "C" fn params_text_to_value(
-    _p: *const clap_plugin,
+    p: *const clap_plugin,
     id: clap_id,
     text: *const c_char,
     out: *mut f64,
@@ -604,7 +801,15 @@ unsafe extern "C" fn params_text_to_value(
         return false;
     };
     let text = text.trim();
-    let value = if id == crate::params::VOLUME as u32 {
+    let value = if id == TONEWHEEL_MODEL as u32 {
+        if p.is_null() {
+            return false;
+        }
+        match Instance::from_raw(p).models.iter().position(|m| m.name.eq_ignore_ascii_case(text) || m.id == text) {
+            Some(i) => i as f64,
+            None => return false,
+        }
+    } else if id == crate::params::VOLUME as u32 {
         // "70%", "70", "0.7" are all accepted; a bare number is a fraction.
         let Some(rest) = text.strip_suffix('%') else {
             return text.parse::<f64>().map(|v| v.clamp(0.0, 1.0)).ok().map(|v| {
@@ -702,8 +907,7 @@ unsafe extern "C" fn state_save(p: *const clap_plugin, stream: *const clap_ostre
     for i in 0..PARAM_COUNT {
         raw[i] = inst.params.get(i);
     }
-    let mut buf = [0u8; state::STATE_SIZE];
-    state::save(&raw, &mut buf);
+    let buf = state::save(&raw, &inst.models[inst.model].id);
     let out = unsafe { &*stream };
     let write = out.write.unwrap();
     let written = unsafe { write(stream, buf.as_ptr() as *const c_void, buf.len() as u64) };
@@ -715,7 +919,7 @@ unsafe extern "C" fn state_load(p: *const clap_plugin, stream: *const clap_istre
         return false;
     }
     let inst = Instance::from_raw(p);
-    let mut buf = [0u8; state::STATE_SIZE];
+    let mut buf = [0u8; state::MAX_STATE_SIZE];
     let in_ = unsafe { &*stream };
     let read = in_.read.unwrap();
     // An older state is shorter; a stream may also return less than asked.
@@ -727,7 +931,7 @@ unsafe extern "C" fn state_load(p: *const clap_plugin, stream: *const clap_istre
         }
         len += got as usize;
     }
-    let Some(raw) = state::load(&buf[..len]) else {
+    let Some((raw, id)) = state::load(&buf[..len]) else {
         return false;
     };
     for (i, &v) in raw.iter().enumerate() {
@@ -738,6 +942,19 @@ unsafe extern "C" fn state_load(p: *const clap_plugin, stream: *const clap_istre
         inst.params.set(i, clamped);
         inst.last_flushed[i] = clamped;
     }
+    // The saved model, by id: a state from before models were saved is the
+    // built-in model. Its values stay the state's; only the defaults move.
+    let index = match id {
+        None => 0,
+        Some(id) => inst.models.iter().position(|m| m.id == id).unwrap_or_else(|| {
+            inst.log(CLAP_LOG_ERROR, &format!("the voicing model {id} is not installed; the built-in model plays instead"));
+            0
+        }),
+    };
+    if inst.select_model(index, false).is_err() {
+        let _ = inst.select_model(0, false);
+    }
+    inst.last_flushed[TONEWHEEL_MODEL] = inst.params.get(TONEWHEEL_MODEL);
     true
 }
 

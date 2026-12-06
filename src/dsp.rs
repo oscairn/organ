@@ -37,6 +37,8 @@
 //! forever, so a resting engine has no denormal tail.
 
 use crate::simd::F4;
+use std::sync::atomic::Ordering;
+
 use crate::params::{Params, KEY_CLICK, PERC_ENABLE, PERC_LEVEL, PERC_TRIGGER, VIBRATO};
 use crate::voicing::{Voicing, Wave, FOOTAGES};
 use crate::wheels::{
@@ -418,6 +420,83 @@ struct ClickVoice {
     gain: f32,
 }
 
+
+/// Hands a prepared engine (`Engine::take_voicing`'s `other`) from the main
+/// thread to the audio thread with atomics only: no lock and no allocation on
+/// the audio thread (oscairn/organ#2).
+///
+/// One slot and its state: empty, ready (the main thread put an engine in it),
+/// taking (the audio thread is swapping with it) or taken (the slot holds the
+/// old voicing). Only the main thread moves the state out of empty, taken or
+/// ready; only the audio thread moves it from ready to taking and taken.
+pub struct VoicingSwap {
+    slot: std::sync::atomic::AtomicPtr<Engine>,
+    state: std::sync::atomic::AtomicU8,
+}
+
+const SWAP_EMPTY: u8 = 0;
+const SWAP_READY: u8 = 1;
+const SWAP_TAKING: u8 = 2;
+const SWAP_TAKEN: u8 = 3;
+
+impl VoicingSwap {
+    pub fn new() -> Self {
+        VoicingSwap {
+            slot: std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()),
+            state: std::sync::atomic::AtomicU8::new(SWAP_EMPTY),
+        }
+    }
+
+    /// Main thread: offer `prepared` to the audio thread, dropping what the
+    /// slot held (an engine not yet taken, or an old voicing).
+    pub fn publish(&self, prepared: Box<Engine>) {
+        self.clear();
+        self.slot.store(Box::into_raw(prepared), Ordering::Relaxed);
+        self.state.store(SWAP_READY, Ordering::Release);
+    }
+
+    /// Main thread: withdraw an engine not yet taken and drop what the slot
+    /// holds. A take in progress (a few microseconds) is waited out.
+    pub fn clear(&self) {
+        loop {
+            match self.state.load(Ordering::Acquire) {
+                SWAP_READY => {
+                    if self.state.compare_exchange(SWAP_READY, SWAP_EMPTY, Ordering::Acquire, Ordering::Acquire).is_ok() {
+                        break;
+                    }
+                }
+                SWAP_TAKING => std::thread::yield_now(),
+                _ => break,
+            }
+        }
+        self.state.store(SWAP_EMPTY, Ordering::Relaxed);
+        let old = self.slot.swap(std::ptr::null_mut(), Ordering::Relaxed);
+        if !old.is_null() {
+            drop(unsafe { Box::from_raw(old) });
+        }
+    }
+
+    /// Audio thread: when an engine is ready, take its voicing into `engine`.
+    /// One atomic load when there is none.
+    #[inline]
+    pub fn take_into(&self, engine: &mut Engine) {
+        if self.state.load(Ordering::Relaxed) != SWAP_READY {
+            return;
+        }
+        if self.state.compare_exchange(SWAP_READY, SWAP_TAKING, Ordering::Acquire, Ordering::Relaxed).is_ok() {
+            // The main thread does not touch the slot while it is taking.
+            let prepared = unsafe { &mut *self.slot.load(Ordering::Relaxed) };
+            engine.take_voicing(prepared);
+            self.state.store(SWAP_TAKEN, Ordering::Release);
+        }
+    }
+}
+
+impl Drop for VoicingSwap {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
 
 pub struct Engine {
     /// The generator in use. A change resets the transistor generator.
@@ -855,6 +934,84 @@ impl Engine {
             }
         }
         self.sampled_active = active;
+    }
+
+    /// Take `other`'s voicing in place of this engine's, keeping every key,
+    /// phase, envelope and delay line, so a model changes while keys sound
+    /// (oscairn/organ#2). `other` is an engine activated at this sample rate
+    /// with the new model, prepared off the audio thread; it gets this
+    /// engine's old voicing data back, to be dropped off the audio thread too.
+    /// No allocation: the arrays are swapped in place and the click arena is a
+    /// `Vec` swapped by pointer.
+    ///
+    /// The held and releasing keys' wheel gains are rebuilt with the new
+    /// levels, taper and crosstalk at once, as a drawbar move rebuilds them:
+    /// the level steps, it does not glide. A sampled click still playing
+    /// stops, since its clip is in the old arena. A wheel that changes between
+    /// a sine and a table keeps its phase.
+    pub fn take_voicing(&mut self, other: &mut Engine) {
+        use std::mem::swap;
+        self.noise_click = other.noise_click;
+        self.sample_click = other.sample_click;
+        self.compartment_crosstalk = other.compartment_crosstalk;
+        swap(&mut self.click_data, &mut other.click_data);
+        swap(&mut self.click_clip, &mut other.click_clip);
+        for v in self.click_voice.iter_mut() {
+            v.len = 0;
+        }
+        self.sampled_active = false;
+        self.any_leakage = other.any_leakage;
+        swap(&mut self.leak, &mut other.leak);
+        swap(&mut self.wheel_level, &mut other.wheel_level);
+        swap(&mut self.key_taper, &mut other.key_taper);
+        for w in 0..ALL_WHEELS {
+            if self.is_table[w] != other.is_table[w] {
+                self.carry_phase(w, other.is_table[w]);
+            }
+        }
+        if self.any_table || other.any_table {
+            swap(&mut self.tab, &mut other.tab);
+        }
+        swap(&mut self.is_table, &mut other.is_table);
+        swap(&mut self.any_table, &mut other.any_table);
+        // The transistor generator: the banks keep their sums, which
+        // `build_gains` rebuilds for the voicing in use.
+        for v in 0..2 {
+            for b in 0..MAX_BANKS {
+                self.combo_bank[v][b].edge = other.combo_bank[v][b].edge;
+            }
+        }
+        self.combo_banks = other.combo_banks;
+        self.footage_bank = other.footage_bank;
+        self.combo_level = other.combo_level;
+        self.combo_filt = other.combo_filt;
+        self.rebuild_footage_level();
+        // At once, not at the next segment: a note-off before it would take
+        // the new gains out of sums built with the old ones.
+        self.build_gains();
+    }
+
+    /// Carry wheel `w`'s phase across a change from the magic circle to a
+    /// table (`to_table`) or back. The circle holds `s = sin(phi)` and steps
+    /// to `sin(phi + w)` (`c -= e s; s += e c`), which gives `phi`; a table
+    /// holds the phase itself.
+    fn carry_phase(&mut self, w: usize, to_table: bool) {
+        const TURN: f64 = 4294967296.0;
+        let tau = 2.0 * std::f64::consts::PI;
+        let om = tau * self.wheel_inc[w] as f64 / TURN;
+        let e = 2.0 * (om / 2.0).sin();
+        if to_table {
+            let (s, c) = (self.osc_s[w] as f64, self.osc_c[w] as f64);
+            let next = s + e * (c - e * s);
+            let phi = s.atan2((next - s * om.cos()) / om.sin());
+            self.tab_phase[w] = ((phi / tau).rem_euclid(1.0) * TURN) as u64 as u32;
+            (self.osc_s[w], self.osc_c[w], self.osc_e[w]) = (0.0, 0.0, 0.0);
+        } else {
+            let phi = tau * self.tab_phase[w] as f64 / TURN;
+            self.osc_e[w] = e as f32;
+            self.osc_s[w] = phi.sin() as f32;
+            self.osc_c[w] = (((phi + om).sin() - phi.sin() * (1.0 - e * e)) / e) as f32;
+        }
     }
 
     pub fn reset(&mut self) {
@@ -3031,10 +3188,9 @@ mod tests {
         for (i, v) in params.iter_mut().enumerate() {
             *v = (i as u32) * 7 + 1;
         }
-        let mut buf = [0u8; crate::state::STATE_SIZE];
-        crate::state::save(&params, &mut buf);
-        assert_eq!(crate::state::load(&buf), Some(params));
-        assert_eq!(crate::state::load(&buf[..crate::state::STATE_SIZE - 1]), None);
+        let buf = crate::state::save(&params, "x");
+        assert_eq!(crate::state::load(&buf), Some((params, Some("x".to_string()))));
+        assert_eq!(crate::state::load(&buf[..buf.len() - 1]), None);
     }
 
     #[test]
@@ -3043,9 +3199,8 @@ mod tests {
         raw[0] = 99;
         raw[crate::params::VOLUME] = 5_000_000;
         raw[crate::params::VIBRATO] = 99;
-        let mut buf = [0u8; crate::state::STATE_SIZE];
-        crate::state::save(&raw, &mut buf);
-        let loaded = crate::state::load(&buf).unwrap();
+        let buf = crate::state::save(&raw, "");
+        let loaded = crate::state::load(&buf).unwrap().0;
         assert_eq!(crate::params::clamp_raw(0, loaded[0] as f64), 8);
         assert_eq!(
             crate::params::clamp_raw(crate::params::VOLUME, loaded[crate::params::VOLUME] as f64),

@@ -1,16 +1,20 @@
 //! Versioned state format.
 //!
 //! The bytes are `b"ORG1"` followed by a little-endian `u32` version and one
-//! little-endian `u32` per parameter. The format is fixed-size and
-//! independent of CPU architecture, so a state saved on one machine loads on
-//! another. Loading a state with a bad magic or an unknown version fails.
+//! little-endian `u32` per parameter, then (from version 8) the voicing
+//! model's id: a little-endian `u32` byte count and that many bytes of UTF-8,
+//! at most `MAX_ID` (oscairn/organ#2). The format is independent of CPU
+//! architecture, so a state saved on one machine loads on another. Loading a
+//! state with a bad magic, an unknown version or a bad id fails.
 //!
 //! Version 1 has the first sixteen parameters (no percussion source), version
 //! 2 the first seventeen (no Key Click), version 3 the first eighteen (no
 //! generator type or voicing choice), version 4 the first twenty (no
 //! out-of-range mode), version 5 the first twenty-one (no loudness robbing
 //! depth) and version 6 the first twenty-two (no percussion 1' cancel or
-//! drawbar drop); each loads with the parameters it lacks at their defaults
+//! drawbar drop) and version 7 the first twenty-four, with no voicing model
+//! (it loads as the built-in model); each loads with the parameters it lacks at
+//! their defaults
 //! (Key Click at 3, Out of Range at Extend, Robbing Depth at -9, Percussion
 //! 1' Cancel at On, Percussion Drawbar Drop at -3 dB), so an older state comes
 //! up as the tonewheel organ.
@@ -18,8 +22,11 @@
 use crate::params::{INFO, PARAM_COUNT};
 
 pub const MAGIC: [u8; 4] = *b"ORG1";
-pub const VERSION: u32 = 7;
-pub const STATE_SIZE: usize = 4 + 4 + 4 * PARAM_COUNT;
+pub const VERSION: u32 = 8;
+/// The longest model id a state holds (`model.rs` allows 128 bytes).
+pub const MAX_ID: usize = 128;
+/// The largest state: the parameters and the longest id.
+pub const MAX_STATE_SIZE: usize = 4 + 4 + 4 * PARAM_COUNT + 4 + MAX_ID;
 /// Parameters in a version 1 state.
 const V1_PARAMS: usize = 16;
 /// Parameters in a version 2 state (no Key Click).
@@ -32,19 +39,32 @@ const V4_PARAMS: usize = 20;
 const V5_PARAMS: usize = 21;
 /// Parameters in a version 6 state (no percussion 1' cancel or drawbar drop).
 const V6_PARAMS: usize = 22;
+/// Parameters in a version 7 state (no voicing model).
+const V7_PARAMS: usize = 24;
 
-/// Serialize parameters into `out`. Returns the number of bytes written.
-pub fn save(params: &[u32; PARAM_COUNT], out: &mut [u8; STATE_SIZE]) {
-    out[0..4].copy_from_slice(&MAGIC);
-    out[4..8].copy_from_slice(&VERSION.to_le_bytes());
-    for (i, &v) in params.iter().enumerate() {
-        out[8 + 4 * i..12 + 4 * i].copy_from_slice(&v.to_le_bytes());
+/// Serialize the parameters and the voicing model's id (at most `MAX_ID`
+/// bytes; a longer one is cut at a character boundary).
+pub fn save(params: &[u32; PARAM_COUNT], model: &str) -> Vec<u8> {
+    let mut cut = model.len().min(MAX_ID);
+    while !model.is_char_boundary(cut) {
+        cut -= 1;
     }
+    let id = &model.as_bytes()[..cut];
+    let mut out = Vec::with_capacity(MAX_STATE_SIZE);
+    out.extend_from_slice(&MAGIC);
+    out.extend_from_slice(&VERSION.to_le_bytes());
+    for &v in params {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out.extend_from_slice(&(id.len() as u32).to_le_bytes());
+    out.extend_from_slice(id);
+    out
 }
 
-/// Parse parameters from `bytes`. `None` if the magic or version is wrong, or
-/// the slice is too short.
-pub fn load(bytes: &[u8]) -> Option<[u32; PARAM_COUNT]> {
+/// Parse the parameters and the voicing model's id from `bytes`. The id is
+/// `None` for a state older than version 8. `None` if the magic or version is
+/// wrong, the slice is too short, or the id is too long or not UTF-8.
+pub fn load(bytes: &[u8]) -> Option<([u32; PARAM_COUNT], Option<String>)> {
     if bytes.len() < 8 || bytes[0..4] != MAGIC {
         return None;
     }
@@ -56,6 +76,7 @@ pub fn load(bytes: &[u8]) -> Option<[u32; PARAM_COUNT]> {
         4 => V4_PARAMS,
         5 => V5_PARAMS,
         6 => V6_PARAMS,
+        7 => V7_PARAMS,
         VERSION => PARAM_COUNT,
         _ => return None,
     };
@@ -66,7 +87,16 @@ pub fn load(bytes: &[u8]) -> Option<[u32; PARAM_COUNT]> {
     for (i, slot) in out.iter_mut().take(count).enumerate() {
         *slot = u32::from_le_bytes(bytes[8 + 4 * i..12 + 4 * i].try_into().ok()?);
     }
-    Some(out)
+    if version != VERSION {
+        return Some((out, None));
+    }
+    let at = 8 + 4 * count;
+    let len = u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?) as usize;
+    if len > MAX_ID {
+        return None;
+    }
+    let id = std::str::from_utf8(bytes.get(at + 4..at + 4 + len)?).ok()?;
+    Some((out, Some(id.to_string())))
 }
 
 #[cfg(test)]
@@ -79,9 +109,9 @@ mod tests {
         for (i, v) in params.iter_mut().enumerate() {
             *v = (i as u32) * 7 + 1;
         }
-        let mut buf = [0u8; STATE_SIZE];
-        save(&params, &mut buf);
-        assert_eq!(load(&buf), Some(params));
+        let buf = save(&params, "org.oscairn.organ.hammond-b3");
+        assert_eq!(load(&buf), Some((params, Some("org.oscairn.organ.hammond-b3".to_string()))));
+        assert!(buf.len() <= MAX_STATE_SIZE);
     }
 
     #[test]
@@ -92,7 +122,7 @@ mod tests {
         for i in 0..V1_PARAMS as u32 {
             buf.extend((i + 1).to_le_bytes());
         }
-        let got = load(&buf).expect("version 1 state rejected");
+        let (got, id) = load(&buf).expect("version 1 state rejected");
         for i in 0..V1_PARAMS {
             assert_eq!(got[i], i as u32 + 1);
         }
@@ -107,7 +137,7 @@ mod tests {
         for i in 0..V2_PARAMS as u32 {
             buf.extend((i + 1).to_le_bytes());
         }
-        let got = load(&buf).expect("version 2 state rejected");
+        let (got, id) = load(&buf).expect("version 2 state rejected");
         for i in 0..V2_PARAMS {
             assert_eq!(got[i], i as u32 + 1);
         }
@@ -119,9 +149,8 @@ mod tests {
     fn a_state_round_trips_the_generator_type() {
         let mut params = [0u32; PARAM_COUNT];
         params[crate::params::GENERATOR] = 1;
-        let mut buf = [0u8; STATE_SIZE];
-        save(&params, &mut buf);
-        assert_eq!(load(&buf), Some(params));
+        let buf = save(&params, "");
+        assert_eq!(load(&buf), Some((params, Some(String::new()))));
         // The version is the one the format writes.
         assert_eq!(u32::from_le_bytes(buf[4..8].try_into().unwrap()), VERSION);
     }
@@ -135,7 +164,7 @@ mod tests {
         for i in 0..V3_PARAMS as u32 {
             buf.extend((i + 1).to_le_bytes());
         }
-        let got = load(&buf).expect("version 3 state rejected");
+        let (got, id) = load(&buf).expect("version 3 state rejected");
         for i in 0..V3_PARAMS {
             assert_eq!(got[i], i as u32 + 1);
         }
@@ -154,7 +183,7 @@ mod tests {
         for i in 0..V4_PARAMS as u32 {
             buf.extend((i + 1).to_le_bytes());
         }
-        let got = load(&buf).expect("version 4 state rejected");
+        let (got, id) = load(&buf).expect("version 4 state rejected");
         for i in 0..V4_PARAMS {
             assert_eq!(got[i], i as u32 + 1);
         }
@@ -173,7 +202,7 @@ mod tests {
         for i in 0..V5_PARAMS as u32 {
             buf.extend((i + 1).to_le_bytes());
         }
-        let got = load(&buf).expect("version 5 state rejected");
+        let (got, id) = load(&buf).expect("version 5 state rejected");
         for i in 0..V5_PARAMS {
             assert_eq!(got[i], i as u32 + 1);
         }
@@ -193,7 +222,7 @@ mod tests {
         for i in 0..V6_PARAMS as u32 {
             buf.extend((i + 1).to_le_bytes());
         }
-        let got = load(&buf).expect("version 6 state rejected");
+        let (got, id) = load(&buf).expect("version 6 state rejected");
         for i in 0..V6_PARAMS {
             assert_eq!(got[i], i as u32 + 1);
         }
@@ -206,13 +235,50 @@ mod tests {
 
     #[test]
     fn rejects_bad_magic_and_version() {
-        let mut buf = [0u8; STATE_SIZE];
-        save(&[0; PARAM_COUNT], &mut buf);
+        let mut buf = save(&[0; PARAM_COUNT], "a");
         buf[0] = b'X';
         assert_eq!(load(&buf), None);
         buf[0] = b'O';
         buf[4] = (VERSION + 1) as u8;
         assert_eq!(load(&buf), None);
-        assert_eq!(load(&buf[..STATE_SIZE - 1]), None);
+        buf[4] = VERSION as u8;
+        assert!(load(&buf).is_some());
+        assert_eq!(load(&buf[..buf.len() - 1]), None);
+    }
+
+    #[test]
+    fn a_version_7_state_loads_as_the_built_in_model() {
+        // Twenty-four values and no id: the model parameter at its default
+        // (the built-in model) and no id.
+        let mut buf = Vec::from(MAGIC);
+        buf.extend(7u32.to_le_bytes());
+        for i in 0..V7_PARAMS as u32 {
+            buf.extend((i + 1).to_le_bytes());
+        }
+        let (got, id) = load(&buf).expect("version 7 state rejected");
+        assert_eq!(id, None);
+        for i in 0..V7_PARAMS {
+            assert_eq!(got[i], i as u32 + 1);
+        }
+        assert_eq!(got[crate::params::TONEWHEEL_MODEL], 0);
+        assert_eq!(load(&buf[..buf.len() - 1]), None);
+    }
+
+    #[test]
+    fn a_bad_model_id_is_refused_and_a_long_one_is_cut() {
+        let good = save(&[0; PARAM_COUNT], "abc");
+        let at = 8 + 4 * PARAM_COUNT;
+        let mut long = good.clone();
+        long[at..at + 4].copy_from_slice(&(MAX_ID as u32 + 1).to_le_bytes());
+        long.extend(vec![b'a'; MAX_ID]);
+        assert_eq!(load(&long), None, "an id longer than MAX_ID");
+        let mut bad = good.clone();
+        bad[at + 4] = 0xFF;
+        assert_eq!(load(&bad), None, "an id that is not UTF-8");
+        let mut short = good;
+        short[at..at + 4].copy_from_slice(&4u32.to_le_bytes());
+        assert_eq!(load(&short), None, "an id longer than the bytes");
+        let cut = save(&[0; PARAM_COUNT], &"é".repeat(MAX_ID));
+        assert_eq!(load(&cut).unwrap().1.unwrap().len(), MAX_ID);
     }
 }

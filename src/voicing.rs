@@ -258,6 +258,41 @@ pub struct Voicing<'a> {
     /// (C2-C7). The transistor generator always plays the nearest octave of
     /// the manual: its footages have no pitches past it.
     pub out_of_range: OutOfRange,
+    /// The compartment crosstalk level: the fraction of a wheel's compartment
+    /// partner that is mixed into the wheel's terminal (0.01 = -40 dB). 0.0 is
+    /// off, the default, and the engine's output is then bit for bit what it
+    /// was before this field existed.
+    ///
+    /// setBfree's `defaultCompartmentCrosstalk` (src/tonegen.c:311) is 0.01
+    /// and its `wheelPairs` (src/tonegen.c:181-191) name the partner; the
+    /// engine applies the mix to the per-wheel gains (`build_gains`,
+    /// src/dsp.rs).
+    pub compartment_crosstalk: f32,
+    /// Whether percussion cancels the key's 1' drawbar while it sounds.
+    ///
+    /// The default is today's engine, which always cancels (`key_taps`,
+    /// src/dsp.rs). setBfree's default is on (`percTriggerBus` 8,
+    /// src/tonegen.c:279, and the cancel in `setPercussionEnabled`,
+    /// src/tonegen.c:1601-1617); only `osc.perc.bus.trig=-1` turns it off
+    /// (src/tonegen.c:2163-2167).
+    pub perc_cancel_1ft: bool,
+    /// Which keys the percussion's 1' cancel applies to.
+    pub perc_cancel_scope: PercCancelScope,
+    /// The drawbar drop while percussion sounds at Normal, in dB (0 is none).
+    ///
+    /// setBfree's `percDrawbarNormalGain = 0.60512` (src/tonegen.c:297) is
+    /// `20 log10(0.60512)` dB, applied to the output while percussion is on
+    /// (src/tonegen.c:3589).
+    pub perc_normal_drawbar_drop_db: f32,
+    /// Whether the model has loudness robbing (more keys down, less output).
+    ///
+    /// setBfree's is hard-coded and always on (`KEYCOMPRESSION`,
+    /// src/tonegen.h:223; the table is src/tonegen.c:1871-1916).
+    pub robbing: bool,
+    /// The robbing depth in dB: the gain at the most keys down.
+    ///
+    /// setBfree's table runs from 0 dB to `v = -9` dB (src/tonegen.c:1888-1890).
+    pub robbing_depth_db: f32,
 }
 
 impl<'a> Default for Voicing<'a> {
@@ -272,6 +307,12 @@ impl<'a> Default for Voicing<'a> {
             clicks: None,
             combo: [ComboVoicing::vox_continental(), ComboVoicing::farfisa_compact()],
             out_of_range: OutOfRange::Extend,
+            compartment_crosstalk: 0.0,
+            perc_cancel_1ft: true,
+            perc_cancel_scope: PercCancelScope::Always,
+            perc_normal_drawbar_drop_db: 0.0,
+            robbing: false,
+            robbing_depth_db: 0.0,
         }
     }
 }
@@ -366,6 +407,25 @@ fn b3_taper_db(key: usize) -> f64 {
     }
 }
 
+/// Which keys a model's percussion 1' cancel applies to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PercCancelScope {
+    /// Every key the percussion sounds on.
+    #[default]
+    Always,
+    /// Only the B preset, as the XK-5 manual describes its default
+    /// (research/clonewheel-research/notes/robbing-and-perc-cancel.md:68).
+    PresetBOnly,
+}
+
+/// A linear gain in dB: `20 log10(gain)`.
+///
+/// setBfree's `dBToGain` is the inverse, `pow (10.0, (dB / 20.0))`
+/// (src/tonegen.c:338-342).
+fn gain_to_db(gain: f64) -> f64 {
+    20.0 * gain.log10()
+}
+
 impl<'a> Voicing<'a> {
     /// The Hammond B3 voicing.
     ///
@@ -379,11 +439,10 @@ impl<'a> Voicing<'a> {
     /// (research/clonewheel-research/docs/hammond-dsp-progress.md:808), and
     /// "Wheel frequencies, foldback and leakage: no table, no xref"
     /// (research/clonewheel-research/docs/hammond-dsp-progress.md:939).
-    /// setBfree's -40 dB compartment crosstalk (src/tonegen.c:311, 847-864)
-    /// mixes a wheel's compartment partner into its terminal; this engine's
-    /// `leakage` is the wheel's own signal in quadrature, a different
-    /// quantity, so it is not used for it and the wheel levels and leakage
-    /// stay the default's.
+    /// The compartment crosstalk is setBfree's -40 dB (src/tonegen.c:311,
+    /// 850-861): the engine mixes the `wheelPairs` partner into the wheel's
+    /// terminal. The research documents give no per-wheel level and no
+    /// per-wheel quadrature leakage of their own, so those stay the default's.
     pub fn hammond_b3() -> Self {
         Voicing {
             // The 8' bus column of the default taper (src/tonegen.c:565-577),
@@ -392,6 +451,7 @@ impl<'a> Voicing<'a> {
             // whole tap set (`key_taper` in src/dsp.rs), so the 8' bus, the
             // reference tap, is the column used.
             key_taper: std::array::from_fn(|k| db_to_gain(b3_taper_db(k)) as f32),
+            compartment_crosstalk: 0.01,
             ..Self::default()
         }
     }
@@ -407,6 +467,91 @@ impl<'a> Voicing<'a> {
     /// So this is the B3 voicing.
     pub fn hammond_c3() -> Self {
         Self::hammond_b3()
+    }
+
+    /// setBfree's default voicing.
+    ///
+    /// Every value setBfree's defaults state is set, cited by file and line.
+    /// What they do not state keeps the `Default` model's value: the key click
+    /// level (setBfree's keyclick is a noise burst of a length in
+    /// `envAtkClkMinLength`/`envAtkClkMaxLength`, src/tonegen.c:1847-1867, not
+    /// a level), the per-wheel level, the per-wheel quadrature leakage, the
+    /// waveform and the key taper.
+    pub fn setbfree_default() -> Self {
+        Voicing {
+            // `percTriggerBus = 8` (src/tonegen.c:279) and the cancel in
+            // `setPercussionEnabled` (src/tonegen.c:1601-1617); only
+            // `osc.perc.bus.trig=-1` turns it off (src/tonegen.c:2163-2167).
+            perc_cancel_1ft: true,
+            // setBfree has no presets: the cancel applies whenever the
+            // percussion is enabled (src/tonegen.c:1601-1617).
+            perc_cancel_scope: PercCancelScope::Always,
+            // `percDrawbarNormalGain = 0.60512` (src/tonegen.c:297), applied
+            // while percussion is on (src/tonegen.c:3589).
+            perc_normal_drawbar_drop_db: gain_to_db(0.60512) as f32,
+            // `KEYCOMPRESSION` (src/tonegen.h:223); the table runs from 0 dB
+            // to `v = -9` dB (src/tonegen.c:1871-1916).
+            robbing: true,
+            robbing_depth_db: -9.0,
+            // `defaultCompartmentCrosstalk = 0.01` (src/tonegen.c:311).
+            compartment_crosstalk: 0.01,
+            ..Self::default()
+        }
+    }
+
+    /// The Hammond XK/SK voicing.
+    ///
+    /// The percussion cancels the 1' drawbar on the B-3/C-3 types
+    /// (research/clonewheel-research/notes/robbing-and-perc-cancel.md:34, 48),
+    /// the XK-5 sounds percussion on preset B only by default
+    /// (research/clonewheel-research/notes/robbing-and-perc-cancel.md:68), and
+    /// the Normal percussion drawbar level is "-3db" or "0db"
+    /// (research/clonewheel-research/notes/robbing-and-perc-cancel.md:39, 48),
+    /// so -3 dB. The same notes state no robbing
+    /// (research/clonewheel-research/notes/robbing-and-perc-cancel.md:25) and
+    /// no key click default (the parameter exists,
+    /// docs/hammond-parameters-and-model.md:166); the leakage level is a
+    /// parameter whose default is `Off` (docs/hammond-dsp-progress.md:808).
+    /// Those keep the `Default` model's values.
+    pub fn hammond_xk_sk() -> Self {
+        Voicing {
+            perc_cancel_1ft: true,
+            perc_cancel_scope: PercCancelScope::PresetBOnly,
+            perc_normal_drawbar_drop_db: -3.0,
+            ..Self::default()
+        }
+    }
+
+    /// The Roland VK/VR voicing.
+    ///
+    /// "When percussion is on, the 1' pitch will not be produced"
+    /// (research/clonewheel-research/notes/robbing-and-perc-cancel.md:50, the
+    /// VK-8 manual p.28), and no cancel setting was found there, so the scope
+    /// is `Always`. The same notes state no Normal-percussion drawbar drop and
+    /// no robbing; the leakage knob has no range and the click level no
+    /// default (research/clonewheel-research/notes/robbing-and-perc-cancel.md:26).
+    /// Those keep the `Default` model's values.
+    pub fn roland_vk_vr() -> Self {
+        Voicing {
+            perc_cancel_1ft: true,
+            ..Self::default()
+        }
+    }
+
+    /// The Nord C2 voicing.
+    ///
+    /// The C2's "Perc Drawbar 9 Cancel" is optional
+    /// (research/clonewheel-research/notes/robbing-and-perc-cancel.md:49) and
+    /// the C2D panel names it `Perc DB9 Mut` (docs/nord-c2d-study.md:105). The
+    /// same notes state no Normal-percussion drawbar drop and no robbing; the
+    /// key click level has no default, and the C2D image has no leakage or
+    /// crosstalk name (docs/nord-c2d-study.md:167). Those keep the `Default`
+    /// model's values.
+    pub fn nord_c2() -> Self {
+        Voicing {
+            perc_cancel_1ft: true,
+            ..Self::default()
+        }
     }
 }
 
@@ -473,5 +618,77 @@ mod hammond_tests {
         assert_eq!(a.key_taper, b.key_taper);
         assert_eq!(a.noise_click, b.noise_click);
         assert_eq!(a.sample_click, b.sample_click);
+    }
+
+    #[test]
+    fn the_new_models_equal_the_cited_numbers() {
+        let d = Voicing::default();
+        let s = Voicing::setbfree_default();
+        assert!(s.perc_cancel_1ft);
+        assert_eq!(s.perc_cancel_scope, PercCancelScope::Always);
+        assert_eq!(s.perc_normal_drawbar_drop_db, gain_to_db(0.60512) as f32);
+        assert!(s.robbing);
+        assert_eq!(s.robbing_depth_db, -9.0);
+        assert_eq!(s.compartment_crosstalk, 0.01);
+        // Everything setBfree's defaults do not state is the default's.
+        assert_eq!(s.noise_click, d.noise_click);
+        assert_eq!(s.sample_click, d.sample_click);
+        assert_eq!(s.wheel_level, d.wheel_level);
+        assert_eq!(s.leakage, d.leakage);
+        assert_eq!(s.key_taper, d.key_taper);
+        assert_eq!(s.out_of_range, d.out_of_range);
+
+        let x = Voicing::hammond_xk_sk();
+        assert!(x.perc_cancel_1ft);
+        assert_eq!(x.perc_cancel_scope, PercCancelScope::PresetBOnly);
+        assert_eq!(x.perc_normal_drawbar_drop_db, -3.0);
+        assert!(!x.robbing);
+        assert_eq!(x.robbing_depth_db, d.robbing_depth_db);
+        assert_eq!(x.compartment_crosstalk, d.compartment_crosstalk);
+        assert_eq!(x.noise_click, d.noise_click);
+        assert_eq!(x.wheel_level, d.wheel_level);
+        assert_eq!(x.key_taper, d.key_taper);
+
+        for v in [Voicing::roland_vk_vr(), Voicing::nord_c2()] {
+            assert!(v.perc_cancel_1ft);
+            assert_eq!(v.perc_cancel_scope, PercCancelScope::Always);
+            assert_eq!(v.perc_normal_drawbar_drop_db, d.perc_normal_drawbar_drop_db);
+            assert!(!v.robbing);
+            assert_eq!(v.compartment_crosstalk, d.compartment_crosstalk);
+            assert_eq!(v.noise_click, d.noise_click);
+        }
+    }
+
+    #[test]
+    fn the_default_model_keeps_todays_values() {
+        let d = Voicing::default();
+        assert_eq!(d.compartment_crosstalk, 0.0);
+        assert!(d.perc_cancel_1ft);
+        assert_eq!(d.perc_cancel_scope, PercCancelScope::Always);
+        assert_eq!(d.perc_normal_drawbar_drop_db, 0.0);
+        assert!(!d.robbing);
+        assert_eq!(d.robbing_depth_db, 0.0);
+    }
+
+    #[test]
+    fn the_wheel_pairs_are_setbfrees_table() {
+        use crate::wheels::WHEEL_PAIR;
+        assert_eq!(WHEEL_PAIR.len(), WHEEL_COUNT);
+        // The cited rows: 1-12 pair with 49-60, 25-36 with 73-84, 42-48 with
+        // 85-91, 49-84 with 1-36, 85-91 with 42-48, and 37-41 have no pair
+        // (src/tonegen.c:181-191).
+        assert_eq!(&WHEEL_PAIR[0..12], &[49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60]);
+        assert_eq!(&WHEEL_PAIR[24..36], &[73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84]);
+        assert_eq!(&WHEEL_PAIR[36..41], &[0, 0, 0, 0, 0]);
+        assert_eq!(&WHEEL_PAIR[41..48], &[85, 86, 87, 88, 89, 90, 91]);
+        assert_eq!(&WHEEL_PAIR[48..60], &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+        assert_eq!(&WHEEL_PAIR[84..91], &[42, 43, 44, 45, 46, 47, 48]);
+        // The pairing is an involution: the partner's partner is the wheel.
+        for w in 0..WHEEL_COUNT {
+            let p = WHEEL_PAIR[w] as usize;
+            if p != 0 {
+                assert_eq!(WHEEL_PAIR[p - 1] as usize, w + 1, "wheel {w}");
+            }
+        }
     }
 }

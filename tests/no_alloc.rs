@@ -34,6 +34,9 @@ fn render_allocates_nothing() {
     }
     v.leakage[20] = 0.1;
     v.sample_click = 1.0;
+    // The compartment crosstalk path (oscairn/organ#2) must not allocate
+    // either: it rebuilds the per-wheel gains on the audio thread.
+    v.compartment_crosstalk = 0.01;
     v.clicks = Some(&bank);
     let mut e = Box::new(Engine::new());
     e.activate(48000.0, &v);

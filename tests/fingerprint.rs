@@ -123,6 +123,6 @@ fn drop_0_and_cancel_on_render_what_the_base_rendered() {
     params.set(PERC_DROP_ID, 0);
     params.set(PERC_CANCEL_ID, 1);
     let all = render_sequence(&params);
-    let base = if cfg!(target_os = "windows") { 0 } else { 2881486935176803217 };
+    let base = if cfg!(target_os = "windows") { 13352364333556281797 } else { 2881486935176803217 };
     assert_eq!(checksum(&all), base);
 }

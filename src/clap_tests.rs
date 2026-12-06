@@ -455,3 +455,161 @@ fn the_robbing_depth_parameter_reports_its_range_and_default_through_the_clap() 
     assert_eq!(back, -9.0);
     unsafe { plugin_destroy(p) };
 }
+
+/// The 1' drawbar alone, the percussion on at Soft level (so the drawbar drop
+/// does not apply), key 48 held and key 60 struck, at `sr`. Returns the output
+/// from key 60's strike on.
+fn cancel_take(cancel: f64, sr: f64) -> Vec<f32> {
+    let mut h = Host::at(sr);
+    let mut evs = drawbars("000000008");
+    evs.push(param(KEY_CLICK, 0.0));
+    evs.push(param(PERC_ENABLE, 1.0));
+    evs.push(param(PERC_LEVEL, 0.0));
+    evs.push(param(PERC_CANCEL, cancel));
+    h.run(0.1, evs);
+    h.run(1.0, vec![on(48, 0)]);
+    h.run(0.5, vec![on(60, 0)])
+}
+
+#[test]
+fn cancel_off_lets_the_1_foot_drawbar_sound_with_the_percussion_on() {
+    // oscairn/organ#2: the 1' cut is the XK-2's "Percussion Drawbar Cancel",
+    // on by default (today's behavior); Off lets the 1' through. Both sample
+    // rates, not only 48000.
+    let one_foot = crate::wheels::tap_freq(60, 8);
+    for sr in [44100.0, 96000.0] {
+        let off_ = cancel_take(0.0, sr);
+        let on_ = cancel_take(1.0, sr);
+        let (a, b) = (tone_at(win_at(&off_, 0.1, 0.5, sr), one_foot, sr), tone_at(win_at(&on_, 0.1, 0.5, sr), one_foot, sr));
+        assert!(a > 100.0 * b, "{sr} Hz: 1' with Cancel Off {a} not over Cancel On {b}");
+        assert!(b < 1e-3, "{sr} Hz: 1' sounds with Cancel On: {b}");
+    }
+}
+
+#[test]
+fn the_drawbar_drop_lowers_the_drawbars_at_normal_and_not_at_soft_or_with_the_percussion_off() {
+    // oscairn/organ#2: the drop is the XK-2's "Percussion Drawbar Level"
+    // (-3 dB or 0 dB), continuous -6..0 dB here, and only at Normal.
+    let take = |level: f64, perc: f64, drop: f64| {
+        let mut h = Host::new();
+        let mut evs = drawbars("008000000");
+        evs.push(param(KEY_CLICK, 0.0));
+        evs.push(param(PERC_ENABLE, perc));
+        evs.push(param(PERC_LEVEL, level));
+        evs.push(param(PERC_DROP, drop));
+        h.run(0.1, evs);
+        h.run(1.5, vec![on(60, 0)])
+    };
+    let f8 = crate::wheels::tap_freq(60, 2);
+    let level = |x: &[f32]| tone(win(x, 0.5, 1.4), f8);
+    let normal0 = level(&take(1.0, 1.0, 0.0));
+    let normal3 = level(&take(1.0, 1.0, -3.0));
+    assert!((db(normal0 / normal3) - 3.0).abs() < 0.1, "Normal: 0 dB {normal0}, -3 dB {normal3}");
+    let soft0 = level(&take(0.0, 1.0, 0.0));
+    let soft3 = level(&take(0.0, 1.0, -3.0));
+    assert!(db(soft0 / soft3).abs() < 0.1, "Soft: 0 dB {soft0}, -3 dB {soft3}");
+    let off0 = level(&take(1.0, 0.0, 0.0));
+    let off3 = level(&take(1.0, 0.0, -3.0));
+    assert!(db(off0 / off3).abs() < 0.1, "Percussion off: 0 dB {off0}, -3 dB {off3}");
+}
+
+#[test]
+fn the_drawbar_drop_leaves_the_percussion_level_alone() {
+    // The drop scales the drawbar taps, not the percussion. With no drawbar
+    // out the whole take is bit for bit the same at 0 dB and at -6 dB; with
+    // the 8' out the 8' falls 6 dB while the percussion's 4' does not move.
+    let take = |drawbar: &str, drop: f64| {
+        let mut h = Host::new();
+        let mut evs = drawbars(drawbar);
+        evs.push(param(KEY_CLICK, 0.0));
+        evs.push(param(PERC_ENABLE, 1.0));
+        evs.push(param(PERC_LEVEL, 1.0));
+        evs.push(param(PERC_DROP, drop));
+        h.run(0.1, evs);
+        h.run(1.0, vec![on(60, 0)])
+    };
+    assert_eq!(take("000000000", 0.0), take("000000000", -6.0), "the drop changed the percussion's own level");
+    let (a, b) = (take("008000000", 0.0), take("008000000", -6.0));
+    let (f8, f4) = (crate::wheels::tap_freq(60, 2), h2());
+    let (a8, b8) = (tone(win(&a, 0.5, 1.0), f8), tone(win(&b, 0.5, 1.0), f8));
+    let (a4, b4) = (tone(win(&a, 0.0, 0.1), f4), tone(win(&b, 0.0, 0.1), f4));
+    assert!((db(a8 / b8) - 6.0).abs() < 0.1, "the 8' went {a8} -> {b8}, not 6 dB down");
+    assert!(db(a4 / b4).abs() < 0.1, "the percussion's 4' went {a4} -> {b4} with the drop");
+}
+
+#[test]
+fn the_drop_moved_while_a_key_is_held_changes_that_key_without_cutting_it() {
+    // The drop is applied where the 1' cut is, so it rebuilds the held keys'
+    // taps as a drawbar move does: the held key gets quieter, it does not stop.
+    let mut h = Host::new();
+    let mut evs = drawbars("008000000");
+    evs.push(param(KEY_CLICK, 0.0));
+    evs.push(param(PERC_ENABLE, 1.0));
+    evs.push(param(PERC_LEVEL, 1.0));
+    evs.push(param(PERC_DROP, 0.0));
+    h.run(0.1, evs);
+    h.run(1.0, vec![on(60, 0)]);
+    let before = h.run(0.5, Vec::new());
+    let during = h.run(0.2, vec![param(PERC_DROP, -6.0)]);
+    let after = h.run(0.5, Vec::new());
+    let f8 = crate::wheels::tap_freq(60, 2);
+    // The window is clear of the change's own step (the first 0.2 s after it).
+    let (a, b) = (tone(win(&before, 0.2, 0.4), f8), tone(win(&after, 0.2, 0.4), f8));
+    assert!((db(a / b) - 6.0).abs() < 0.1, "the held key went {a} -> {b}, not 6 dB down");
+    assert!(peak(win(&during, 0.1, 0.2)) > 1e-4, "the change cut the held key");
+    // The release path with the drop active: the key still ends.
+    h.run(0.1, vec![off(60, 0)]);
+    let tail = h.run(2.0, Vec::new());
+    let quiet = win(&tail, 1.5, 2.0);
+    assert!(quiet.iter().all(|&v| v == 0.0), "the held key did not end after the drop: peak {}", peak(quiet));
+}
+
+#[test]
+fn the_percussion_settings_report_their_range_and_default_through_the_clap() {
+    // Both settings are new (oscairn/organ#2): the host must read the cancel
+    // as a stepped Off/On switch at On, and the drop as a continuous -6..0 dB
+    // at -3 dB, through the CLAP's param info and value text.
+    let host = std::ptr::null();
+    let p = unsafe { factory_create(&FACTORY, host, PLUGIN_ID.as_ptr()) };
+    let mut buf = [0 as c_char; 32];
+    let id = crate::params::PERC_CANCEL as clap_id;
+    let mut info = std::mem::MaybeUninit::<clap_param_info>::uninit();
+    assert!(unsafe { params_get_info(p, id, info.as_mut_ptr()) });
+    let info = unsafe { info.assume_init() };
+    assert_eq!(info.id, id);
+    assert_eq!(info.min_value, 0.0);
+    assert_eq!(info.max_value, 1.0);
+    assert_eq!(info.default_value, 1.0);
+    assert_ne!(info.flags & CLAP_PARAM_IS_STEPPED, 0, "the cancel is a switch");
+    for (v, text) in [(0.0, "Off"), (1.0, "On")] {
+        assert!(unsafe { params_value_to_text(p, id, v, buf.as_mut_ptr(), buf.len() as u32) });
+        assert_eq!(unsafe { CStr::from_ptr(buf.as_ptr()) }.to_str().unwrap(), text, "cancel text at {v}");
+    }
+    for (text, value) in [("Off", 0.0), ("off", 0.0), ("ON", 1.0), ("On", 1.0)] {
+        let text = std::ffi::CString::new(text).unwrap();
+        let mut out = 0.0f64;
+        assert!(unsafe { params_text_to_value(p, id, text.as_ptr(), &mut out) });
+        assert_eq!(out, value, "cancel text {text:?}");
+    }
+    let id = crate::params::PERC_DROP as clap_id;
+    let mut info = std::mem::MaybeUninit::<clap_param_info>::uninit();
+    assert!(unsafe { params_get_info(p, id, info.as_mut_ptr()) });
+    let info = unsafe { info.assume_init() };
+    assert_eq!(info.id, id);
+    assert_eq!(info.min_value, -6.0);
+    assert_eq!(info.max_value, 0.0);
+    assert_eq!(info.default_value, -3.0);
+    assert_eq!(info.flags & CLAP_PARAM_IS_STEPPED, 0, "the drop is continuous");
+    let mut value = 0.0f64;
+    assert!(unsafe { params_get_value(p, id, &mut value) });
+    assert_eq!(value, -3.0, "the stored default is not -3 dB");
+    for (v, text) in [(-6.0, "-6"), (-3.0, "-3"), (0.0, "0")] {
+        assert!(unsafe { params_value_to_text(p, id, v, buf.as_mut_ptr(), buf.len() as u32) });
+        assert_eq!(unsafe { CStr::from_ptr(buf.as_ptr()) }.to_str().unwrap(), text, "drop text at {v} dB");
+    }
+    let text = std::ffi::CString::new("-3").unwrap();
+    let mut out = 0.0f64;
+    assert!(unsafe { params_text_to_value(p, id, text.as_ptr(), &mut out) });
+    assert_eq!(out, -3.0);
+    unsafe { plugin_destroy(p) };
+}

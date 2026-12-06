@@ -7,7 +7,7 @@
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
-pub const PARAM_COUNT: usize = 22;
+pub const PARAM_COUNT: usize = 24;
 
 pub const DRAWBAR_BASE: usize = 0;
 pub const PERC_ENABLE: usize = 9;
@@ -35,6 +35,20 @@ pub const OUT_OF_RANGE: usize = 20;
 // -9 dB is the curve as setBfree has it (oscairn/organ#2). States saved
 // before it existed load at the default.
 pub const ROBBING_DEPTH: usize = 21;
+// Whether the percussion cancels the 1' drawbar (oscairn/organ#2): 0 = Off,
+// 1 = On. On is the original-organ behavior (Hammond's manuals; the XK-2's
+// "Percussion Drawbar Cancel" switch, research/clonewheel-research/notes/
+// robbing-and-perc-cancel.md:34,48) and the default, so the default sound is
+// unchanged. States saved before it existed load at the default.
+pub const PERC_CANCEL: usize = 22;
+// How far the percussion at Normal level drops the drawbars, in dB, 0..-6
+// (oscairn/organ#2): the XK-2's "Percussion Drawbar Level" is -3 dB or 0 dB
+// (research/clonewheel-research/notes/robbing-and-perc-cancel.md:39), so -3 dB
+// is the default. setBfree's own figure is percDrawbarNormalGain 0.60512
+// (plugins/legacy/setBfree/src/tonegen.c:297), which is
+// 20*log10(0.60512) = -4.36 dB; it is not the default here. States saved
+// before it existed load at the default.
+pub const PERC_DROP: usize = 23;
 
 pub const VOLUME_MAX: u32 = 1_000_000;
 pub const VIBRATO_MODES: u32 = 7; // V1-V3, C1-C3, 7 = the transistor's pitch vibrato (0 = off)
@@ -111,6 +125,8 @@ pub const INFO: [ParamInfo; PARAM_COUNT] = [
     ParamInfo { id: VOICING as u32, name: "Voicing", min: 0.0, max: 1.0, default: 0, stepped: true },
     ParamInfo { id: OUT_OF_RANGE as u32, name: "Out of Range", min: 0.0, max: 1.0, default: 0, stepped: true },
     ParamInfo { id: ROBBING_DEPTH as u32, name: "Robbing Depth", min: -12.0, max: 0.0, default: (-9_000_000i32) as u32, stepped: false },
+    ParamInfo { id: PERC_CANCEL as u32, name: "Percussion 1' Cancel", min: 0.0, max: 1.0, default: 1, stepped: true },
+    ParamInfo { id: PERC_DROP as u32, name: "Percussion Drawbar Drop", min: -6.0, max: 0.0, default: (-3_000_000i32) as u32, stepped: false },
 ];
 
 /// The live parameter block. Written by the main thread, read by the audio
@@ -192,10 +208,12 @@ mod tests {
         assert_eq!(INFO[VOICING].name, "Voicing");
         assert_eq!(INFO[OUT_OF_RANGE].name, "Out of Range");
         assert_eq!(INFO[ROBBING_DEPTH].name, "Robbing Depth");
+        assert_eq!(INFO[PERC_CANCEL].name, "Percussion 1' Cancel");
+        assert_eq!(INFO[PERC_DROP].name, "Percussion Drawbar Drop");
         // The host-parameter bitmask in src/clap.rs is a u32 (`1u32 << id`),
         // so every id must stay below 32.
         assert!(PARAM_COUNT <= 32, "PARAM_COUNT {PARAM_COUNT} does not fit the u32 host bitmask");
-        assert_eq!(PARAM_COUNT, 22);
+        assert_eq!(PARAM_COUNT, 24);
     }
 
     #[test]

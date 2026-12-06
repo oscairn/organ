@@ -11,6 +11,9 @@ use oscairn_organ::params::{Params, PERC_ENABLE, PERC_TRIGGER, VOLUME};
 
 /// The Robbing Depth parameter's id (the constant is new with this change).
 const ROBBING_DEPTH_ID: usize = 21;
+/// The two percussion settings' ids (the constants are new with this change).
+const PERC_CANCEL_ID: usize = 22;
+const PERC_DROP_ID: usize = 23;
 
 /// FNV-1a over the bit patterns of every rendered sample, left then right.
 fn checksum(samples: &[f32]) -> u64 {
@@ -99,5 +102,26 @@ fn robbing_depth_0_renders_what_the_base_rendered() {
     params.set(ROBBING_DEPTH_ID, 0);
     let all = render_sequence(&params);
     let base = if cfg!(target_os = "windows") { 2165198172086094057 } else { 172901788541195481 };
+    assert_eq!(checksum(&all), base);
+}
+
+#[test]
+fn drop_0_and_cancel_on_render_what_the_base_rendered() {
+    // The two percussion settings (oscairn/organ#2) default to today's
+    // behavior: 1' Cancel On and Drawbar Drop 0 dB. With both set so, the
+    // sequence must be bit for bit what the base (ds/organ-robbing4) rendered:
+    // the `default_sound_fingerprint` values above, which the base recorded.
+    // Windows must be re-recorded by CI.
+    let mut params = Params::new();
+    for d in 0..9 {
+        params.set(d, 8);
+    }
+    params.set(VOLUME, 1_000_000);
+    params.set(PERC_ENABLE, 1);
+    params.set(PERC_TRIGGER, 1);
+    params.set(PERC_DROP_ID, 0);
+    params.set(PERC_CANCEL_ID, 1);
+    let all = render_sequence(&params);
+    let base = if cfg!(target_os = "windows") { 3706948418464056845 } else { 712048451227616089 };
     assert_eq!(checksum(&all), base);
 }

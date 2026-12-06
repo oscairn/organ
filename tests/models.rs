@@ -242,3 +242,68 @@ fn the_vtw_model_uses_the_vk7wheel_levels() {
         assert!((v.wheel_level[w] - upper).abs() < 1e-7, "wheel {}: {} against {upper}", w + 1, v.wheel_level[w]);
     }
 }
+
+/// The text in a shipped voicing file's `id`, `name` and `notes` that must not
+/// be made public: a hex address, a filesystem path, the word "private", or a
+/// line break or other control character (oscairn/organ#2). Plain byte and
+/// char scanning, no new crate.
+fn private_text_problems(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let bytes = text.as_bytes();
+    // A hex address: 0x (either case) followed by four or more hex digits.
+    let mut i = 0;
+    while i + 2 < bytes.len() {
+        if bytes[i] == b'0' && (bytes[i + 1] == b'x' || bytes[i + 1] == b'X') {
+            let mut n = 0;
+            while i + 2 + n < bytes.len() && bytes[i + 2 + n].is_ascii_hexdigit() {
+                n += 1;
+            }
+            if n >= 4 {
+                out.push(format!("hex address {}", &text[i..i + 2 + n]));
+                i += 2 + n;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    // A filesystem path.
+    for path in ["/Users", "/home/", "C:\\", "research/"] {
+        if text.contains(path) {
+            out.push(format!("path {path}"));
+        }
+    }
+    // The word "private", in any case.
+    for i in 0..bytes.len().saturating_sub(6) {
+        if bytes[i..i + 7].eq_ignore_ascii_case(b"private") {
+            out.push("private".to_string());
+            break;
+        }
+    }
+    // A line break or other control character.
+    for c in text.chars() {
+        if c.is_control() {
+            out.push(format!("control character U+{:04X}", c as u32));
+            break;
+        }
+    }
+    out
+}
+
+/// The voicing files ship publicly, so their `id`, `name` and `notes` carry no
+/// private text, and every `notes` says where its values come from (non-empty,
+/// at most 4096 characters).
+#[test]
+fn shipped_voicings_carry_no_private_text() {
+    for f in shipped() {
+        let text = std::fs::read_to_string(&f).unwrap();
+        let doc: Value = serde_json::from_str(&text).unwrap();
+        for key in ["id", "name", "notes"] {
+            let value = doc[key].as_str().unwrap_or_else(|| panic!("{}: {key} is not a string", f.display()));
+            let problems = private_text_problems(value);
+            assert!(problems.is_empty(), "{}: {key} holds private text {problems:?}: {value}", f.display());
+        }
+        let notes = doc["notes"].as_str().unwrap();
+        assert!(!notes.is_empty(), "{}: notes is empty", f.display());
+        assert!(notes.chars().count() <= 4096, "{}: notes is {} characters", f.display(), notes.chars().count());
+    }
+}

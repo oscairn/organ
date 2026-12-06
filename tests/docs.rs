@@ -1,0 +1,131 @@
+//! docs/parameters.md and docs/models.md agree with the code (oscairn/organ#2).
+//!
+//! Checked against the code: every parameter's id, name, min, max, default,
+//! stepped flag and layout pages (against `params::INFO` and both layout
+//! files); every field of `Voicing` and `ComboVoicing` (name and type, read from
+//! `src/voicing.rs`) and the default of each scalar field (against
+//! `Voicing::default()` and `ComboVoicing::default()`). Not checked: the
+//! "Unit / value labels", "Model default" and "What it does" columns, and the
+//! defaults of the array and enum-with-data fields (free text in the docs).
+
+use oscairn_organ::params::{raw_value, INFO, PARAM_COUNT};
+use oscairn_organ::voicing::{ComboVoicing, Voicing};
+use serde_json::Value;
+use std::collections::BTreeSet;
+use std::fs;
+
+/// The cells of every table row of `path` whose first cell passes `keep`.
+fn rows(path: &str, keep: impl Fn(&str) -> bool) -> Vec<Vec<String>> {
+    fs::read_to_string(path)
+        .unwrap_or_else(|e| panic!("{path}: {e}"))
+        .lines()
+        .filter(|l| l.starts_with('|'))
+        .map(|l| l.trim().trim_matches('|').split('|').map(|c| c.trim().replace('`', "")).collect::<Vec<_>>())
+        .filter(|cells| keep(&cells[0]))
+        .collect()
+}
+
+/// The page ids each parameter id appears on in a layout file, in page order.
+fn layout_pages(path: &str) -> Vec<Vec<String>> {
+    let layout: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+    let mut pages = vec![Vec::new(); PARAM_COUNT];
+    for page in layout["pages"].as_array().unwrap() {
+        let page_id = page["id"].as_str().unwrap().to_string();
+        for element in page["elements"].as_array().unwrap() {
+            if let Some(id) = element["parameter"]["id"].as_u64() {
+                let slot: &mut Vec<String> = &mut pages[id as usize];
+                if !slot.contains(&page_id) {
+                    slot.push(page_id.clone());
+                }
+            }
+        }
+    }
+    pages
+}
+
+#[test]
+fn parameters_md_matches_the_parameter_list() {
+    let doc = rows("docs/parameters.md", |c| c.parse::<u32>().is_ok());
+    let layouts = ["Layouts/organ.json", "Layouts/organ-compact.json"].map(layout_pages);
+    assert_eq!(layouts[0], layouts[1], "the two layout files put parameters on different pages: docs/parameters.md says they agree");
+    let ids: Vec<u32> = doc.iter().map(|c| c[0].parse().unwrap()).collect();
+    assert_eq!(ids, (0..PARAM_COUNT as u32).collect::<Vec<_>>(), "docs/parameters.md must list ids 0..{PARAM_COUNT} once, in order");
+    for (info, cells) in INFO.iter().zip(&doc) {
+        let id = info.id as usize;
+        assert!(cells.len() >= 10, "parameter {id}: the row has {} cells, expected 10", cells.len());
+        assert_eq!(cells[1], info.name, "parameter {id}: name");
+        assert_eq!(cells[2], format!("{}", info.min), "parameter {id} ({}): min", info.name);
+        assert_eq!(cells[3], format!("{}", info.max), "parameter {id} ({}): max", info.name);
+        assert_eq!(cells[4], format!("{}", raw_value(id, info.default)), "parameter {id} ({}): default", info.name);
+        assert_eq!(cells[5], if info.stepped { "yes" } else { "no" }, "parameter {id} ({}): stepped", info.name);
+        let pages = if layouts[0][id].is_empty() { "none".to_string() } else { layouts[0][id].join(", ") };
+        assert_eq!(cells[7], pages, "parameter {id} ({}): pages", info.name);
+    }
+}
+
+/// The `pub name: type,` fields of the struct that begins with `header`.
+fn struct_fields(source: &str, header: &str) -> Vec<(String, String)> {
+    let body = source.split(header).nth(1).unwrap_or_else(|| panic!("src/voicing.rs has no `{header}`"));
+    let mut out = Vec::new();
+    for line in body.lines().skip(1).map(str::trim) {
+        if line == "}" {
+            break;
+        }
+        if let Some(field) = line.strip_prefix("pub ") {
+            let (name, ty) = field.split_once(':').unwrap_or_else(|| panic!("unparsed field line: {line}"));
+            out.push((name.trim().to_string(), ty.trim().trim_end_matches(',').to_string()));
+        }
+    }
+    out
+}
+
+#[test]
+fn models_md_matches_the_model_fields() {
+    let source = fs::read_to_string("src/voicing.rs").unwrap();
+    let mut code: Vec<(String, String)> = Vec::new();
+    for (strukt, header) in [("Voicing", "pub struct Voicing<'a> {"), ("ComboVoicing", "pub struct ComboVoicing {")] {
+        for (name, ty) in struct_fields(&source, header) {
+            code.push((format!("{strukt}.{name}"), ty));
+        }
+    }
+    let doc = rows("docs/models.md", |c| c.starts_with("Voicing.") || c.starts_with("ComboVoicing."));
+    let doc_names: BTreeSet<&str> = doc.iter().map(|c| c[0].as_str()).collect();
+    let code_names: BTreeSet<&str> = code.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(doc.len(), doc_names.len(), "docs/models.md lists a field twice");
+    assert_eq!(
+        doc_names, code_names,
+        "docs/models.md's field table and the structs in src/voicing.rs list different fields \
+         (left: the docs, right: the code)"
+    );
+    let (v, c) = (Voicing::default(), ComboVoicing::default());
+    for (name, ty) in &code {
+        let cells = doc.iter().find(|cells| &cells[0] == name).unwrap();
+        assert!(cells.len() >= 7, "{name}: the row has {} cells, expected 7", cells.len());
+        assert_eq!(&cells[1], ty, "{name}: type");
+        let default = match name.as_str() {
+            "Voicing.noise_click" => Some(format!("{:?}", v.noise_click)),
+            "Voicing.sample_click" => Some(format!("{:?}", v.sample_click)),
+            "Voicing.out_of_range" => Some(format!("{:?}", v.out_of_range)),
+            "Voicing.compartment_crosstalk" => Some(format!("{:?}", v.compartment_crosstalk)),
+            "Voicing.perc_cancel_1ft" => Some(format!("{:?}", v.perc_cancel_1ft)),
+            "Voicing.perc_cancel_scope" => Some(format!("{:?}", v.perc_cancel_scope)),
+            "Voicing.perc_normal_drawbar_drop_db" => Some(format!("{:?}", v.perc_normal_drawbar_drop_db)),
+            "Voicing.robbing" => Some(format!("{:?}", v.robbing)),
+            "Voicing.robbing_depth_db" => Some(format!("{:?}", v.robbing_depth_db)),
+            "ComboVoicing.output" => Some(format!("{:?}", c.output)),
+            _ => None,
+        };
+        if let Some(default) = default {
+            // ComboVoicing.output is documented as "0.275 (Vox Continental)".
+            assert_eq!(cells[2].split(' ').next().unwrap(), default, "{name}: default");
+        }
+    }
+    // Array fields: the first entry of the default is the number the docs open with.
+    assert!(doc.iter().find(|c| c[0] == "Voicing.wheel_level").unwrap()[2].starts_with(&format!("{:?}", v.wheel_level[0])));
+    assert!(doc.iter().find(|c| c[0] == "Voicing.leakage").unwrap()[2].starts_with(&format!("{:?}", v.leakage[0])));
+    assert!(doc.iter().find(|c| c[0] == "Voicing.key_taper").unwrap()[2].starts_with(&format!("{:?}", v.key_taper[0])));
+    let levels = c.level.map(|x| format!("{x:?}")).join(", ");
+    assert!(doc.iter().find(|x| x[0] == "ComboVoicing.level").unwrap()[2].starts_with(&levels), "ComboVoicing.level default");
+    let pulses = c.pulse.map(|x| format!("{x:?}")).join(", ");
+    assert!(doc.iter().find(|x| x[0] == "ComboVoicing.pulse").unwrap()[2].starts_with(&pulses), "ComboVoicing.pulse default");
+}

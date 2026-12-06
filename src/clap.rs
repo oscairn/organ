@@ -169,17 +169,16 @@ impl Instance {
             return None;
         }
         self.last_flushed[i] = raw;
-        Some(if i == crate::params::VOLUME as usize {
-            raw as f64 / crate::params::VOLUME_MAX as f64
-        } else {
-            raw as f64
-        })
+        Some(crate::params::raw_value(i, raw))
     }
 
     /// A parameter value from the host: the engine applies it at its sample
     /// offset. The value is recorded as reported once the engine has applied
     /// it, so it is not echoed back.
     fn host_param(&mut self, id: clap_id, value: f64, time: u32) {
+        // The host-parameter bitmask is a u32 (`1u32 << id`), so an id of 32
+        // or more would wrap the shift; `PARAM_COUNT` stays below 32
+        // (src/params.rs, `parameter_ids_do_not_move`).
         if id < PARAM_COUNT as u32 {
             self.host_params |= 1u32 << id;
             self.engine.param(id, value, time);
@@ -521,12 +520,7 @@ unsafe extern "C" fn params_get_info(
         }
         (*out).min_value = info.min;
         (*out).max_value = info.max;
-        (*out).default_value = info.default as f64
-            / if info.id == crate::params::VOLUME as u32 {
-                crate::params::VOLUME_MAX as f64
-            } else {
-                1.0
-            };
+        (*out).default_value = crate::params::raw_value(info.id as usize, info.default);
     }
     true
 }
@@ -541,11 +535,7 @@ unsafe extern "C" fn params_get_value(
     }
     let inst = Instance::from_raw(p);
     let raw = inst.params.get(id as usize);
-    let value = if id == crate::params::VOLUME as u32 {
-        raw as f64 / crate::params::VOLUME_MAX as f64
-    } else {
-        raw as f64
-    };
+    let value = crate::params::raw_value(id as usize, raw);
     unsafe { *out = value };
     true
 }
@@ -583,6 +573,9 @@ unsafe extern "C" fn params_value_to_text(
         names[(value.round() as usize).min(1)].to_string()
     } else if id == crate::params::VIBRATO as u32 {
         ["Off", "V1", "V2", "V3", "C1", "C2", "C3", "Pitch"][(value.round() as usize).min(7)].to_string()
+    } else if (id as usize) < PARAM_COUNT && !crate::params::INFO[id as usize].stepped {
+        // The continuous parameters past Volume are levels in dB.
+        format!("{value:.1} dB")
     } else {
         format!("{}", value.round() as i32)
     };
@@ -637,7 +630,7 @@ unsafe extern "C" fn params_text_to_value(
             None => return false,
         }
     } else {
-        match text.parse::<f64>() {
+        match text.strip_suffix("dB").map_or(text, str::trim).parse::<f64>() {
             Ok(v) => v,
             Err(_) => return false,
         }
@@ -737,8 +730,10 @@ unsafe extern "C" fn state_load(p: *const clap_plugin, stream: *const clap_istre
         return false;
     };
     for (i, &v) in raw.iter().enumerate() {
-        // A state file is untrusted input: clamp every value on load.
-        let clamped = crate::params::clamp_raw(i, v as f64);
+        // A state file is untrusted input: clamp every value on load. A
+        // continuous parameter's word is millionths, signed, so it is read
+        // back as its value before it is clamped.
+        let clamped = crate::params::clamp_raw(i, crate::params::raw_value(i, v));
         inst.params.set(i, clamped);
         inst.last_flushed[i] = clamped;
     }

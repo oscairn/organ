@@ -40,7 +40,7 @@ Both layout files (`Layouts/organ.json`, full screen, and
 
 | Page id | Title | Holds |
 | --- | --- | --- |
-| `main` | Organ | the drawbars, percussion switches, generator, vibrato/chorus, key click, volume |
+| `main` | Organ | the drawbars (the host's `drawbar` element: nine vertical drawbars side by side, 16' at the left, each pulled down for more, 0 at the top and 8 at the bottom, named by its footage), percussion switches, generator, vibrato/chorus, key click, volume |
 | `voicing` | Voicing | generator, transistor voicing, out of range, tonewheel model, key click |
 | `percussion` | Percussion | robbing depth, 1' cancel, drawbar drop |
 

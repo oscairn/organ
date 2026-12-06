@@ -13,8 +13,8 @@ mod schema;
 use schema::validate;
 
 /// The host's schema: a copy of oscairn/oscairn `docs/layout-file.schema.json`
-/// at 68db53f0, so the check runs in this repo's CI. Copy it again when the
-/// host's schema changes.
+/// with the `drawbar` element (oscairn/oscairn#545), so the check runs in this
+/// repo's CI. Copy it again when the host's schema changes.
 const SCHEMA: &str = "tests/layout-file.schema.json";
 
 /// The layout files the plugin ships.

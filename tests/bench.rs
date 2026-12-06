@@ -207,6 +207,7 @@ fn bench_blocks() {
         ("10 keys, 128, transistor Farfisa", bench_transistor(10, 1)),
         ("61 keys, 128, transistor Farfisa", bench_transistor(61, 1)),
         ("playing, 128, transistor, pitch vibrato", bench_transistor_playing()),
+        ("61 keys, 128, B3 crosstalk", bench_voicing(61, 128, &oscairn_organ::voicing::Voicing::hammond_b3())),
     ];
     for (name, us) in r {
         println!("bench {name}: {us:.3} us/block");

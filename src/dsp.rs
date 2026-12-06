@@ -41,7 +41,7 @@ use crate::params::{Params, KEY_CLICK, PERC_ENABLE, PERC_LEVEL, PERC_TRIGGER, VI
 use crate::voicing::{Voicing, Wave, FOOTAGES};
 use crate::wheels::{
     fold_pitch, key_wheel, source_wheel, wheel_freq, OutOfRange, ALL_WHEELS, DRAWBAR_OFFSET, KEY_BASE, KEY_COUNT,
-    PERC_SECOND_OFFSET, PERC_THIRD_OFFSET,
+    PERC_SECOND_OFFSET, PERC_THIRD_OFFSET, WHEEL_COUNT, WHEEL_PAIR,
 };
 
 /// Every MIDI note is a key: the manual's sixty-one and the keys outside it
@@ -424,6 +424,9 @@ pub struct Engine {
     leak: [f32; NW],
     /// Per-wheel output level.
     wheel_level: [f32; NW],
+    /// The compartment crosstalk level (0.0 is off): the fraction of a
+    /// wheel's compartment partner mixed into the wheel's terminal.
+    compartment_crosstalk: f32,
     /// Per-key taper.
     key_taper: [f32; KEYS],
     /// Sum of the held keys' tap gains per wheel; rebuilt when `gains_dirty`.
@@ -548,6 +551,7 @@ impl Engine {
             any_leakage: false,
             leak: [0.0; NW],
             wheel_level: [0.0; NW],
+            compartment_crosstalk: 0.0,
             key_taper: [1.0; KEYS],
             gain_held: [0.0; NW],
             gains_dirty: true,
@@ -611,6 +615,7 @@ impl Engine {
         self.out_of_range = voicing.out_of_range;
         self.noise_click = voicing.noise_click;
         self.sample_click = voicing.sample_click;
+        self.compartment_crosstalk = voicing.compartment_crosstalk;
         self.resample_clicks(voicing);
         self.any_leakage = voicing.leakage.iter().any(|&l| l != 0.0);
         self.leak.fill(0.0);
@@ -1609,6 +1614,25 @@ impl Engine {
         }
     }
 
+    /// Mix each wheel's compartment partner into its terminal gain.
+    ///
+    /// setBfree's default compartment model (src/tonegen.c:850-861): a
+    /// wheel's terminal is the wheel at `1 - level` and its `wheelPairs`
+    /// partner at `level`. The engine sums `wheel * gain` and the pairing is
+    /// an involution, so the same mix on the per-wheel gains is the same
+    /// signal: wheel `w` sounds at `(1 - level) * g[w] + level * g[partner]`.
+    /// Only the ninety-one generator wheels are paired; the extra wheels keep
+    /// their gain. Called only when the level is not zero, so an off model
+    /// renders bit for bit as before.
+    fn mix_compartment(&self, g: &mut [f32; NW]) {
+        let old = *g;
+        let xt = self.compartment_crosstalk;
+        for w in 0..WHEEL_COUNT {
+            let p = WHEEL_PAIR[w] as usize;
+            g[w] = if p == 0 { (1.0 - xt) * old[w] } else { (1.0 - xt) * old[w] + xt * old[p - 1] };
+        }
+    }
+
     /// Rebuild both sums (a drawbar or a percussion take-over changed), and
     /// the transistor generator's per-pitch gain sums with them.
     fn build_gains(&mut self) {
@@ -1624,6 +1648,10 @@ impl Engine {
                 let (taps, x) = self.key_taps(k, self.release[k]);
                 pool(&mut r, &mut rr, &taps, &x, true);
             }
+        }
+        if self.compartment_crosstalk != 0.0 {
+            self.mix_compartment(&mut h);
+            self.mix_compartment(&mut r);
         }
         (self.gain_held, self.held_refs, self.gain_rel, self.rel_refs) = (h, hr, r, rr);
         // Only the voicing in use is rebuilt; the other one's sums are stale

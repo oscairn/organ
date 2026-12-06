@@ -1,0 +1,97 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "oscairn:org.oscairn.organ/voicing:1",
+  "title": "An Oscairn Organ voicing model",
+  "description": "One voicing model of the Oscairn Organ (docs/models.md): kind org.oscairn.organ/voicing, version 1. The schema is strict: a field it does not define is refused. A field left out takes the built-in model's value. The organ's reader (src/model.rs) applies the same rules and also checks what a schema cannot say here: the id's characters, and that no wheel is listed twice in wave.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["kind", "version", "id", "name"],
+  "properties": {
+    "kind": { "const": "org.oscairn.organ/voicing" },
+    "version": { "const": 1 },
+    "id": {
+      "description": "Unique, reverse-DNS style: letters, digits, '.', '-' and '_'. Saved states name the model by it.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9._-]+$"
+    },
+    "name": { "description": "What the Tonewheel Model parameter shows. No control characters.", "type": "string", "minLength": 1, "maxLength": 64 },
+    "notes": { "description": "Free text, for the sources of the values. The engine does not read it.", "type": "string", "minLength": 1, "maxLength": 4096 },
+    "wheel_level": {
+      "description": "Linear output gain of each tone wheel, 1 to 91.",
+      "type": "array",
+      "minItems": 91,
+      "maxItems": 91,
+      "items": { "type": "number", "minimum": 0, "maximum": 4 }
+    },
+    "leakage": {
+      "description": "Linear amount of each wheel's own signal, in quadrature, added to its output.",
+      "type": "array",
+      "minItems": 91,
+      "maxItems": 91,
+      "items": { "type": "number", "minimum": 0, "maximum": 1 }
+    },
+    "key_taper": {
+      "description": "Linear gain on each manual key's whole tap set, C2 to C7 (61 keys).",
+      "type": "array",
+      "minItems": 61,
+      "maxItems": 61,
+      "items": { "type": "number", "minimum": 0, "maximum": 4 }
+    },
+    "wave": {
+      "description": "Wheels that play a single cycle instead of a sine. A wheel not listed is a sine.",
+      "type": "array",
+      "maxItems": 91,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["wheel", "cycle"],
+        "properties": {
+          "wheel": { "type": "integer", "minimum": 1, "maximum": 91 },
+          "cycle": { "type": "array", "minItems": 2, "maxItems": 4096, "items": { "type": "number", "minimum": -1, "maximum": 1 } }
+        }
+      }
+    },
+    "noise_click": { "description": "Linear level of the noise key click, on top of the Key Click parameter.", "type": "number", "minimum": 0, "maximum": 4 },
+    "combo": {
+      "description": "The transistor generator's two voicings: Vox Continental, then Farfisa Compact.",
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "items": { "$ref": "#/$defs/combo" }
+    },
+    "out_of_range": { "description": "The Out of Range parameter's default.", "enum": ["extend", "fold"] },
+    "compartment_crosstalk": { "description": "Fraction of each wheel's compartment partner mixed into it.", "type": "number", "minimum": 0, "maximum": 0.5 },
+    "perc_cancel_1ft": { "description": "The Percussion 1' Cancel parameter's default.", "type": "boolean" },
+    "perc_normal_drawbar_drop_db": { "description": "The Percussion Drawbar Drop parameter's default, dB.", "type": "number", "minimum": -6, "maximum": 0 },
+    "robbing_depth_db": { "description": "The Robbing Depth parameter's default, dB; 0 is none.", "type": "number", "minimum": -12, "maximum": 0 }
+  },
+  "$defs": {
+    "combo": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["level", "pulse", "filter", "output"],
+      "properties": {
+        "level": { "description": "16', 8', 4' and 2', in that order.", "type": "array", "minItems": 4, "maxItems": 4, "items": { "type": "number", "minimum": 0, "maximum": 1 } },
+        "pulse": { "type": "array", "minItems": 4, "maxItems": 4, "items": { "type": "number", "minimum": 0.01, "maximum": 0.99 } },
+        "filter": {
+          "oneOf": [
+            { "type": "object", "additionalProperties": false, "required": ["type"], "properties": { "type": { "const": "bypass" } } },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["type", "hz", "q"],
+              "properties": {
+                "type": { "enum": ["lowpass", "highpass", "bandpass"] },
+                "hz": { "type": "number", "minimum": 20, "maximum": 20000 },
+                "q": { "type": "number", "minimum": 0.1, "maximum": 20 }
+              }
+            }
+          ]
+        },
+        "output": { "type": "number", "minimum": 0, "maximum": 4 }
+      }
+    }
+  }
+}

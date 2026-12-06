@@ -112,8 +112,9 @@ The architecture is real; the historical numbers behind it are not all in.
 
 ## Build
 
-No network. The only dependency is `clap-sys` 0.5.0, already in the local
-Cargo registry; build with `--offline`.
+No network. The dependencies are `clap-sys` 0.5.0 and `serde_json` (the
+voicing model reader), already in the local Cargo registry; build with
+`--offline`.
 
 ```sh
 cargo build --offline

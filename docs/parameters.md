@@ -86,14 +86,16 @@ Four parameters have a field of the same meaning in the voicing model
 | Parameter | Model field |
 | --- | --- |
 | Out of Range (20) | `out_of_range` |
-| Robbing Depth (21) | `robbing_depth_db` (and `robbing`) |
+| Robbing Depth (21) | `robbing_depth_db` |
 | Percussion 1' Cancel (22) | `perc_cancel_1ft` |
 | Percussion Drawbar Drop (23) | `perc_normal_drawbar_drop_db` |
 
 The model's values for Robbing Depth, 1' Cancel and Drawbar Drop are **not read
 by the engine on `main`**: the engine reads only the parameters. The shipped
-models record what each instrument would set, so that a model can later set the
-parameter's default, but nothing does that yet. `out_of_range` is read once at
+model files (`Voicings/`) record what each instrument would set, so that a
+model can set the parameter's default when the plugin selects it
+(oscairn/organ#2), but nothing does that yet. The built-in model's values are
+these parameters' defaults. `out_of_range` is read once at
 `activate` and then replaced by the parameter's value on the first render.
 Key Click (17) has no model field for its level; the model scales the click
 with `noise_click` and `sample_click`.

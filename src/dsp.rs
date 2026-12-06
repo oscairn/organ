@@ -1385,13 +1385,16 @@ impl Engine {
             // now, and the one-pole step toward it. The curve is in dB, so
             // the target is one `powf` per segment at most (when the depth or
             // the held count changed), never per sample.
+            // It is the tonewheel generator's loading: the transistor
+            // generator does not rob, and its pages hide the control.
             let held = self.held.count_ones() as usize;
-            if held != self.robbing_held || d.robbing_depth_db != self.robbing_depth_db {
+            let depth = if d.generator == Generator::Tonewheel { d.robbing_depth_db } else { 0.0 };
+            if held != self.robbing_held || depth != self.robbing_depth_db {
                 self.robbing_held = held;
-                self.robbing_depth_db = d.robbing_depth_db;
+                self.robbing_depth_db = depth;
                 // The parameter is the only depth: the curve is scaled once.
-                let db = self.robbing_curve[held] * (d.robbing_depth_db / -9.0);
-                self.robbing_target = if d.robbing_depth_db == 0.0 { 1.0 } else { db_to_gain(db) };
+                let db = self.robbing_curve[held] * (depth / -9.0);
+                self.robbing_target = if depth == 0.0 { 1.0 } else { db_to_gain(db) };
             }
             let rob_coef = self.robbing_coef;
             let rob_target = self.robbing_target;

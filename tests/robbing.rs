@@ -87,6 +87,7 @@ fn the_depth_scales_the_curve() {
     let held: Vec<u8> = (0..10).map(|i| i as u8).collect();
     let half = applied_gain_db(&held, -4_500_000);
     let full = applied_gain_db(&held, DEFAULT_DEPTH);
+    assert!(full < -4.9, "full depth: {full} dB, the curve is -4.9998 dB at 10 keys");
     assert!((half - full / 2.0).abs() < 0.01, "half depth: {half} dB, full depth {full} dB");
     assert!(applied_gain_db(&held, 0).abs() < 0.001, "depth 0 still robbed the sound");
     // The range's ends: -12 dB scales the curve by 12/9, 0 dB is off.

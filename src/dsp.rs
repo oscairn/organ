@@ -2084,6 +2084,20 @@ mod tests {
     }
 
     #[test]
+    fn the_robbing_curve_holds_its_last_value_past_the_tables_end() {
+        // The engine holds at most 128 keys (KEYS), so 200 keys is past the
+        // end of setBfree's table: the last value holds (src/tonegen.c:1885-1914,
+        // MAXKEYS = 128 in src/tonegen.h:226). 127 keys is the ramp's end.
+        for keys in [127usize, 128, 200, 1000] {
+            let db = robbing_curve_db(keys);
+            assert!((db - -9.0).abs() < 0.01, "{keys} keys: {db} dB, the table's last value is -9 dB");
+        }
+        // Just past the handcrafted part: 11 keys is the ramp's start, -5 dB.
+        assert!((robbing_curve_db(11) - -5.0).abs() < 0.01);
+        assert!((robbing_curve_db(12) - (-5.0 + -4.0 / 116.0)).abs() < 0.01);
+    }
+
+    #[test]
     fn the_robbing_gain_never_steps_more_than_0_01_db_in_a_sample() {
         // A key added (1 -> 2 held) and the last keys released (2 -> 0 held,
         // the release tails still sound): the gain glides, it does not jump.

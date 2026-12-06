@@ -79,7 +79,7 @@ fn default_sound_fingerprint() {
     // sin, which fills the tables), so it has its own checksum. Linux and
     // macOS match main's render on macOS; the Windows value is recorded from
     // CI's output, not compared with main on Windows.
-    let want = if cfg!(target_os = "windows") { 0 } else { 13354805184748844473 };
+    let want = if cfg!(target_os = "windows") { 10939661247669236853 } else { 13354805184748844473 };
     assert_eq!(checksum(&all), want);
 }
 

@@ -178,7 +178,8 @@ fn models_md_matches_the_file_format() {
 
 #[test]
 fn the_worked_example_in_models_md_is_a_valid_model() {
-    let text = fs::read_to_string("docs/models.md").unwrap();
+    // A Windows checkout may have CRLF line ends.
+    let text = fs::read_to_string("docs/models.md").unwrap().replace("\r\n", "\n");
     let after = text.split("## A complete model").nth(1).expect("docs/models.md has no \"A complete model\"");
     let block = after.split("```json\n").nth(1).and_then(|b| b.split("\n```").next()).expect("no json block");
     let m = model::parse(block).unwrap_or_else(|e| panic!("the worked example is refused: {e}"));

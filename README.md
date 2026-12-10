@@ -83,8 +83,8 @@ when either drifts from the code.
 - **Real-time safe.** `process` does no allocation, no locks and no file
   access (a voicing model is read and prepared on the main thread); the
   scanner's wavetable and the tap table are filled in `activate`, and the
-  wheel and percussion oscillators are magic-circle oscillators renormalised
-  once per block.
+  wheel and percussion oscillators are magic-circle oscillators, the wheels
+  renormalised once per block.
 - **CLAP plugin.** `cdylib` exporting `clap_entry`, with the params, state,
   audio-ports, note-ports, tail and render extensions, parameter flush output
   and `NOTE_END`. Stereo output, CLAP and MIDI note input.

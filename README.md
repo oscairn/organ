@@ -4,8 +4,9 @@ A tonewheel organ engine written from scratch in Rust, and a CLAP instrument
 plugin (`org.oscairn.organ`) that plays it. This is the second slice: the
 generator, the key click, harmonic percussion and the vibrato/chorus scanner
 are in place; the note release, the sample-accurate event path and the state
-and parameter plumbing are in place; the rotary speaker is **not** (the output
-stage is where it goes).
+and parameter plumbing are in place; the rotary speaker is **not** part of
+this plugin (it is a separate effect, `org.oscairn.rotary`, in the
+[oscairn/effects](https://github.com/oscairn/effects) repository).
 
 On the FANTOM-07's Cortex-A53 the engine costs **12 µs per 128-frame block**
 at 48 kHz with 10 keys held and all drawbars out, **17 µs with all 61 keys
@@ -80,8 +81,10 @@ when either drifts from the code.
   percussion source, added later, is id 16, Key Click id 17, the generator
   type id 18 and the transistor generator's voicing id 19.
 - **Real-time safe.** `process` does no allocation, no locks and no file
-  access (a voicing model is read and prepared on the main thread); the scanner's wavetable, the wheel and percussion oscillators and
-  the tap table are filled in `activate`.
+  access (a voicing model is read and prepared on the main thread); the
+  scanner's wavetable and the tap table are filled in `activate`, and the
+  wheel and percussion oscillators are magic-circle oscillators renormalised
+  once per block.
 - **CLAP plugin.** `cdylib` exporting `clap_entry`, with the params, state,
   audio-ports, note-ports, tail and render extensions, parameter flush output
   and `NOTE_END`. Stereo output, CLAP and MIDI note input.
@@ -111,11 +114,14 @@ The architecture is real; the historical numbers behind it are not all in.
   the C1-C3 mixes are placeholders.
 - **TODO(historical):** `src/voicing.rs` holds the per-wheel level, the
   per-wheel leakage and the per-key taper as data tables, uniform in the
-  built-in model; the shipped B-3 and C-3 files set a key taper and the
-  Roland VTW file sets a wheel level. They are the replaceable voicing model.
-- **Not done:** the rotary speaker (no Doppler, no horn/drum, no
-  acceleration); no `oscairn.*` extensions but `oscairn.assets`' `library_root`
-  for the voicing models (no UI hints, memory, voice budget),
+  built-in model; the shipped B-3 and C-3 files set a key taper, the
+  Roland VTW file sets a wheel level and a drawbar law, and the file format
+  also carries `drawbar_law` and `foldback_db_per_octave` (docs/models.md).
+  They are the replaceable voicing model.
+- **Not done:** the rotary speaker is a separate effect, `org.oscairn.rotary`,
+  in the [oscairn/effects](https://github.com/oscairn/effects) repository, not
+  part of this plugin; no `oscairn.*` extensions but `oscairn.assets`'
+  `library_root` for the voicing models (no UI hints, memory, voice budget),
   no GUI, no preset discovery; no oversampling (the wheels are pure sines,
   the highest at 5.9 kHz); the B-3's complex-tone wheels 1-12 (oscairn/organ#2)
   have no sourced waveform, so the wheel waveforms stay uniform.

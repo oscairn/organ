@@ -3,7 +3,7 @@
   "version": 1,
   "id": "org.oscairn.organ.hammond-xk",
   "name": "Hammond XK/SK",
-  "notes": "perc_cancel_1ft: the 1' drawbar is canceled with percussion on the B-3/C-3 types (XK-2 manual p.31; XK-5 manual p.52). perc_normal_drawbar_drop_db: Percussion Drawbar Level, '-3db' or '0db' (XK-2 manual p.32), so -3. robbing_depth_db: no robbing parameter or behavior found in the XK/SK manuals or firmware strings, so 0 (none). Leakage Level defaults to Off; no key click default was found: those stay the built-in model's.",
+  "notes": "perc_cancel_1ft: the 1' drawbar is canceled with percussion on the B-3/C-3 types (XK-2 manual p.31; XK-5 manual p.52). perc_normal_drawbar_drop_db: Percussion Drawbar Level, '-3db' or '0db' (XK-2 manual p.32), so -3. robbing_depth_db: no robbing parameter or behavior found in the XK/SK manuals, so 0 (none). Leakage Level defaults to Off; no key click default was found: those stay the built-in model's.",
   "perc_cancel_1ft": true,
   "perc_normal_drawbar_drop_db": -3.0,
   "robbing_depth_db": 0.0

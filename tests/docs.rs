@@ -266,3 +266,47 @@ fn repo_carries_no_private_paths() {
         }
     }
 }
+
+/// README.md must not name a voicing field that docs/models.md's field table
+/// does not list. A backticked snake_case name in README that looks like a
+/// voicing field (it is in the model's FIELDS list or names a `Voicing`/
+/// `ComboVoicing` field in docs/models.md) must appear in that field table, so
+/// the README cannot name a field the model has dropped.
+#[test]
+fn readme_names_no_missing_voicing_field() {
+    let models = fs::read_to_string("docs/models.md").unwrap();
+    // The field table's first cells: `Voicing.x` and `ComboVoicing.x` rows.
+    let mut listed: BTreeSet<String> = BTreeSet::new();
+    for line in models.lines().filter(|l| l.starts_with('|')) {
+        let first = line.trim().trim_matches('|').split('|').next().unwrap().trim().replace('`', "");
+        if first.starts_with("Voicing.") || first.starts_with("ComboVoicing.") {
+            listed.insert(first);
+        }
+    }
+    // A name the model's FIELDS list defines, or any snake_case name docs/models.md
+    // uses, is a voicing-field candidate.
+    let mut known: BTreeSet<String> = FIELDS.iter().map(|s| s.to_string()).collect();
+    for tok in models.split('`').skip(1).step_by(2) {
+        known.insert(tok.to_string());
+    }
+    let readme = fs::read_to_string("README.md").unwrap();
+    // A backticked token of lowercase letters, digits and underscores.
+    let is_field = |tok: &str| {
+        !tok.is_empty()
+            && tok.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+            && tok.bytes().any(|b| b.is_ascii_lowercase())
+            && tok.contains('_')
+    };
+    for (i, line) in readme.lines().enumerate() {
+        let mut rest = line;
+        while let Some(start) = rest.find('`') {
+            let after = &rest[start + 1..];
+            let Some(end) = after.find('`') else { break };
+            let tok = &after[..end];
+            if is_field(tok) && known.contains(tok) && !listed.contains(&format!("Voicing.{tok}")) && !listed.contains(&format!("ComboVoicing.{tok}")) {
+                panic!("README.md:{} names voicing field `{tok}`, which docs/models.md's field table does not list", i + 1);
+            }
+            rest = &after[end + 1..];
+        }
+    }
+}

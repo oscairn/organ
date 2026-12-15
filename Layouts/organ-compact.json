@@ -1,7 +1,7 @@
 {
   "format": "oscairn.layout",
   "version": 1,
-  "screen": {"mode": "compact", "min": {"width": 480, "height": 270}, "grid": {"columns": 18, "rows": 5}},
+  "screen": {"mode": "compact", "min": {"width": 480, "height": 270}, "grid": {"columns": 18, "rows": 6}},
   "pages": [
     {
       "id": "main",
@@ -26,10 +26,10 @@
         {"element": "switch", "label": "Source", "parameter": {"id": 16}, "visible": {"parameter": {"id": 18}, "value": 0}, "place": {"x": 12, "y": 3, "w": 6, "h": 1}},
         {"element": "list", "label": "Voicing", "parameter": {"id": 19}, "visible": {"parameter": {"id": 18}, "value": 1}, "place": {"x": 0, "y": 2, "w": 6, "h": 1}},
         {"element": "label", "text": "Generator and output"},
-        {"element": "list", "label": "Generator", "parameter": {"id": 18}, "place": {"x": 0, "y": 4, "w": 5, "h": 1}},
-        {"element": "list", "label": "Vibrato/Chorus", "parameter": {"id": 14}, "place": {"x": 5, "y": 4, "w": 5, "h": 1}},
-        {"element": "knob", "label": "Key Click", "parameter": {"id": 17}, "visible": {"parameter": {"id": 18}, "value": 0}, "place": {"x": 10, "y": 4, "w": 4, "h": 1}},
-        {"element": "knob", "label": "Volume", "parameter": {"id": 15}, "place": {"x": 14, "y": 4, "w": 4, "h": 1}}
+        {"element": "list", "label": "Generator", "parameter": {"id": 18}, "place": {"x": 0, "y": 4, "w": 9, "h": 1}},
+        {"element": "list", "label": "Vibrato/Chorus", "parameter": {"id": 14}, "place": {"x": 9, "y": 4, "w": 9, "h": 1}},
+        {"element": "slider", "label": "Key Click", "parameter": {"id": 17}, "visible": {"parameter": {"id": 18}, "value": 0}, "place": {"x": 0, "y": 5, "w": 9, "h": 1}},
+        {"element": "slider", "label": "Volume", "parameter": {"id": 15}, "place": {"x": 9, "y": 5, "w": 9, "h": 1}}
       ]
     },
     {

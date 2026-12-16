@@ -3,6 +3,12 @@ name: CI
 on:
   push:
   pull_request:
+  workflow_dispatch:
+    inputs:
+      cache:
+        description: 'Use the Cargo/Rust build caches (off: every job builds from nothing and saves nothing)'
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -31,6 +37,19 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+      - name: Rust version
+        id: rust
+        run: echo "version=$(rustc -V | awk '{v=$2; if ($3 ~ /^\(/) v=v "-" substr($3, 2); print v}')" >> "$GITHUB_OUTPUT"
+      - name: Cache Cargo
+        if: (github.event_name != 'workflow_dispatch' || inputs.cache) && vars.OSCAIRN_CI_CACHE != 'off'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: cargo-ci-build-${{ matrix.name }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.version }}-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml') }}
       - name: Test (with the benchmark, release profile)
         run: cargo test --locked --release -- --nocapture
       - name: The plugin builds and loads (its entry, factory, one instance)

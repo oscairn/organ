@@ -84,8 +84,25 @@ jobs:
           path: |
             dist/*.clap
 
-  release:
+  # The FANTOM runs the linux-arm64 file: the device image's glibc (2.44) and libstdc++ are newer than the runner's, and the
+  # allowlist check below is the image's own (oscairn docs/plugin-porting.md, "The Linux allowlist").
+  fantom-0:
     needs: build
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: clap-linux-arm64
+          path: dist
+      - name: The device image's allowlist and glibc ceiling
+        run: |
+          set -euo pipefail
+          python3 tools/release/check_deps.py dist/*.clap linux-arm64
+          echo "fantom-0: dist/*.clap is the linux-arm64 build, within the device image's allowlist and glibc ceiling" >> "$GITHUB_STEP_SUMMARY"
+
+  release:
+    needs: [build, fantom-0]
     runs-on: ubuntu-24.04
     permissions:
       contents: write   # gh release create
@@ -110,15 +127,6 @@ jobs:
         run: |
           set -euo pipefail
           tools/release/licenses.sh dist
-      - name: Voicings package
-        # The asset package of Voicings/*.json (release.conf's ASSET_PACKAGE_*): every model is checked with
-        # voicing-check, and the archive is left unsigned for the import to publish with the plugin.
-        run: |
-          set -euo pipefail
-          . tools/release/release.conf
-          if [ -n "${ASSET_PACKAGE_FILE:-}" ]; then
-            python3 tools/release/voicings_package.py dist
-          fi
       - name: Manifest
         run: |
           set -euo pipefail
@@ -140,7 +148,7 @@ jobs:
             --verify-tag \
             --title "$TAG" \
             --notes "Install from the Catalog in Oscairn (official repository), or download the signed package: https://github.com/oscairn/packages/raw/main/packages/$PACKAGE_ID/${TAG#*-v}.olib (available once this version is imported)." \
-            dist/*.clap dist/*.olib dist/licenses.tar.gz dist/oscairn-release.json
+            dist/*.clap dist/*.zip dist/licenses.tar.gz dist/oscairn-release.json
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.tag.outputs.tag }}
@@ -150,6 +158,6 @@ jobs:
           name: release-files
           path: |
             dist/*.clap
-            dist/*.olib
+            dist/*.zip
             dist/licenses.tar.gz
             dist/oscairn-release.json

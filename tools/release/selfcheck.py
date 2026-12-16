@@ -9,10 +9,10 @@ required fields, no unknown fields, the constants, enums, patterns and array
 bounds (retranscribed from oscairn/packages schemas/plugin-release.schema.json at
 PR #18 head), the schema's rule that a macOS build is a Mach-O file and not a zip,
 and that every builds/licenseFiles sha256 and size match the actual files in <distdir>.
-With ASSET_PACKAGE_FILE in release.conf it also checks the voicings package (check_asset_package):
-the manifest's `assetPackage` and `dependencies.assets` agree with release.conf and the file, the
-archive is a well-formed asset library of this release's source holding exactly Voicings/*.json
-as the repository has them, every model passes voicing-check, and the version is one the plugin accepts.
+With ASSET_PARTS in release.conf it also checks each format 4 assets part (check_asset_parts):
+the manifest's `assets` and `plugins[0].assets` agree with release.conf and the zip files in
+<distdir>, each zip holds clean, safe entries matching its repository folder, every voicing model
+passes voicing-check, and the version is one the plugin accepts.
 
 Known deviation: the schema requires source.tag == "v" + package.version, but every
 plugin repo tags oscairn-vX.Y.Z (upstream v* tags exist in forks), so TAG_PATTERN
@@ -29,7 +29,7 @@ import unicodedata
 import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from release_conf import REPO, conf, sha256
+from release_conf import REPO, asset_parts, conf, sha256
 
 ID = r'^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)+$'
 SEMVER = r'^[0-9]+\.[0-9]+\.[0-9]+$'
@@ -41,7 +41,7 @@ OBJECTS = {
           'licenseFiles', 'clap', 'oscairnClap'],
          {'format': ('^oscairn\\.plugin-release$', None), 'version': (None, None),
           'package': (None, None), 'plugins': (None, None), 'builds': (None, None),
-          'source': (None, None), 'dependencies': (None, None), 'assetPackage': (None, None),
+          'source': (None, None), 'dependencies': (None, None), 'assets': (None, None),
           'license': (r'^[A-Za-z0-9.+() -]{1,256}$', None),
           'licenseFiles': (None, None),
           'clap': (SEMVER, None), 'oscairnClap': (r'^[0-9a-f]{7,40}$', None)}),
@@ -52,6 +52,7 @@ OBJECTS = {
                 {'format': ('^clap$', None), 'id': (ID, 128),
                  'version': (r'^[0-9][A-Za-z0-9.+_-]{0,63}$', None),
                  'name': (r'^.', 128), 'kind': ('^synth$|^effect$|^note-effect$', None),
+                 'assets': (None, None),
                  'opensStateFrom': (r'^[0-9]{1,9}(\.[0-9]{1,9}){0,3}$', None),
                  'soundChanges': (r'^.', 1000)}),
     'builds': (['platform', 'file', 'sha256', 'size'],
@@ -65,19 +66,27 @@ OBJECTS = {
                      {'file': (r'^licenses/[A-Za-z0-9][A-Za-z0-9._-]{0,127}$', None),
                       'sha256': (r'^[0-9a-f]{64}$', None)}),
 }
-ARRAY_BOUNDS = {'plugins': (1, 64), 'builds': (1, 8), 'licenseFiles': (1, 64), 'assets': (0, 64)}
-# element schema name for array fields
-ARRAY_ITEMS = {'plugins': 'plugins', 'builds': 'builds', 'licenseFiles': 'licenseFiles', 'assets': 'assets'}
+ARRAY_BOUNDS = {'plugins': (1, 64), 'builds': (1, 8), 'licenseFiles': (1, 64),
+                'assetPart': (0, 64), 'assetRef': (0, 64)}
+# (parent schema name, field) -> element schema name for array fields
+ARRAY_ITEMS = {
+    ('', 'plugins'): 'plugins',
+    ('', 'builds'): 'builds',
+    ('', 'licenseFiles'): 'licenseFiles',
+    ('', 'assets'): 'assetPart',
+    ('plugins', 'assets'): 'assetRef',
+    ('dependencies', 'assets'): 'assetRef',
+}
 # object fields of the top object, and their schema names
-NESTED = {'package': 'package', 'source': 'source', 'dependencies': 'dependencies', 'assetPackage': 'assetPackage'}
+NESTED = {'package': 'package', 'source': 'source', 'dependencies': 'dependencies'}
 OBJECTS['dependencies'] = ([], {'assets': (None, None)})
-OBJECTS['assets'] = (['id', 'version'], {'id': (ID, 128), 'version': (r'^[0-9][A-Za-z0-9.+_-]{0,63}$', None)})
-# The packages repo's `assetPackage` (a proposal, oscairn/packages: same-run asset package): a library
-# archive shipped as a release file that the import publishes with the plugin.
-OBJECTS['assetPackage'] = (['id', 'version', 'file', 'sha256', 'size'],
-                           {'id': (ID, 128), 'version': (r'^[0-9][A-Za-z0-9.+_-]{0,63}$', None),
-                            'file': (r'^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$', None), 'sha256': (r'^[0-9a-f]{64}$', None),
-                            'size': (None, None), 'license': (r'^[A-Za-z0-9.+() -]{1,256}$', None)})
+OBJECTS['assetRef'] = (['id', 'version'], {'id': (ID, 128), 'version': (r'^[0-9][A-Za-z0-9.+_-]{0,63}$', None)})
+# RFC 0050 format 4 assets part: a zip of the library's tree shipped as a release file.
+OBJECTS['assetPart'] = (['id', 'version', 'name', 'file', 'sha256', 'size'],
+                        {'id': (ID, 128), 'version': (r'^[0-9][A-Za-z0-9.+_-]{0,63}$', None),
+                         'name': (r'^.', 128),
+                         'file': (r'^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$', None), 'sha256': (r'^[0-9a-f]{64}$', None),
+                         'size': (None, None), 'license': (r'^[A-Za-z0-9.+() -]{1,256}$', None)})
 CONSTS = {'': {'format': 'oscairn.plugin-release', 'version': 1}}
 
 
@@ -110,15 +119,16 @@ def check_object(name, value, path, bad):
         if key not in props:
             bad(f'{path}: unknown field {key!r}')
             continue
-        if key in ARRAY_ITEMS:
-            lo, hi = ARRAY_BOUNDS[ARRAY_ITEMS[key]]
+        if (name, key) in ARRAY_ITEMS:
+            item_schema = ARRAY_ITEMS[(name, key)]
+            lo, hi = ARRAY_BOUNDS[item_schema]
             if not isinstance(v, list):
                 bad(f'{path}: {key} is not an array')
                 continue
             if not lo <= len(v) <= hi:
                 bad(f'{path}: {key} has {len(v)} items, outside [{lo}, {hi}]')
             for i, e in enumerate(v):
-                check_object(ARRAY_ITEMS[key], e, f'{path}.{key}[{i}]', bad)
+                check_object(item_schema, e, f'{path}.{key}[{i}]', bad)
         elif key in NESTED:
             check_object(NESTED[key], v, f'{path}.{key}', bad)
         else:
@@ -175,86 +185,83 @@ def sha256_bytes(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def check_asset_package(dist, manifest, bad):
-    """The voicings package against release.conf, the manifest and the repository's Voicings/."""
-    c = conf()
-    row, needs = manifest.get('assetPackage'), manifest.get('dependencies', {}).get('assets', [])
-    if not c.get('ASSET_PACKAGE_FILE'):
-        if row is not None:
-            bad('assetPackage: the manifest has one, release.conf has no ASSET_PACKAGE_FILE')
+def check_asset_parts(dist, manifest, bad):
+    """Format 4 assets parts against release.conf, the manifest and the repository folders."""
+    parts = asset_parts(conf())
+    rows = manifest.get('assets')
+    plugin_assets = (manifest.get('plugins') or [{}])[0].get('assets', [])
+    if not parts:
+        if rows is not None:
+            bad('assets: the manifest has assets, release.conf has no ASSET_PARTS')
         return
-    if row is None:
-        return bad('assetPackage: release.conf has ASSET_PACKAGE_FILE and the manifest has no assetPackage')
-    want = {'id': c['ASSET_PACKAGE_ID'], 'version': c['ASSET_PACKAGE_VERSION'], 'file': c['ASSET_PACKAGE_FILE']}
-    for key, value in want.items():
-        if row.get(key) != value:
-            bad(f"assetPackage: {key} is {row.get(key)!r}, release.conf says {value!r}")
-    if {'id': want['id'], 'version': want['version']} not in needs:
-        bad(f"dependencies.assets does not name {want['id']} {want['version']}: installing the plugin must pull it")
-    if row.get('license', manifest.get('license')) != (c.get('ASSET_PACKAGE_LICENSE') or c['LICENSE']):
-        bad('assetPackage: license is not release.conf\'s')
-    path = os.path.join(dist, want['file'])
-    if not os.path.isfile(path):
-        return bad(f"assetPackage: {want['file']} not in {dist}")
-    if sha256(path) != row.get('sha256') or os.path.getsize(path) != row.get('size'):
-        bad(f"assetPackage: {want['file']}: sha256 or size mismatch")
-    # The plugin asks for the library at a least version (VOICING_LIBRARIES in src/clap.rs): ours must be it or newer.
-    asks = re.search(r'\(c"' + re.escape(want['id']) + r'", c"([0-9.]*)"\)', open(os.path.join(REPO, 'src', 'clap.rs'), encoding='utf-8').read())
-    if not asks:
-        bad(f"assetPackage: src/clap.rs does not ask for {want['id']}")
-    elif asks.group(1) and dotted(asks.group(1)) > dotted(want['version']):
-        bad(f"assetPackage: the plugin asks for {want['id']} {asks.group(1)} or later, this is {want['version']}")
-    try:
-        z = zipfile.ZipFile(path)
-    except zipfile.BadZipFile as e:
-        return bad(f"assetPackage: {want['file']} is not an archive: {e}")
-    with z:
-        names = z.namelist()
-        if len(names) != len(set(names)) or len({n.lower() for n in names}) != len(names):
-            bad('assetPackage: an entry twice, or two differing only in case')
-        for n in names:
-            if n.startswith('/') or '..' in n.split('/') or '\\' in n or n.rsplit('/', 1)[-1].startswith('.'):
-                bad(f'assetPackage: unsafe entry name {n!r}')
-        if 'library.json' not in names:
-            return bad('assetPackage: no library.json')
-        lib = json.loads(z.read('library.json'))
-        source = manifest.get('source', {})
-        for key, value in (('format', 'oscairn.library'), ('version', 3), ('kind', 'asset'), ('id', want['id']), ('items', []), ('plugins', []),
-                           ('license', row.get('license', manifest.get('license'))), ('source', {'url': source.get('url'), 'revision': source.get('revision')})):
-            if lib.get(key) != value:
-                bad(f"assetPackage: library.json's {key} is {lib.get(key)!r}, not {value!r}")
-        if (lib.get('assets') or {}).get('version') != want['version']:
-            bad(f"assetPackage: library.json's assets.version is not {want['version']}")
-        data = {n: z.read(n) for n in names if n not in ('library.json', 'library.sig')}
-        if lib.get('files') != {n: sha256_bytes(b) for n, b in data.items()}:
-            bad("assetPackage: library.json's files are not the archive's entries")
-        folder = c['ASSET_PACKAGE_FOLDER']
-        listed = {f['path']: (f['sha256'], f['size']) for f in (lib.get('assets') or {}).get('files', [])}
-        models = {n[len('Assets/'):]: b for n, b in data.items() if n.startswith('Assets/')}
-        if listed != {p: (sha256_bytes(b), len(b)) for p, b in models.items()}:
-            bad("assetPackage: assets.files are not the archive's Assets/ entries")
-        if not all(re.fullmatch(re.escape(folder) + r'/[^/]+\.json', p) for p in models) or not models:
-            bad(f'assetPackage: Assets/ holds something other than {folder}/*.json, or nothing')
-        if not any(n.startswith('Licenses/') for n in data):
-            bad('assetPackage: no license text under Licenses/')
-        extra = set(data) - {f'Assets/{p}' for p in models} - {n for n in data if n.startswith('Licenses/')}
-        if extra:
-            bad(f'assetPackage: unexpected entries {sorted(extra)}')
-        # What ships is the repository's models, and each passes the organ's own reader.
-        repo = {f'{folder}/{n}': open(os.path.join(REPO, folder, n), 'rb').read()
-                for n in sorted(os.listdir(os.path.join(REPO, folder))) if n.endswith('.json') and not n.startswith('.')}
-        if models != repo:
-            bad(f'assetPackage: the archive\'s models are not {folder}/*.json of this commit')
-        with tempfile.TemporaryDirectory() as temp:
-            files = []
-            for p, b in models.items():
-                files.append(os.path.join(temp, os.path.basename(p)))
-                with open(files[-1], 'wb') as f:
-                    f.write(b)
-            check = subprocess.run(['cargo', 'run', '--quiet', '--locked', '--release', '--bin', 'voicing-check', '--'] + files,
-                                   cwd=REPO, capture_output=True, text=True)
-            if check.returncode != 0:
-                bad('assetPackage: voicing-check refuses a model in the archive: ' + check.stderr.strip())
+    if not rows:
+        return bad('assets: release.conf has ASSET_PARTS and the manifest has no assets')
+    if len(rows) != len(parts):
+        bad(f'assets: manifest lists {len(rows)} part(s), release.conf has {len(parts)}')
+    clap_src = open(os.path.join(REPO, 'src', 'clap.rs'), encoding='utf-8').read()
+    by_id = {r.get('id'): r for r in rows if isinstance(r, dict)}
+    for part in parts:
+        row = by_id.get(part['id'])
+        if row is None:
+            bad(f"assets: {part['id']} missing from manifest")
+            continue
+        for key in ('id', 'version', 'name', 'file'):
+            if row.get(key) != part[key]:
+                bad(f"assets[{part['id']}]: {key} is {row.get(key)!r}, release.conf says {part[key]!r}")
+        if {'id': part['id'], 'version': part['version']} not in plugin_assets:
+            bad(f"plugins[0].assets does not name {part['id']} {part['version']}")
+        path = os.path.join(dist, part['file'])
+        if not os.path.isfile(path):
+            bad(f"assets[{part['id']}]: {part['file']} not in {dist}")
+            continue
+        if sha256(path) != row.get('sha256') or os.path.getsize(path) != row.get('size'):
+            bad(f"assets[{part['id']}]: {part['file']}: sha256 or size mismatch")
+        asks = re.search(r'\(c"' + re.escape(part['id']) + r'", c"([0-9.]*)"\)', clap_src)
+        if not asks:
+            bad(f"assets[{part['id']}]: src/clap.rs does not ask for {part['id']}")
+        elif asks.group(1) and dotted(asks.group(1)) > dotted(part['version']):
+            bad(f"assets[{part['id']}]: the plugin asks for {part['id']} {asks.group(1)} or later, this is {part['version']}")
+        try:
+            z = zipfile.ZipFile(path)
+        except zipfile.BadZipFile as e:
+            bad(f"assets[{part['id']}]: {part['file']} is not a zip archive: {e}")
+            continue
+        with z:
+            names = z.namelist()
+            if not names:
+                bad(f"assets[{part['id']}]: {part['file']} is empty")
+                continue
+            if len(names) != len(set(names)) or len({n.lower() for n in names}) != len(names):
+                bad(f"assets[{part['id']}]: an entry twice, or two differing only in case")
+            for n in names:
+                if n.startswith('/') or '..' in n.split('/') or '\\' in n or any(seg.startswith('.') for seg in n.split('/')):
+                    bad(f"assets[{part['id']}]: unsafe entry name {n!r}")
+            data = {n: z.read(n) for n in names}
+            folder = part['folder']
+            repo = {}
+            for dirpath, dirnames, filenames in os.walk(os.path.join(REPO, folder)):
+                dirnames[:] = sorted(d for d in dirnames if not d.startswith('.'))
+                for fn in sorted(filenames):
+                    if fn.startswith('.'):
+                        continue
+                    full = os.path.join(dirpath, fn)
+                    rel = os.path.relpath(full, REPO).replace(os.sep, '/')
+                    repo[rel] = open(full, 'rb').read()
+            if data != repo:
+                bad(f"assets[{part['id']}]: archive entries do not match {folder}/ of this commit")
+            if folder == 'Voicings':
+                if not all(re.fullmatch(r'Voicings/[^/]+\.json', n) for n in data):
+                    bad(f"assets[{part['id']}]: archive holds something other than Voicings/*.json")
+                with tempfile.TemporaryDirectory() as temp:
+                    files = []
+                    for p, b in sorted(data.items()):
+                        files.append(os.path.join(temp, os.path.basename(p)))
+                        with open(files[-1], 'wb') as f:
+                            f.write(b)
+                    check = subprocess.run(['cargo', 'run', '--quiet', '--locked', '--release', '--bin', 'voicing-check', '--'] + files,
+                                           cwd=REPO, capture_output=True, text=True)
+                    if check.returncode != 0:
+                        bad(f"assets[{part['id']}]: voicing-check refuses a model in the archive: " + check.stderr.strip())
 
 
 def dotted(v):
@@ -294,7 +301,7 @@ def main():
     check_object('', manifest, 'manifest', problems.append)
     check_claims(manifest, problems.append)
     check_files(dist, manifest, problems.append)
-    check_asset_package(dist, manifest, problems.append)
+    check_asset_parts(dist, manifest, problems.append)
     if problems:
         for p in problems:
             print(f'selfcheck: {p}', file=sys.stderr)

@@ -679,6 +679,8 @@ pub struct Engine {
     drawbar_law: [f32; 9],
 }
 
+const RNG_SEED: [u32; 4] = [0x1234_5678, 0x9E37_79B9, 0x7F4A_7C15, 0x2545_F491];
+
 impl Engine {
     pub fn new() -> Self {
         Engine {
@@ -752,7 +754,7 @@ impl Engine {
             #[cfg(test)]
             combo_steps: 0,
             // Distinct nonzero seeds.
-            rng: [0x1234_5678, 0x9E37_79B9, 0x7F4A_7C15, 0x2545_F491],
+            rng: RNG_SEED,
             click_pow: [1.0; 4],
             click_coef4: 1.0,
             noise_click: 1.0,
@@ -1091,6 +1093,7 @@ impl Engine {
         self.delay_pos = 0;
         self.delay_quiet = DELAY_SIZE as u32;
         self.lfo_phase = 0;
+        self.rng = RNG_SEED;
         // A reset is a power-up: the robbing gain is back at 0 dB.
         self.robbing_gain = 1.0;
         self.robbing_target = 1.0;

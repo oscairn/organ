@@ -31,10 +31,18 @@ static A: Counting = Counting;
 fn a_model_switch_mid_note_allocates_nothing_on_the_audio_thread() {
     // The new model has everything the swap moves: table wheels, leakage,
     // crosstalk, a taper and sampled clicks (a Vec, swapped by pointer).
-    let bank = MemoryClickBank { sample_rate: 44100.0, on: vec![vec![0.5; 300]; 128], off: vec![vec![-0.5; 200]; 128] };
-    let mut to = oscairn_organ::model::read(std::path::Path::new("Models/hammond/Hammond B-3.ovoicing/voicing.json")).unwrap().voicing;
-    for w in 0..12 {
-        to.wave[w] = Wave::Cycle((0..64).map(|i| if i < 32 { 1.0 } else { -1.0 }).collect());
+    let bank = MemoryClickBank {
+        sample_rate: 44100.0,
+        on: vec![vec![0.5; 300]; 128],
+        off: vec![vec![-0.5; 200]; 128],
+    };
+    let mut to = oscairn_organ::model::read(std::path::Path::new(
+        "Models/hammond/Hammond B-3.ovoicing/voicing.json",
+    ))
+    .unwrap()
+    .voicing;
+    for wave in &mut to.wave[..12] {
+        *wave = Wave::Cycle((0..64).map(|i| if i < 32 { 1.0 } else { -1.0 }).collect());
     }
     to.leakage[20] = 0.1;
     to.sample_click = 1.0;
@@ -70,7 +78,12 @@ fn a_model_switch_mid_note_allocates_nothing_on_the_audio_thread() {
     // A second take finds nothing.
     swap.take_into(&mut e);
     let after = ALLOCS.load(Ordering::Relaxed);
-    assert_eq!(after - before, 0, "the audio thread allocated {} times", after - before);
+    assert_eq!(
+        after - before,
+        0,
+        "the audio thread allocated {} times",
+        after - before
+    );
     // Main thread: the old voicing is dropped here, off the audio thread.
     swap.clear();
 }

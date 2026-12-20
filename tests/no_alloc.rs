@@ -27,10 +27,14 @@ static A: Counting = Counting;
 
 #[test]
 fn render_allocates_nothing() {
-    let bank = MemoryClickBank { sample_rate: 44100.0, on: vec![vec![0.5; 300]; 128], off: vec![vec![-0.5; 200]; 128] };
+    let bank = MemoryClickBank {
+        sample_rate: 44100.0,
+        on: vec![vec![0.5; 300]; 128],
+        off: vec![vec![-0.5; 200]; 128],
+    };
     let mut v = Voicing::default();
-    for w in 0..12 {
-        v.wave[w] = Wave::Cycle((0..64).map(|i| if i < 32 { 1.0 } else { -1.0 }).collect());
+    for wave in &mut v.wave[..12] {
+        *wave = Wave::Cycle((0..64).map(|i| if i < 32 { 1.0 } else { -1.0 }).collect());
     }
     v.leakage[20] = 0.1;
     v.sample_click = 1.0;
@@ -71,14 +75,18 @@ fn render_allocates_nothing() {
             p.set(oscairn_organ::params::OUT_OF_RANGE, 0);
         }
         for k in 0..20u8 {
-            if (b + k as u32) % 7 == 0 {
+            if (b + k as u32).is_multiple_of(7) {
                 e.note_on(36 + k * 3, 1.0, k as u32 * 5);
             }
-            if (b + k as u32) % 11 == 0 {
+            if (b + k as u32).is_multiple_of(11) {
                 e.note_off(36 + k * 3, k as u32 * 3);
             }
         }
         e.render(&p, &mut l, &mut r);
     }
-    assert_eq!(ALLOCS.load(Ordering::Relaxed) - before, 0, "render or a note event allocated");
+    assert_eq!(
+        ALLOCS.load(Ordering::Relaxed) - before,
+        0,
+        "render or a note event allocated"
+    );
 }

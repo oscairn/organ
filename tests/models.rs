@@ -39,8 +39,17 @@ fn shipped() -> Vec<std::path::PathBuf> {
         .iter()
         .flat_map(|f| std::fs::read_dir(f).unwrap().map(|e| e.unwrap().path()))
         .map(|dir| {
-            assert!(dir.extension().is_some_and(|x| x == "ovoicing") && dir.is_dir(), "{} is not an item folder", dir.display());
-            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "{}: an item folder holds only its document", dir.display());
+            assert!(
+                dir.extension().is_some_and(|x| x == "ovoicing") && dir.is_dir(),
+                "{} is not an item folder",
+                dir.display()
+            );
+            assert_eq!(
+                std::fs::read_dir(&dir).unwrap().count(),
+                1,
+                "{}: an item folder holds only its document",
+                dir.display()
+            );
             dir.join("voicing.json")
         })
         .collect();
@@ -77,15 +86,37 @@ fn set(doc: &mut Value, key: &str, value: Value) {
 fn every_shipped_model_reads_and_validates_against_the_schema() {
     let schema = schema();
     let files = shipped();
-    let names: Vec<_> = files.iter().map(|f| f.parent().unwrap().file_name().unwrap().to_str().unwrap().to_string()).collect();
+    let names: Vec<_> = files
+        .iter()
+        .map(|f| {
+            f.parent()
+                .unwrap()
+                .file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_string()
+        })
+        .collect();
     assert_eq!(
         names,
-        ["Hammond B-3.ovoicing", "Hammond C-3.ovoicing", "Hammond XK-SK.ovoicing", "Roland VTW.ovoicing", "setBfree.ovoicing"]
+        [
+            "Hammond B-3.ovoicing",
+            "Hammond C-3.ovoicing",
+            "Hammond XK-SK.ovoicing",
+            "Roland VTW.ovoicing",
+            "setBfree.ovoicing"
+        ]
     );
     let mut ids = BTreeSet::new();
     for f in &files {
         let m = model::read(f).unwrap_or_else(|e| panic!("{e}"));
-        assert!(ids.insert(m.id.clone()), "{}: id {} is used twice", f.display(), m.id);
+        assert!(
+            ids.insert(m.id.clone()),
+            "{}: id {} is used twice",
+            f.display(),
+            m.id
+        );
         assert_ne!(m.id, model::BUILT_IN_ID);
         assert!(!model::BUILT_IN_ALIASES.contains(&m.id.as_str()));
         let problems = schema_problems(&schema, &std::fs::read_to_string(f).unwrap());
@@ -104,9 +135,19 @@ fn the_shipped_models_hold_their_cited_numbers() {
     let b3 = load("hammond-b3.json").voicing;
     // The 8' bus column of setBfree's taper (src/tonegen.c:565-577), its dB
     // values (src/tonegen.c:132-137).
-    for k in 0..61 {
-        let db = if k < 17 { -7.0 } else if k < 22 { -3.5 } else if k < 37 { 0.0 } else if k < 49 { 3.5 } else { 7.0 };
-        assert_eq!(b3.key_taper[k], db_to_gain(db), "B-3 taper, key {k}");
+    for (k, &taper) in b3.key_taper[..61].iter().enumerate() {
+        let db = if k < 17 {
+            -7.0
+        } else if k < 22 {
+            -3.5
+        } else if k < 37 {
+            0.0
+        } else if k < 49 {
+            3.5
+        } else {
+            7.0
+        };
+        assert_eq!(taper, db_to_gain(db), "B-3 taper, key {k}");
     }
     assert_eq!(b3.compartment_crosstalk, 0.01);
     assert!(b3.perc_cancel_1ft);
@@ -121,12 +162,18 @@ fn the_shipped_models_hold_their_cited_numbers() {
     assert_eq!(c3.key_taper, b3.key_taper);
     assert_eq!(c3.compartment_crosstalk, b3.compartment_crosstalk);
     assert_eq!(c3.perc_cancel_1ft, b3.perc_cancel_1ft);
-    assert_eq!(c3.perc_normal_drawbar_drop_db, b3.perc_normal_drawbar_drop_db);
+    assert_eq!(
+        c3.perc_normal_drawbar_drop_db,
+        b3.perc_normal_drawbar_drop_db
+    );
     assert_eq!(c3.robbing_depth_db, b3.robbing_depth_db);
 
     let s = load("setbfree.json").voicing;
     // percDrawbarNormalGain (src/tonegen.c:297) in dB.
-    assert_eq!(s.perc_normal_drawbar_drop_db, (20.0 * 0.60512f64.log10()) as f32);
+    assert_eq!(
+        s.perc_normal_drawbar_drop_db,
+        (20.0 * 0.60512f64.log10()) as f32
+    );
     assert!(s.perc_cancel_1ft);
     assert_eq!(s.robbing_depth_db, -9.0);
     assert_eq!(s.compartment_crosstalk, 0.01);
@@ -150,15 +197,26 @@ fn the_b3_model_renders_differently_from_the_built_in_one() {
         e.render(&Params::new(), &mut l, &mut r);
         l
     };
-    assert_ne!(render(&load("hammond-b3.json").voicing), render(&Voicing::default()));
+    assert_ne!(
+        render(&load("hammond-b3.json").voicing),
+        render(&Voicing::default())
+    );
 }
 
 #[test]
 fn the_schema_and_the_reader_name_the_same_fields() {
     let schema = schema();
-    let props: BTreeSet<&str> = schema["properties"].as_object().unwrap().keys().map(String::as_str).collect();
+    let props: BTreeSet<&str> = schema["properties"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
     let fields: BTreeSet<&str> = FIELDS.into_iter().collect();
-    assert_eq!(props, fields, "docs/voicing.schema.json and model::FIELDS differ");
+    assert_eq!(
+        props, fields,
+        "docs/voicing.schema.json and model::FIELDS differ"
+    );
 }
 
 #[test]
@@ -185,13 +243,25 @@ fn the_schema_and_the_reader_refuse_the_same_bad_files() {
         ("leakage", serde_json::json!(vec![2.0; 91])),
         ("key_taper", serde_json::json!(vec![-1.0; 61])),
         ("wave", serde_json::json!([{"wheel": 0, "cycle": [0, 1]}])),
-        ("wave", serde_json::json!([{"wheel": 5, "cycle": [0, 1], "gain": 1}])),
+        (
+            "wave",
+            serde_json::json!([{"wheel": 5, "cycle": [0, 1], "gain": 1}]),
+        ),
         ("wave", serde_json::json!([{"wheel": 5, "cycle": [0, 2]}])),
         ("noise_click", 5.into()),
         ("combo", serde_json::json!([combo])),
-        ("combo", serde_json::json!([combo, {"level": [1, 1, 1, 1], "pulse": [0.5, 0.5, 0.5, 0.5], "filter": {"type": "bypass", "hz": 100}, "output": 0.2}])),
-        ("combo", serde_json::json!([combo, {"level": [1, 1, 1, 1], "pulse": [0.5, 0.5, 0.5, 1.0], "filter": {"type": "bypass"}, "output": 0.2}])),
-        ("combo", serde_json::json!([combo, {"level": [1, 1, 1, 1], "pulse": [0.5, 0.5, 0.5, 0.5], "filter": {"type": "notch", "hz": 100, "q": 1}, "output": 0.2}])),
+        (
+            "combo",
+            serde_json::json!([combo, {"level": [1, 1, 1, 1], "pulse": [0.5, 0.5, 0.5, 0.5], "filter": {"type": "bypass", "hz": 100}, "output": 0.2}]),
+        ),
+        (
+            "combo",
+            serde_json::json!([combo, {"level": [1, 1, 1, 1], "pulse": [0.5, 0.5, 0.5, 1.0], "filter": {"type": "bypass"}, "output": 0.2}]),
+        ),
+        (
+            "combo",
+            serde_json::json!([combo, {"level": [1, 1, 1, 1], "pulse": [0.5, 0.5, 0.5, 0.5], "filter": {"type": "notch", "hz": 100, "q": 1}, "output": 0.2}]),
+        ),
         ("out_of_range", "wrap".into()),
         ("compartment_crosstalk", 0.6.into()),
         ("perc_cancel_1ft", "yes".into()),
@@ -209,27 +279,61 @@ fn the_schema_and_the_reader_refuse_the_same_bad_files() {
         let reader = model::parse(&text);
         let schema_says = schema_problems(&schema, &text);
         assert!(reader.is_err(), "the reader accepted {key} = {value}");
-        assert!(!schema_says.is_empty(), "the schema accepted {key} = {value}");
+        assert!(
+            !schema_says.is_empty(),
+            "the schema accepted {key} = {value}"
+        );
     }
     // Leaving out a required member.
-    for key in ["format", "version", "info", "info/id", "info/name", "info/description", "info/tags", "info/color", "info/revision", "info/parent", "info/hash", "info/origin"] {
+    for key in [
+        "format",
+        "version",
+        "info",
+        "info/id",
+        "info/name",
+        "info/description",
+        "info/tags",
+        "info/color",
+        "info/revision",
+        "info/parent",
+        "info/hash",
+        "info/origin",
+    ] {
         let mut doc = good.clone();
         match key.split_once('/') {
             Some((a, b)) => doc[a].as_object_mut().unwrap().remove(b),
             None => doc.as_object_mut().unwrap().remove(key),
         };
         let text = doc.to_string();
-        assert!(model::parse(&text).is_err(), "the reader accepted a file without {key}");
-        assert!(!schema_problems(&schema, &text).is_empty(), "the schema accepted a file without {key}");
+        assert!(
+            model::parse(&text).is_err(),
+            "the reader accepted a file without {key}"
+        );
+        assert!(
+            !schema_problems(&schema, &text).is_empty(),
+            "the schema accepted a file without {key}"
+        );
     }
 }
 
 /// The VTW model's description gives the drawbar law `D` and its dB, the only place
 /// the format can carry it (there is no drawbar-law member).
 fn vtw_drawbar_law(notes: &str) -> (Vec<i32>, Vec<f64>) {
-    let ints = notes.split("D (0..8, of 127): ").nth(1).expect("the notes give D").split(';').next().unwrap();
+    let ints = notes
+        .split("D (0..8, of 127): ")
+        .nth(1)
+        .expect("the notes give D")
+        .split(';')
+        .next()
+        .unwrap();
     let d: Vec<i32> = ints.split(',').map(|x| x.trim().parse().unwrap()).collect();
-    let dbs = notes.split("dB re 127: ").nth(1).expect("the notes give the dB").split(';').next().unwrap();
+    let dbs = notes
+        .split("dB re 127: ")
+        .nth(1)
+        .expect("the notes give the dB")
+        .split(';')
+        .next()
+        .unwrap();
     let db: Vec<f64> = dbs
         .split(',')
         .map(|x| match x.trim() {
@@ -256,8 +360,15 @@ fn the_vtw_model_sets_its_documented_parameter_defaults() {
     assert!(!m.voicing.perc_cancel_1ft);
     assert_eq!(m.voicing.robbing_depth_db, -9.0);
     let drop = 20.0 * ((127 * 70 / 256) as f64 / 63.0).log10();
-    assert!((m.voicing.perc_normal_drawbar_drop_db as f64 - drop).abs() < 0.005, "{} against {drop}", m.voicing.perc_normal_drawbar_drop_db);
-    assert_eq!(m.voicing.out_of_range, oscairn_organ::wheels::OutOfRange::Extend);
+    assert!(
+        (m.voicing.perc_normal_drawbar_drop_db as f64 - drop).abs() < 0.005,
+        "{} against {drop}",
+        m.voicing.perc_normal_drawbar_drop_db
+    );
+    assert_eq!(
+        m.voicing.out_of_range,
+        oscairn_organ::wheels::OutOfRange::Extend
+    );
 }
 
 #[test]
@@ -270,10 +381,19 @@ fn the_vtw_drawbar_law_matches_the_research_table() {
     assert_eq!(db.len(), d.len(), "the notes' dB");
     for i in 0..d.len() {
         if d[i] == 0 {
-            assert!(db[i].is_infinite() && db[i] < 0.0, "position {i}: {} is not -inf", db[i]);
+            assert!(
+                db[i].is_infinite() && db[i] < 0.0,
+                "position {i}: {} is not -inf",
+                db[i]
+            );
         } else {
             let exact = 20.0 * (d[i] as f64 / 127.0).log10();
-            assert!((db[i] - exact).abs() < 0.1, "position {}: {} dB against {exact} dB", i, db[i]);
+            assert!(
+                (db[i] - exact).abs() < 0.1,
+                "position {}: {} dB against {exact} dB",
+                i,
+                db[i]
+            );
         }
     }
 }
@@ -283,12 +403,17 @@ fn the_vtw_model_uses_the_vk7wheel_levels() {
     let v = load("roland-vtw.json").voicing;
     // The VK7Wheel column of the research's per-wheel table: 0.00 dB for
     // wheels 1-12, -4.15 dB for wheels 13-91.
-    for w in 0..12 {
-        assert_eq!(v.wheel_level[w], 1.0, "wheel {}", w + 1);
+    for (w, &level) in v.wheel_level[..12].iter().enumerate() {
+        assert_eq!(level, 1.0, "wheel {}", w + 1);
     }
     let upper = 10.0f64.powf(-4.15 / 20.0) as f32;
-    for w in 12..91 {
-        assert!((v.wheel_level[w] - upper).abs() < 1e-7, "wheel {}: {} against {upper}", w + 1, v.wheel_level[w]);
+    for (w, &level) in v.wheel_level[12..91].iter().enumerate() {
+        assert!(
+            (level - upper).abs() < 1e-7,
+            "wheel {}: {} against {upper}",
+            w + 13,
+            level
+        );
     }
 }
 
@@ -347,13 +472,24 @@ fn shipped_voicings_carry_no_private_text() {
         let text = std::fs::read_to_string(&f).unwrap();
         let doc: Value = serde_json::from_str(&text).unwrap();
         for key in ["id", "name", "description"] {
-            let value = doc["info"][key].as_str().unwrap_or_else(|| panic!("{}: {key} is not a string", f.display()));
+            let value = doc["info"][key]
+                .as_str()
+                .unwrap_or_else(|| panic!("{}: {key} is not a string", f.display()));
             let problems = private_text_problems(value);
-            assert!(problems.is_empty(), "{}: {key} holds private text {problems:?}: {value}", f.display());
+            assert!(
+                problems.is_empty(),
+                "{}: {key} holds private text {problems:?}: {value}",
+                f.display()
+            );
         }
         let notes = doc["info"]["description"].as_str().unwrap();
         assert!(!notes.is_empty(), "{}: notes is empty", f.display());
-        assert!(notes.chars().count() <= 4096, "{}: notes is {} characters", f.display(), notes.chars().count());
+        assert!(
+            notes.chars().count() <= 4096,
+            "{}: notes is {} characters",
+            f.display(),
+            notes.chars().count()
+        );
     }
 }
 /// The RMS of `samples`, in dB.
@@ -382,7 +518,11 @@ fn the_vtw_drawbar_law_sets_the_tap_gains() {
         e.note_on(60, 1.0, 0);
         let (mut l, mut r) = (vec![0.0f32; 24000], vec![0.0f32; 24000]);
         for c in 0..187 {
-            e.render(&p, &mut l[c * 128..(c + 1) * 128], &mut r[c * 128..(c + 1) * 128]);
+            e.render(
+                &p,
+                &mut l[c * 128..(c + 1) * 128],
+                &mut r[c * 128..(c + 1) * 128],
+            );
         }
         l
     };
@@ -393,7 +533,10 @@ fn the_vtw_drawbar_law_sets_the_tap_gains() {
         let l = render(position);
         let db = rms_db(&l[9600..]) - full_rms;
         let want = 20.0 * (law[position as usize] / law[8]).log10();
-        assert!((db - want).abs() < 0.05, "position {position}: {db} dB against the law's {want} dB");
+        assert!(
+            (db - want).abs() < 0.05,
+            "position {position}: {db} dB against the law's {want} dB"
+        );
     }
 }
 
@@ -402,13 +545,34 @@ fn the_reader_refuses_a_bad_drawbar_law() {
     let base = std::fs::read_to_string(path_of("hammond-b3.json")).unwrap();
     let good: Value = serde_json::from_str(&base).unwrap();
     let cases: Vec<(&str, Value)> = vec![
-        ("eight values", serde_json::json!([0.0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875])),
-        ("ten values", serde_json::json!([0.0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1.0, 1.0])),
-        ("a string", serde_json::json!("0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1")),
-        ("a number above 1", serde_json::json!([0.0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1.0000001])),
-        ("a decreasing pair", serde_json::json!([0.0, 0.5, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1.0])),
-        ("a first value of 0.1", serde_json::json!([0.1, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1.0])),
-        ("a last value of 0.9", serde_json::json!([0.0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 0.9])),
+        (
+            "eight values",
+            serde_json::json!([0.0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875]),
+        ),
+        (
+            "ten values",
+            serde_json::json!([0.0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1.0, 1.0]),
+        ),
+        (
+            "a string",
+            serde_json::json!("0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1"),
+        ),
+        (
+            "a number above 1",
+            serde_json::json!([0.0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1.0000001]),
+        ),
+        (
+            "a decreasing pair",
+            serde_json::json!([0.0, 0.5, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1.0]),
+        ),
+        (
+            "a first value of 0.1",
+            serde_json::json!([0.1, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1.0]),
+        ),
+        (
+            "a last value of 0.9",
+            serde_json::json!([0.0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 0.9]),
+        ),
     ];
     for (what, law) in cases {
         let mut doc = good.clone();
@@ -418,7 +582,10 @@ fn the_reader_refuses_a_bad_drawbar_law() {
             Ok(_) => panic!("the reader accepted {what}"),
             Err(e) => e,
         };
-        assert!(e.contains("drawbar_law"), "{what}: the error {e:?} does not name the field");
+        assert!(
+            e.contains("drawbar_law"),
+            "{what}: the error {e:?} does not name the field"
+        );
     }
     // The law itself reads.
     let mut doc = good;
@@ -447,7 +614,11 @@ fn render_one_drawbar(v: &Voicing, drawbar: usize) -> Vec<f32> {
     e.note_on(FOLDED_KEY, 1.0, 0);
     let (mut l, mut r) = (vec![0.0f32; 24000], vec![0.0f32; 24000]);
     for c in 0..187 {
-        e.render(&p, &mut l[c * 128..(c + 1) * 128], &mut r[c * 128..(c + 1) * 128]);
+        e.render(
+            &p,
+            &mut l[c * 128..(c + 1) * 128],
+            &mut r[c * 128..(c + 1) * 128],
+        );
     }
     l
 }
@@ -455,42 +626,67 @@ fn render_one_drawbar(v: &Voicing, drawbar: usize) -> Vec<f32> {
 #[test]
 fn the_foldback_attenuates_the_folded_tap_and_leaves_the_unfolded_one() {
     let (folded, unfolded) = (
-        fold_octaves(FOLDED_KEY, DRAWBAR_OFFSET[FOLDED_DRAWBAR], OutOfRange::Extend),
-        fold_octaves(FOLDED_KEY, DRAWBAR_OFFSET[UNFOLDED_DRAWBAR], OutOfRange::Extend),
+        fold_octaves(
+            FOLDED_KEY,
+            DRAWBAR_OFFSET[FOLDED_DRAWBAR],
+            OutOfRange::Extend,
+        ),
+        fold_octaves(
+            FOLDED_KEY,
+            DRAWBAR_OFFSET[UNFOLDED_DRAWBAR],
+            OutOfRange::Extend,
+        ),
     );
-    assert_eq!((folded, unfolded), (1, 0), "key {FOLDED_KEY}: the 1' folds {folded} octaves, the 8' folds {unfolded}");
+    assert_eq!(
+        (folded, unfolded),
+        (1, 0),
+        "key {FOLDED_KEY}: the 1' folds {folded} octaves, the 8' folds {unfolded}"
+    );
     // The two voicings differ in this field alone: the built-in 0, and the
     // research's -3.0103 dB per octave.
     let flat = Voicing::default();
     assert_eq!(flat.foldback_db_per_octave, 0.0);
-    let mut folded_v = Voicing::default();
-    folded_v.foldback_db_per_octave = -3.0103;
+    let folded_v = Voicing {
+        foldback_db_per_octave: -3.0103,
+        ..Default::default()
+    };
     // The folded tap drops by the field, within 0.05 dB.
     let flat_folded = render_one_drawbar(&flat, FOLDED_DRAWBAR);
     let folded_folded = render_one_drawbar(&folded_v, FOLDED_DRAWBAR);
     let db = rms_db(&folded_folded[9600..]) - rms_db(&flat_folded[9600..]);
-    assert!((db - -3.0103).abs() < 0.05, "the folded 1' of key {FOLDED_KEY} (folded {folded} octaves) changed {db} dB, not -3.0103");
+    assert!(
+        (db - -3.0103).abs() < 0.05,
+        "the folded 1' of key {FOLDED_KEY} (folded {folded} octaves) changed {db} dB, not -3.0103"
+    );
     // The unfolded tap does not change, within 0.01 dB.
     let flat_unfolded = render_one_drawbar(&flat, UNFOLDED_DRAWBAR);
     let folded_unfolded = render_one_drawbar(&folded_v, UNFOLDED_DRAWBAR);
     let db = rms_db(&folded_unfolded[9600..]) - rms_db(&flat_unfolded[9600..]);
-    assert!(db.abs() < 0.01, "the unfolded 8' of key {FOLDED_KEY} (folded {unfolded} octaves) changed {db} dB");
+    assert!(
+        db.abs() < 0.01,
+        "the unfolded 8' of key {FOLDED_KEY} (folded {unfolded} octaves) changed {db} dB"
+    );
 }
 
 #[test]
 fn the_reader_refuses_a_bad_foldback_db_per_octave() {
     let base = std::fs::read_to_string(path_of("hammond-b3.json")).unwrap();
     let good: Value = serde_json::from_str(&base).unwrap();
-    for (what, value) in
-        [("below the range", serde_json::json!(-12.5)), ("above the range", serde_json::json!(0.5)), ("a string", serde_json::json!("-3"))]
-    {
+    for (what, value) in [
+        ("below the range", serde_json::json!(-12.5)),
+        ("above the range", serde_json::json!(0.5)),
+        ("a string", serde_json::json!("-3")),
+    ] {
         let mut doc = good.clone();
         doc["foldback_db_per_octave"] = value.clone();
         let e = match model::parse(&doc.to_string()) {
             Ok(_) => panic!("the reader accepted {what}"),
             Err(e) => e,
         };
-        assert!(e.contains("foldback_db_per_octave"), "{what}: the error {e:?} does not name the field");
+        assert!(
+            e.contains("foldback_db_per_octave"),
+            "{what}: the error {e:?} does not name the field"
+        );
     }
     // Both ends of the range read.
     for value in [-12.0, 0.0] {

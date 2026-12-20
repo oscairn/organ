@@ -52,27 +52,45 @@ fn repo_items() -> Vec<(String, String, String)> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut out = Vec::new();
     for part in ["Voicings", "Models/hammond", "Models/roland"] {
-        let mut dirs: Vec<_> = fs::read_dir(root.join(part)).unwrap().map(|e| e.unwrap().path()).collect();
+        let mut dirs: Vec<_> = fs::read_dir(root.join(part))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
         dirs.sort();
         for dir in dirs {
             let doc = dir.join("voicing.json");
-            let json: serde_json::Value = serde_json::from_str(&fs::read_to_string(&doc).unwrap()).unwrap();
+            let json: serde_json::Value =
+                serde_json::from_str(&fs::read_to_string(&doc).unwrap()).unwrap();
             let info = &json["info"];
-            out.push((info["id"].as_str().unwrap().to_string(), info["name"].as_str().unwrap().to_string(), doc.to_str().unwrap().to_string()));
+            out.push((
+                info["id"].as_str().unwrap().to_string(),
+                info["name"].as_str().unwrap().to_string(),
+                doc.to_str().unwrap().to_string(),
+            ));
         }
     }
     out
 }
 
-unsafe extern "C" fn assets_item_count(_host: *const clap_host, ty: *const c_char, _max_version: u32) -> u32 {
+unsafe extern "C" fn assets_item_count(
+    _host: *const clap_host,
+    ty: *const c_char,
+    _max_version: u32,
+) -> u32 {
     if unsafe { CStr::from_ptr(ty) } != c"org.oscairn.organ.voicing" {
         return 0;
     }
     repo_items().len() as u32
 }
 
-unsafe extern "C" fn assets_item_get(_host: *const clap_host, index: u32, out: *mut OscairnItem) -> bool {
-    let Some((id, name, path)) = repo_items().into_iter().nth(index as usize) else { return false };
+unsafe extern "C" fn assets_item_get(
+    _host: *const clap_host,
+    index: u32,
+    out: *mut OscairnItem,
+) -> bool {
+    let Some((id, name, path)) = repo_items().into_iter().nth(index as usize) else {
+        return false;
+    };
     let put = |field: &mut [c_char], text: &str| {
         for (o, b) in field.iter_mut().zip(text.bytes().chain([0])) {
             *o = b as c_char;
@@ -96,7 +114,10 @@ static HOST_ASSETS: OscairnHostAssets = OscairnHostAssets {
     item_get: Some(assets_item_get),
 };
 
-unsafe extern "C" fn host_get_extension(_host: *const clap_host, ext_id: *const c_char) -> *const c_void {
+unsafe extern "C" fn host_get_extension(
+    _host: *const clap_host,
+    ext_id: *const c_char,
+) -> *const c_void {
     if !ext_id.is_null() && unsafe { CStr::from_ptr(ext_id) } == c"oscairn.assets/draft-5" {
         return &HOST_ASSETS as *const OscairnHostAssets as *const c_void;
     }
@@ -134,12 +155,22 @@ impl Ev {
 }
 
 fn header(ty: u16, size: usize, time: u32) -> clap_event_header {
-    clap_event_header { size: size as u32, time, space_id: CLAP_CORE_EVENT_SPACE_ID, type_: ty, flags: 0 }
+    clap_event_header {
+        size: size as u32,
+        time,
+        space_id: CLAP_CORE_EVENT_SPACE_ID,
+        type_: ty,
+        flags: 0,
+    }
 }
 
 fn note_on(key: i16, time: u32) -> Ev {
     Ev::Note(clap_event_note {
-        header: header(CLAP_EVENT_NOTE_ON, std::mem::size_of::<clap_event_note>(), time),
+        header: header(
+            CLAP_EVENT_NOTE_ON,
+            std::mem::size_of::<clap_event_note>(),
+            time,
+        ),
         note_id: -1,
         port_index: 0,
         channel: 0,
@@ -150,7 +181,11 @@ fn note_on(key: i16, time: u32) -> Ev {
 
 fn param_ev(id: usize, value: f64) -> Ev {
     Ev::Param(clap_event_param_value {
-        header: header(CLAP_EVENT_PARAM_VALUE, std::mem::size_of::<clap_event_param_value>(), 0),
+        header: header(
+            CLAP_EVENT_PARAM_VALUE,
+            std::mem::size_of::<clap_event_param_value>(),
+            0,
+        ),
         param_id: id as clap_id,
         cookie: std::ptr::null_mut(),
         note_id: -1,
@@ -169,7 +204,10 @@ unsafe extern "C" fn in_get(list: *const clap_input_events, i: u32) -> *const cl
     unsafe { (&*((*list).ctx as *const Vec<Ev>))[i as usize].header() }
 }
 
-unsafe extern "C" fn out_push(_list: *const clap_output_events, _e: *const clap_event_header) -> bool {
+unsafe extern "C" fn out_push(
+    _list: *const clap_output_events,
+    _e: *const clap_event_header,
+) -> bool {
     true
 }
 
@@ -181,7 +219,8 @@ impl Instance {
     fn new(host: *const clap_host) -> Self {
         unsafe {
             assert!((clap_entry.init.unwrap())(c"".as_ptr()));
-            let factory = (clap_entry.get_factory.unwrap())(CLAP_PLUGIN_FACTORY_ID.as_ptr()) as *const clap_plugin_factory;
+            let factory = (clap_entry.get_factory.unwrap())(CLAP_PLUGIN_FACTORY_ID.as_ptr())
+                as *const clap_plugin_factory;
             assert!(!factory.is_null());
             let p = ((*factory).create_plugin.unwrap())(factory, host, PLUGIN_ID.as_ptr());
             assert!(!p.is_null());
@@ -193,11 +232,17 @@ impl Instance {
     }
 
     fn state_ext(&self) -> *const clap_plugin_state {
-        unsafe { ((*self.p).get_extension.unwrap())(self.p, CLAP_EXT_STATE.as_ptr()) as *const clap_plugin_state }
+        unsafe {
+            ((*self.p).get_extension.unwrap())(self.p, CLAP_EXT_STATE.as_ptr())
+                as *const clap_plugin_state
+        }
     }
 
     fn params_ext(&self) -> *const clap_plugin_params {
-        unsafe { ((*self.p).get_extension.unwrap())(self.p, CLAP_EXT_PARAMS.as_ptr()) as *const clap_plugin_params }
+        unsafe {
+            ((*self.p).get_extension.unwrap())(self.p, CLAP_EXT_PARAMS.as_ptr())
+                as *const clap_plugin_params
+        }
     }
 
     fn load_state(&self, bytes: &[u8]) -> bool {
@@ -209,7 +254,10 @@ impl Instance {
             k as i64
         }
         let mut src = bytes;
-        let stream = clap_istream { ctx: &mut src as *mut &[u8] as *mut c_void, read: Some(read) };
+        let stream = clap_istream {
+            ctx: &mut src as *mut &[u8] as *mut c_void,
+            read: Some(read),
+        };
         let ext = self.state_ext();
         unsafe { ((*ext).load.unwrap())(self.p, &stream) }
     }
@@ -217,11 +265,16 @@ impl Instance {
     fn save_state(&self) -> Vec<u8> {
         unsafe extern "C" fn write(s: *const clap_ostream, buf: *const c_void, n: u64) -> i64 {
             let out = unsafe { &mut *((*s).ctx as *mut Vec<u8>) };
-            out.extend_from_slice(unsafe { std::slice::from_raw_parts(buf as *const u8, n as usize) });
+            out.extend_from_slice(unsafe {
+                std::slice::from_raw_parts(buf as *const u8, n as usize)
+            });
             n as i64
         }
         let mut out = Vec::new();
-        let stream = clap_ostream { ctx: &mut out as *mut Vec<u8> as *mut c_void, write: Some(write) };
+        let stream = clap_ostream {
+            ctx: &mut out as *mut Vec<u8> as *mut c_void,
+            write: Some(write),
+        };
         let ext = self.state_ext();
         assert!(unsafe { ((*ext).save.unwrap())(self.p, &stream) });
         out
@@ -243,7 +296,10 @@ impl Instance {
             size: Some(in_size),
             get: Some(in_get),
         };
-        let outs = clap_output_events { ctx: std::ptr::null_mut(), try_push: Some(out_push) };
+        let outs = clap_output_events {
+            ctx: std::ptr::null_mut(),
+            try_push: Some(out_push),
+        };
         let proc = clap_process {
             steady_time: -1,
             frames_count: BLOCK as u32,
@@ -257,7 +313,10 @@ impl Instance {
         };
         unsafe {
             let status = ((*self.p).process.unwrap())(self.p, &proc);
-            assert!(status == CLAP_PROCESS_CONTINUE || status == CLAP_PROCESS_SLEEP, "unexpected clap_process_status: {status}");
+            assert!(
+                status == CLAP_PROCESS_CONTINUE || status == CLAP_PROCESS_SLEEP,
+                "unexpected clap_process_status: {status}"
+            );
         }
         (l, r)
     }
@@ -273,12 +332,24 @@ impl Instance {
     fn model_index(&self, name: &str) -> usize {
         let ext = self.params_ext();
         let mut info = std::mem::MaybeUninit::<clap_param_info>::zeroed();
-        assert!(unsafe { ((*ext).get_info.unwrap())(self.p, TONEWHEEL_MODEL as u32, info.as_mut_ptr()) });
+        assert!(unsafe {
+            ((*ext).get_info.unwrap())(self.p, TONEWHEEL_MODEL as u32, info.as_mut_ptr())
+        });
         let max = unsafe { info.assume_init().max_value } as usize;
         for i in 0..=max {
             let mut buf = [0 as c_char; 128];
-            if unsafe { ((*ext).value_to_text.unwrap())(self.p, TONEWHEEL_MODEL as clap_id, i as f64, buf.as_mut_ptr(), buf.len() as u32) } {
-                let text = unsafe { CStr::from_ptr(buf.as_ptr()) }.to_str().unwrap_or("");
+            if unsafe {
+                ((*ext).value_to_text.unwrap())(
+                    self.p,
+                    TONEWHEEL_MODEL as clap_id,
+                    i as f64,
+                    buf.as_mut_ptr(),
+                    buf.len() as u32,
+                )
+            } {
+                let text = unsafe { CStr::from_ptr(buf.as_ptr()) }
+                    .to_str()
+                    .unwrap_or("");
                 if text == name {
                     return i;
                 }
@@ -299,7 +370,10 @@ impl Drop for Instance {
 }
 
 fn collect_states(dir: &Path, out: &mut Vec<PathBuf>) {
-    let mut entries: Vec<_> = fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).collect();
+    let mut entries: Vec<_> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
     entries.sort();
     for path in entries {
         if path.is_dir() {
@@ -313,34 +387,73 @@ fn collect_states(dir: &Path, out: &mut Vec<PathBuf>) {
 fn verify_state(path: &Path, host: *const clap_host, expect_roundtrip: bool) {
     let bytes = fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     let inst = Instance::new(host);
-    assert!(inst.load_state(&bytes), "{}: state.load failed", path.display());
+    assert!(
+        inst.load_state(&bytes),
+        "{}: state.load failed",
+        path.display()
+    );
     inst.on_main_thread();
 
     let saved = inst.save_state();
-    assert!(!saved.is_empty(), "{}: state.save returned empty", path.display());
+    assert!(
+        !saved.is_empty(),
+        "{}: state.save returned empty",
+        path.display()
+    );
     if expect_roundtrip {
         // A 0.1.x state is written with the older layout: the new one keeps its
         // parameters, and what it saves loads and saves again as it is.
         assert_eq!(saved[..4], bytes[..4], "{}: magic", path.display());
         // The model parameter is a position in the list, which the id (not the position) decides.
-        let params = |b: &[u8]| (0..PARAM_COUNT).filter(|&i| i != TONEWHEEL_MODEL).map(|i| b[8 + 4 * i..12 + 4 * i].to_vec()).collect::<Vec<_>>();
-        assert_eq!(params(&saved), params(&bytes), "{}: parameters", path.display());
+        let params = |b: &[u8]| {
+            (0..PARAM_COUNT)
+                .filter(|&i| i != TONEWHEEL_MODEL)
+                .map(|i| b[8 + 4 * i..12 + 4 * i].to_vec())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            params(&saved),
+            params(&bytes),
+            "{}: parameters",
+            path.display()
+        );
         let again = Instance::new(host);
-        assert!(again.load_state(&saved), "{}: the saved state does not load", path.display());
+        assert!(
+            again.load_state(&saved),
+            "{}: the saved state does not load",
+            path.display()
+        );
         again.on_main_thread();
-        assert_eq!(again.save_state(), saved, "{}: state did not round-trip identically", path.display());
+        assert_eq!(
+            again.save_state(),
+            saved,
+            "{}: state did not round-trip identically",
+            path.display()
+        );
     }
 
     let mut peak = 0.0f32;
     for b in 0..32 {
-        let evs = if b == 0 { vec![note_on(60, 0)] } else { Vec::new() };
+        let evs = if b == 0 {
+            vec![note_on(60, 0)]
+        } else {
+            Vec::new()
+        };
         let (l, r) = inst.process(evs);
         for (&sl, &sr) in l.iter().zip(&r) {
-            assert!(sl.is_finite() && sr.is_finite(), "{}: non-finite sample in block {b}", path.display());
+            assert!(
+                sl.is_finite() && sr.is_finite(),
+                "{}: non-finite sample in block {b}",
+                path.display()
+            );
             peak = peak.max(sl.abs()).max(sr.abs());
         }
     }
-    assert!(peak > 0.001, "{}: rendered audio is silent (peak={peak})", path.display());
+    assert!(
+        peak > 0.001,
+        "{}: rendered audio is silent (peak={peak})",
+        path.display()
+    );
 }
 
 #[test]
@@ -348,7 +461,11 @@ fn every_saved_state_opens_and_renders() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/states");
     let mut files = Vec::new();
     collect_states(&root, &mut files);
-    assert!(!files.is_empty(), "no .state files found under {}", root.display());
+    assert!(
+        !files.is_empty(),
+        "no .state files found under {}",
+        root.display()
+    );
     for path in &files {
         verify_state(path, &ASSETS_HOST.0, true);
         verify_state(path, std::ptr::null(), false);

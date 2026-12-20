@@ -7,7 +7,9 @@ fn main() {
     let mut e = Engine::new();
     e.activate(48000.0, &oscairn_organ::voicing::Voicing::default());
     let p = Params::new();
-    for i in 0..9 { p.set(i, 8); }
+    for i in 0..9 {
+        p.set(i, 8);
+    }
     p.set(VOLUME, 1_000_000);
     p.set(PERC_ENABLE, 1);
     p.set(PERC_TRIGGER, 1);
@@ -17,13 +19,20 @@ fn main() {
     let mut push = |e: &mut Engine, n: usize, out: &mut Vec<u32>| {
         for _ in 0..n {
             e.render(&p, &mut l, &mut r);
-            for s in 0..64 { out.push(l[s].to_bits()); out.push(r[s].to_bits()); }
+            for s in 0..64 {
+                out.push(l[s].to_bits());
+                out.push(r[s].to_bits());
+            }
         }
     };
     push(&mut e, 100, &mut out);
-    for k in [36u8, 48, 52, 55, 60, 64, 67, 72, 76, 79] { e.note_on(k, 1.0, 0); }
+    for k in [36u8, 48, 52, 55, 60, 64, 67, 72, 76, 79] {
+        e.note_on(k, 1.0, 0);
+    }
     push(&mut e, 2000, &mut out);
-    for k in [36u8, 48, 52, 55, 60, 64, 67, 72, 76, 79] { e.note_off(k, 0); }
+    for k in [36u8, 48, 52, 55, 60, 64, 67, 72, 76, 79] {
+        e.note_off(k, 0);
+    }
     push(&mut e, 2000, &mut out);
     p.set(VIBRATO, 1);
     p.set(PERC_HARMONIC, 0);

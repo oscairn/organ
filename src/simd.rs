@@ -35,9 +35,13 @@ impl F4 {
     #[inline(always)]
     pub fn store(self, a: &mut [f32; 4]) {
         #[cfg(target_arch = "aarch64")]
-        unsafe { vst1q_f32(a.as_mut_ptr(), self.0) };
+        unsafe {
+            vst1q_f32(a.as_mut_ptr(), self.0)
+        };
         #[cfg(target_arch = "x86_64")]
-        unsafe { _mm_storeu_ps(a.as_mut_ptr(), self.0) };
+        unsafe {
+            _mm_storeu_ps(a.as_mut_ptr(), self.0)
+        };
         #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
         {
             *a = self.0;

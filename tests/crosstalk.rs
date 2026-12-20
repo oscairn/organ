@@ -65,8 +65,18 @@ fn pair_level(rate: f64, voicing: &Voicing) -> f64 {
 #[test]
 fn b3_crosstalk_puts_the_pair_wheel_at_minus_40_db() {
     for &rate in &[44100.0, 48000.0, 96000.0] {
-        let on = pair_level(rate, &oscairn_organ::model::read(std::path::Path::new("Models/hammond/Hammond B-3.ovoicing/voicing.json")).unwrap().voicing);
-        assert!((on + 40.0).abs() <= 0.5, "the B3's pair wheel at {rate} Hz: {on} dB");
+        let on = pair_level(
+            rate,
+            &oscairn_organ::model::read(std::path::Path::new(
+                "Models/hammond/Hammond B-3.ovoicing/voicing.json",
+            ))
+            .unwrap()
+            .voicing,
+        );
+        assert!(
+            (on + 40.0).abs() <= 0.5,
+            "the B3's pair wheel at {rate} Hz: {on} dB"
+        );
         // The default model has no crosstalk: only the table's own noise.
         let off = pair_level(rate, &Voicing::default());
         assert!(off < -60.0, "the default model at {rate} Hz: {off} dB");
@@ -77,7 +87,10 @@ fn a_released_key_leaves_no_crosstalk_behind() {
     // A note event updated the wheel sums without the partner mix: after a
     // key's release ended, the held sum kept a -40 dB trace of its partner
     // wheels and lacked 1% of its own, until the next rebuild.
-    let voicing = Voicing { compartment_crosstalk: 0.01, ..Voicing::default() };
+    let voicing = Voicing {
+        compartment_crosstalk: 0.01,
+        ..Voicing::default()
+    };
     let params = Params::new();
     let render = |release: bool| {
         let mut e = Engine::new();
@@ -101,6 +114,13 @@ fn a_released_key_leaves_no_crosstalk_behind() {
     };
     let (released, only) = (render(true), render(false));
     let tail = released.len() - 4800;
-    let d = released[tail..].iter().zip(&only[tail..]).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
-    assert!(d < 1e-5, "0.1 s after the release ended the output is {d} from the key held alone");
+    let d = released[tail..]
+        .iter()
+        .zip(&only[tail..])
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0, f32::max);
+    assert!(
+        d < 1e-5,
+        "0.1 s after the release ended the output is {d} from the key held alone"
+    );
 }

@@ -94,7 +94,7 @@ fn bench_playing() -> f64 {
     let mut block = 0usize;
     let mut chord = 0u8;
     time(|| {
-        if block % 48 == 0 {
+        if block.is_multiple_of(48) {
             for k in 0..10 {
                 engine.note_off(48 + chord * 3 + k * 2, 0);
             }
@@ -117,9 +117,11 @@ fn bench_playing_sampled() -> f64 {
         on,
         off,
     };
-    let mut voicing = oscairn_organ::voicing::Voicing::default();
-    voicing.sample_click = 1.0;
-    voicing.clicks = Some(&bank);
+    let voicing = oscairn_organ::voicing::Voicing {
+        sample_click: 1.0,
+        clicks: Some(&bank),
+        ..Default::default()
+    };
     let (mut engine, params) = setup_voicing(&voicing);
     params.set(PERC_ENABLE, 1);
     params.set(PERC_TRIGGER, 1);
@@ -129,7 +131,7 @@ fn bench_playing_sampled() -> f64 {
     let mut block = 0usize;
     let mut chord = 0u8;
     time(|| {
-        if block % 48 == 0 {
+        if block.is_multiple_of(48) {
             for k in 0..10 {
                 engine.note_off(48 + chord * 3 + k * 2, 0);
             }
@@ -178,7 +180,7 @@ fn bench_transistor_playing() -> f64 {
     let mut block = 0usize;
     let mut chord = 0u8;
     time(|| {
-        if block % 48 == 0 {
+        if block.is_multiple_of(48) {
             for k in 0..10 {
                 engine.note_off(48 + chord * 3 + k * 2, 0);
             }

@@ -496,8 +496,8 @@ mod tests {
         // Every key and drawbar taps a wheel in range, in the pitch class it
         // asked for, and no higher than it asked.
         for key in KEY_BASE..KEY_BASE + KEY_COUNT as u8 {
-            for d in 0..9 {
-                let want = key as i32 + DRAWBAR_OFFSET[d];
+            for (d, &dw) in DRAWBAR_OFFSET.iter().enumerate() {
+                let want = key as i32 + dw;
                 let got = fold_pitch(want, LADDER_LOW, LADDER_HIGH);
                 assert_eq!(tap_wheel(key, d), pitch_wheel(got));
                 assert!(tap_wheel(key, d) < ALL_WHEELS);
@@ -515,10 +515,10 @@ mod tests {
         // The count is how far the ladder fold moved the tap, in octaves, and
         // the wheel it names is the wheel `key_wheel` taps.
         for key in 0u8..128 {
-            for d in 0..9 {
-                let n = fold_octaves(key, DRAWBAR_OFFSET[d], OutOfRange::Extend);
-                let asked = key as i32 + DRAWBAR_OFFSET[d];
-                let got = wheel_midi(key_wheel(key, DRAWBAR_OFFSET[d], OutOfRange::Extend));
+            for (d, &dw) in DRAWBAR_OFFSET.iter().enumerate() {
+                let n = fold_octaves(key, dw, OutOfRange::Extend);
+                let asked = key as i32 + dw;
+                let got = wheel_midi(key_wheel(key, dw, OutOfRange::Extend));
                 assert_eq!(
                     (asked - got).abs(),
                     12 * n,
@@ -554,9 +554,9 @@ mod tests {
         // largest ask is MIDI 127's 1' (163) against a ladder bottom of 0.
         for key in 0u8..128 {
             for mode in [OutOfRange::Extend, OutOfRange::Fold] {
-                for d in 0..9 {
+                for (d, &dw) in DRAWBAR_OFFSET.iter().enumerate() {
                     assert!(
-                        fold_octaves(key, DRAWBAR_OFFSET[d], mode) <= 13,
+                        fold_octaves(key, dw, mode) <= 13,
                         "key {key} drawbar {d} {mode:?}"
                     );
                 }
@@ -584,11 +584,11 @@ mod tests {
     fn keys_outside_the_manual_extend_or_fold() {
         let manual = KEY_BASE..KEY_BASE + KEY_COUNT as u8;
         for key in 0u8..128 {
-            for d in 0..9 {
+            for (d, &dw) in DRAWBAR_OFFSET.iter().enumerate() {
                 let (o, ext, fold) = (
-                    DRAWBAR_OFFSET[d],
-                    key_wheel(key, DRAWBAR_OFFSET[d], OutOfRange::Extend),
-                    key_wheel(key, DRAWBAR_OFFSET[d], OutOfRange::Fold),
+                    dw,
+                    key_wheel(key, dw, OutOfRange::Extend),
+                    key_wheel(key, dw, OutOfRange::Fold),
                 );
                 if manual.contains(&key) {
                     assert_eq!(ext, fold, "key {key} drawbar {d}");

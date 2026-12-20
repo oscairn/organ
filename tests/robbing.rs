@@ -41,7 +41,7 @@ fn curve_db(keys: usize) -> f64 {
 fn render(keys: &[u8], depth: i32, frames: usize) -> Vec<f32> {
     let mut e = Engine::new();
     e.activate(48000.0, &Voicing::default());
-    let mut p = Params::new();
+    let p = Params::new();
     for d in 0..9 {
         p.set(d, 8);
     }

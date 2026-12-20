@@ -75,10 +75,10 @@ fn render_allocates_nothing() {
             p.set(oscairn_organ::params::OUT_OF_RANGE, 0);
         }
         for k in 0..20u8 {
-            if (b + k as u32) % 7 == 0 {
+            if (b + k as u32).is_multiple_of(7) {
                 e.note_on(36 + k * 3, 1.0, k as u32 * 5);
             }
-            if (b + k as u32) % 11 == 0 {
+            if (b + k as u32).is_multiple_of(11) {
                 e.note_off(36 + k * 3, k as u32 * 3);
             }
         }

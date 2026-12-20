@@ -252,15 +252,23 @@ impl ClickBank for MemoryClickBank {
     }
 
     fn key_on(&self, key: u8) -> Option<&[f32]> {
-        self.on
-            .get(key as usize)
-            .map_or(None, |c| if c.is_empty() { None } else { Some(c) })
+        self.on.get(key as usize).and_then(|c| {
+            if c.is_empty() {
+                None
+            } else {
+                Some(c.as_slice())
+            }
+        })
     }
 
     fn key_off(&self, key: u8) -> Option<&[f32]> {
-        self.off
-            .get(key as usize)
-            .map_or(None, |c| if c.is_empty() { None } else { Some(c) })
+        self.off.get(key as usize).and_then(|c| {
+            if c.is_empty() {
+                None
+            } else {
+                Some(c.as_slice())
+            }
+        })
     }
 }
 
@@ -501,8 +509,8 @@ mod wheel_pair_tests {
         );
         assert_eq!(&WHEEL_PAIR[84..91], &[42, 43, 44, 45, 46, 47, 48]);
         // The pairing is an involution: the partner's partner is the wheel.
-        for w in 0..WHEEL_COUNT {
-            let p = WHEEL_PAIR[w] as usize;
+        for (w, &pair) in WHEEL_PAIR.iter().enumerate() {
+            let p = pair as usize;
             if p != 0 {
                 assert_eq!(WHEEL_PAIR[p - 1] as usize, w + 1, "wheel {w}");
             }

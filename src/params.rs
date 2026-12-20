@@ -257,6 +257,12 @@ pub struct Params {
     raw: [AtomicU32; PARAM_COUNT],
 }
 
+impl Default for Params {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Params {
     pub fn new() -> Self {
         let raw = [const { AtomicU32::new(0) }; PARAM_COUNT];
@@ -315,6 +321,8 @@ mod tests {
     use super::*;
 
     #[test]
+    // The bound check below is constant by design.
+    #[allow(clippy::assertions_on_constants)]
     fn parameter_ids_do_not_move() {
         // The percussion source was inserted at 14, moving vibrato and volume
         // to new ids: host automation and saved states then set the wrong
@@ -334,6 +342,7 @@ mod tests {
         assert_eq!(INFO[TONEWHEEL_MODEL].name, "Tonewheel Model");
         // The host-parameter bitmask in src/clap.rs is a u32 (`1u32 << id`),
         // so every id must stay below 32.
+        // The bound is constant on purpose: the test keeps it visible with its message.
         assert!(
             PARAM_COUNT <= 32,
             "PARAM_COUNT {PARAM_COUNT} does not fit the u32 host bitmask"

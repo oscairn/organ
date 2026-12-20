@@ -403,7 +403,7 @@ fn item_text(field: &[c_char]) -> Option<String> {
     let bytes: Vec<u8> = field
         .iter()
         .take_while(|&&c| c != 0)
-        .map(|&c| c as u8)
+        .map(|&c| c as _)
         .collect();
     (bytes.len() < field.len())
         .then(|| String::from_utf8(bytes).ok())

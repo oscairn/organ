@@ -861,8 +861,8 @@ impl Engine {
         // Loudness robbing (key compression): the curve is setBfree's shape
         // (src/tonegen.c:1885-1914), unscaled; the parameter is the only
         // depth (0 = off, -9 dB is the curve as setBfree has it).
-        for k in 0..=KEYS {
-            self.robbing_curve[k] = robbing_curve_db(k);
+        for (k, slot) in self.robbing_curve.iter_mut().enumerate() {
+            *slot = robbing_curve_db(k);
         }
         self.robbing_depth_db = f32::NAN;
         self.robbing_held = 0;
@@ -877,9 +877,8 @@ impl Engine {
             any_table |= self.is_table[w];
         }
         self.any_table = any_table;
-        for i in 0..=TABLE_SIZE {
-            self.table[i] =
-                (2.0 * std::f64::consts::PI * i as f64 / TABLE_SIZE as f64).sin() as f32;
+        for (i, t) in self.table.iter_mut().enumerate() {
+            *t = (2.0 * std::f64::consts::PI * i as f64 / TABLE_SIZE as f64).sin() as f32;
         }
         for w in 0..ALL_WHEELS {
             self.wheel_inc[w] = ((wheel_freq(w) / sample_rate) * 4294967296.0) as u32;
@@ -924,9 +923,9 @@ impl Engine {
         self.combo_vib = 0.006;
         // One counter per pitch class at its lowest pitch (MIDI 24-35); each
         // higher octave reads it shifted left, so the octaves cannot drift.
-        for c in 0..12 {
+        for (c, inc) in self.class_inc.iter_mut().enumerate() {
             let hz = 440.0 * 2f64.powf(((PITCH_LOW + c) as f64 - 69.0) / 12.0);
-            self.class_inc[c] = ((hz / sample_rate) * 4294967296.0) as u32;
+            *inc = ((hz / sample_rate) * 4294967296.0) as u32;
         }
         self.lfo_inc = ((SCANNER_HZ / sample_rate) * 4294967296.0) as u32;
         // Per-sample exponential decay factors.
@@ -1144,9 +1143,9 @@ impl Engine {
         self.sounding = 0;
         self.release.fill(0.0);
         self.class_phase.fill(0);
-        for v in 0..2 {
-            for b in 0..MAX_BANKS {
-                self.combo_bank[v][b].clear();
+        for bank_row in self.combo_bank.iter_mut() {
+            for bank in bank_row.iter_mut() {
+                bank.clear();
             }
         }
         self.combo_fz.fill(0.0);
@@ -1438,11 +1437,11 @@ impl Engine {
         for (n, slot) in by_octave.iter_mut().enumerate().skip(1) {
             *slot = db_to_gain(self.foldback_db_per_octave * n as f32);
         }
-        for k in 0..KEYS {
+        for (k, fold) in self.fold_gain.iter_mut().enumerate() {
             let key = KEY_LOW + k as u8;
             for (d, &offset) in DRAWBAR_OFFSET.iter().enumerate() {
                 let octaves = fold_octaves(key, offset, mode) as usize;
-                self.fold_gain[k][d] = by_octave[octaves.min(MAX_FOLD_OCTAVES)];
+                fold[d] = by_octave[octaves.min(MAX_FOLD_OCTAVES)];
             }
         }
     }
@@ -1504,9 +1503,9 @@ impl Engine {
         }
         self.generator = d.generator;
         self.class_phase.fill(0);
-        for v in 0..2 {
-            for b in 0..MAX_BANKS {
-                self.combo_bank[v][b].clear();
+        for bank_row in self.combo_bank.iter_mut() {
+            for bank in bank_row.iter_mut() {
+                bank.clear();
             }
         }
         self.combo_fz.fill(0.0);
@@ -2168,8 +2167,8 @@ impl Engine {
         // Only the voicing in use is rebuilt; the other one's sums are stale
         // until it is selected, and `sync_voicing` marks the gains dirty then.
         let v = self.voicing;
-        for b in 0..MAX_BANKS {
-            self.combo_bank[v][b].clear();
+        for bank in self.combo_bank[v].iter_mut() {
+            bank.clear();
         }
         let mut kbits = self.sounding | self.held;
         while kbits != 0 {
@@ -2441,13 +2440,13 @@ fn circle_step(s: &mut [F4; 4], c: &mut [F4; 4], e: &[F4; 4]) {
 /// sample for sixteen wheels).
 #[inline(always)]
 fn for_each_unrolled(acc: &mut [[f32; 4]], f: &mut impl FnMut(&mut [f32; 4])) {
-    let mut quads = acc.chunks_exact_mut(4);
-    for q in &mut quads {
+    let (quads, rest) = acc.as_chunks_mut::<4>();
+    for q in quads {
         for a in q.iter_mut() {
             f(a);
         }
     }
-    for a in quads.into_remainder() {
+    for a in rest {
         f(a);
     }
 }
@@ -2760,8 +2759,8 @@ mod tests {
     fn a_44100_clip_at_48000_plays_for_its_length_times_48000_44100() {
         // 441 samples at 44.1 kHz is 480 at 48 kHz, within one sample.
         let mut b = bank(44100.0, 1.0, 0.0);
-        for k in 0..128 {
-            b.on[k] = vec![1.0; 441];
+        for on in &mut b.on[..128] {
+            *on = vec![1.0; 441];
         }
         let v = click_voicing(&b);
         let d = click_diff(&v, |e| e.note_on(60, 1.0, 0));

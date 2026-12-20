@@ -10,7 +10,9 @@ const WIN: usize = 32768;
 fn load(path: &str) -> Vec<f32> {
     let b = std::fs::read(path).expect("read");
     // Left channel only; right is the same signal.
-    b.chunks_exact(8)
+    b.as_chunks::<8>()
+        .0
+        .iter()
         .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
         .collect()
 }

@@ -41,8 +41,8 @@ fn a_model_switch_mid_note_allocates_nothing_on_the_audio_thread() {
     ))
     .unwrap()
     .voicing;
-    for w in 0..12 {
-        to.wave[w] = Wave::Cycle((0..64).map(|i| if i < 32 { 1.0 } else { -1.0 }).collect());
+    for wave in &mut to.wave[..12] {
+        *wave = Wave::Cycle((0..64).map(|i| if i < 32 { 1.0 } else { -1.0 }).collect());
     }
     to.leakage[20] = 0.1;
     to.sample_click = 1.0;

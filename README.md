@@ -66,13 +66,14 @@ when either drifts from the code.
   source, vibrato mode, volume, key click, generator type and voicing, and
   the rest in [docs/parameters.md](docs/parameters.md).
   `text_to_value` parses the same text `value_to_text` writes.
-- **Voicing models.** Data files (`org.oscairn.organ/voicing`, in `Voicings/`
-  and installed as asset libraries), chosen by the Tonewheel Model parameter
-  and swapped into the engine while keys sound; the five shipped models are
-  the Hammond B-3, the Hammond C-3, the Hammond XK/SK, setBfree and the
-  Roland VTW; see [docs/models.md](docs/models.md).
-- **State.** A versioned, little-endian byte format (`ORG1`, version 8, one
-  `u32` per parameter and the voicing model's id), saved and loaded through
+- **Voicing models.** Library items (`<Name>.ovoicing/voicing.json`, type
+  `org.oscairn.organ.voicing`), chosen by the Tonewheel Model parameter and
+  swapped into the engine while keys sound. The package ships the built-in
+  Oscairn model and setBfree; the Hammond and Roland voicings are kept under
+  `Models/` and published as separate packages; see
+  [docs/models.md](docs/models.md).
+- **State.** A versioned, little-endian byte format (`ORG1`, version 9, one
+  `u32` per parameter and the voicing model's id and hash), saved and loaded through
   `clap.state`; older versions load as [docs/parameters.md](docs/parameters.md)
   describes.
   A version 1 state (no percussion source), version 2 state (no Key Click) or

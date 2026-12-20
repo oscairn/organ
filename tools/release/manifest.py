@@ -8,9 +8,10 @@
 prefix; until the packages schema adopts it, source.tag stays the real tag name).
 The version comes from the tag and must equal the version the plugin itself reports
 in its clap_plugin_descriptor_t (version.py) and the CMake project version. The
-builds rows come from every <NAME>-<platform>.clap found in <distdir>. With ASSET_PARTS in
-release.conf, each folder is checked (voicing-check for Voicings/) and zipped deterministically
-as <distdir>/<id>-<version>.zip, listed under `assets` and referenced from `plugins[0].assets`.
+builds rows come from every <NAME>-<platform>.clap found in <distdir>. With LIBRARY_PARTS in
+release.conf, each folder is checked (voicing-check for Voicings/, the type's id for Types/) and
+zipped deterministically as <distdir>/<id>-<version>.zip and listed under `libraries`: required
+library parts (oscairn RFC 0050 and 0052).
 """
 import datetime
 import json
@@ -21,19 +22,19 @@ import sys
 import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from release_conf import REPO, asset_parts, conf, sha256
+from release_conf import REPO, library_parts, conf, sha256
 from version import descriptor
 
 EPOCH = (1980, 1, 1, 0, 0, 0)
 PLATFORMS = {'linux-arm64', 'linux-x86_64', 'macos-arm64', 'macos-x86_64', 'windows-x86_64'}
 
 
-def pack_asset_part(part, dist):
-    """Zip <folder> deterministically as <dist>/<id>-<version>.zip, running voicing-check for Voicings."""
+def pack_library_part(part, dist):
+    """Zip <folder> deterministically as <dist>/<id>-<version>.zip, checking its documents first."""
     folder = part['folder']
     root = os.path.join(REPO, folder)
     if not os.path.isdir(root):
-        sys.exit(f'manifest.py: ASSET_PARTS folder {folder!r} not found in {REPO}')
+        sys.exit(f'manifest.py: LIBRARY_PARTS folder {folder!r} not found in {REPO}')
     entries = []
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = sorted(d for d in dirnames if not d.startswith('.'))
@@ -45,13 +46,18 @@ def pack_asset_part(part, dist):
             entries.append((rel, full))
     entries.sort(key=lambda item: item[0])
     if not entries:
-        sys.exit(f'manifest.py: ASSET_PARTS folder {folder!r} has no files')
+        sys.exit(f'manifest.py: LIBRARY_PARTS folder {folder!r} has no files')
     if folder == 'Voicings':
-        jsons = [rel for rel, _ in entries if rel.endswith('.json')]
+        jsons = [rel for rel, _ in entries if re.fullmatch(r'Voicings/[^/]+\.ovoicing/voicing\.json', rel)]
         if not jsons or len(jsons) != len(entries):
-            sys.exit(f'manifest.py: {folder!r} must hold only .json voicing files')
+            sys.exit(f'manifest.py: {folder!r} must hold only <name>.ovoicing/voicing.json items')
         subprocess.run(['cargo', 'run', '--quiet', '--locked', '--release', '--bin', 'voicing-check', '--'] + jsons,
                        cwd=REPO, check=True)
+    if folder == 'Types':
+        for rel, full in entries:
+            t = json.load(open(full, encoding='utf-8'))
+            if t.get('format') != 'oscairn.type' or not t.get('id', '').startswith(conf()['PACKAGE_ID'] + '.'):
+                sys.exit(f'manifest.py: {rel} is not a type under {conf()["PACKAGE_ID"]}')
     out = os.path.join(dist, part['file'])
     with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
         for arcname, full in entries:
@@ -197,9 +203,7 @@ def main():
     elif c.get('SOUND_CHANGES'):
         sys.exit('manifest.py: SOUND_CHANGES without OPENS_STATE_FROM')
 
-    parts = asset_parts(c)
-    if parts:
-        plugin_row['assets'] = [{'id': p['id'], 'version': p['version']} for p in parts]
+    parts = library_parts(c)
 
     manifest = {
         'format': 'oscairn.plugin-release',
@@ -215,7 +219,7 @@ def main():
         'oscairnClap': oscairn_clap,
     }
     if parts:
-        manifest['assets'] = [pack_asset_part(p, dist) for p in parts]
+        manifest['libraries'] = [pack_library_part(p, dist) for p in parts]
     layouts = pack_layouts(dist)
     if layouts:
         manifest['layouts'] = layouts

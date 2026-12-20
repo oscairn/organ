@@ -8,7 +8,7 @@
 //! voicing model file (against `model::FIELDS` and `docs/voicing.schema.json`:
 //! required, type and range); the worked example in docs/models.md, which
 //! the organ's reader must accept; that the shipped-models table names every
-//! file in `Voicings/` once, with the file's id and name; and that no file in
+//! voicing item in the repository once, with the item's id and name; and that no file in
 //! `docs/` cites a path under `research/` or says "private". Not checked: the
 //! "Unit / value labels", "Model default" and "What it does" columns, and the
 //! defaults of the array and enum-with-data fields (free text in the docs).
@@ -189,21 +189,22 @@ fn the_worked_example_in_models_md_is_a_valid_model() {
     assert_eq!(m.voicing.noise_click, 0.5);
 }
 
-/// Every file in Voicings/ has exactly one row in the shipped-models table of
-/// docs/models.md, the row's Id and Name are the file's, and no row names a
-/// file that does not exist.
+/// Every voicing item in the repository has exactly one row in the
+/// shipped-models table of docs/models.md, the row's Id and Name are the
+/// item's, and no row names a document that does not exist.
 #[test]
 fn the_shipped_models_table_matches_the_voicing_files() {
-    let mut files: Vec<String> = fs::read_dir("Voicings")
-        .unwrap_or_else(|e| panic!("Voicings/: {e}"))
-        .map(|e| e.unwrap().file_name().to_str().unwrap().to_string())
-        .collect();
+    let mut files: Vec<String> = Vec::new();
+    for folder in ["Voicings", "Models/hammond", "Models/roland"] {
+        for e in fs::read_dir(folder).unwrap_or_else(|e| panic!("{folder}/: {e}")) {
+            files.push(format!("{folder}/{}/voicing.json", e.unwrap().file_name().to_str().unwrap()));
+        }
+    }
     files.sort();
-    let doc = rows("docs/models.md", |c| c.starts_with("Voicings/"));
+    let doc = rows("docs/models.md", |c| c.ends_with(".ovoicing/voicing.json"));
     let mut listed: Vec<&str> = doc.iter().map(|c| c[0].as_str()).collect();
     listed.sort_unstable();
-    let expected: Vec<String> = files.iter().map(|f| format!("Voicings/{f}")).collect();
-    assert_eq!(listed, expected, "docs/models.md's shipped-models table and Voicings/ name different files");
+    assert_eq!(listed, files, "docs/models.md's shipped-models table and the voicing items name different documents");
     for cells in &doc {
         assert!(cells.len() >= 3, "{}: the row has {} cells, expected 5", cells[0], cells.len());
         let m = model::read(Path::new(&cells[0])).unwrap_or_else(|e| panic!("{}: {e}", cells[0]));

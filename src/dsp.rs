@@ -3248,8 +3248,8 @@ mod tests {
         for (i, v) in params.iter_mut().enumerate() {
             *v = (i as u32) * 7 + 1;
         }
-        let buf = crate::state::save(&params, "x");
-        assert_eq!(crate::state::load(&buf), Some((params, Some("x".to_string()))));
+        let buf = crate::state::save(&params, "x", "");
+        assert_eq!(crate::state::load(&buf), Some((params, Some(("x".to_string(), String::new())))));
         assert_eq!(crate::state::load(&buf[..buf.len() - 1]), None);
     }
 
@@ -3259,7 +3259,7 @@ mod tests {
         raw[0] = 99;
         raw[crate::params::VOLUME] = 5_000_000;
         raw[crate::params::VIBRATO] = 99;
-        let buf = crate::state::save(&raw, "");
+        let buf = crate::state::save(&raw, "", "");
         let loaded = crate::state::load(&buf).unwrap().0;
         assert_eq!(crate::params::clamp_raw(0, loaded[0] as f64), 8);
         assert_eq!(

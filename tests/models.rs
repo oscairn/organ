@@ -30,28 +30,64 @@ fn schema_problems(schema: &Value, text: &str) -> Vec<String> {
     out
 }
 
-/// Every file in Voicings/.
+/// The folders voicing items are kept in: the organ's own part, then each maker's.
+const FOLDERS: [&str; 3] = ["Voicings", "Models/hammond", "Models/roland"];
+
+/// Every item document in those folders, sorted by item name.
 fn shipped() -> Vec<std::path::PathBuf> {
-    let mut files: Vec<_> = std::fs::read_dir("Voicings").unwrap().map(|e| e.unwrap().path()).collect();
-    files.sort();
+    let mut files: Vec<_> = FOLDERS
+        .iter()
+        .flat_map(|f| std::fs::read_dir(f).unwrap().map(|e| e.unwrap().path()))
+        .map(|dir| {
+            assert!(dir.extension().is_some_and(|x| x == "ovoicing") && dir.is_dir(), "{} is not an item folder", dir.display());
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "{}: an item folder holds only its document", dir.display());
+            dir.join("voicing.json")
+        })
+        .collect();
+    files.sort_by_key(|p| p.parent().unwrap().file_name().unwrap().to_owned());
     files
 }
 
+/// The document of the model a test knows by its old file name.
+fn path_of(name: &str) -> std::path::PathBuf {
+    let (folder, item) = match name {
+        "hammond-b3.json" => ("Models/hammond", "Hammond B-3"),
+        "hammond-c3.json" => ("Models/hammond", "Hammond C-3"),
+        "hammond-xk.json" => ("Models/hammond", "Hammond XK-SK"),
+        "roland-vtw.json" => ("Models/roland", "Roland VTW"),
+        "setbfree.json" => ("Voicings", "setBfree"),
+        _ => panic!("{name}"),
+    };
+    Path::new(folder).join(format!("{item}.ovoicing/voicing.json"))
+}
+
 fn load(name: &str) -> Model {
-    model::read(Path::new("Voicings").join(name).as_path()).unwrap()
+    model::read(&path_of(name)).unwrap()
+}
+
+/// Set `key` in `doc`; a key with a '/' names a member of an object ("info/id").
+fn set(doc: &mut Value, key: &str, value: Value) {
+    match key.split_once('/') {
+        Some((a, b)) => doc[a][b] = value,
+        None => doc[key] = value,
+    }
 }
 
 #[test]
 fn every_shipped_model_reads_and_validates_against_the_schema() {
     let schema = schema();
     let files = shipped();
-    let names: Vec<_> = files.iter().map(|f| f.file_name().unwrap().to_str().unwrap().to_string()).collect();
-    assert_eq!(names, ["hammond-b3.json", "hammond-c3.json", "hammond-xk.json", "roland-vtw.json", "setbfree.json"]);
+    let names: Vec<_> = files.iter().map(|f| f.parent().unwrap().file_name().unwrap().to_str().unwrap().to_string()).collect();
+    assert_eq!(
+        names,
+        ["Hammond B-3.ovoicing", "Hammond C-3.ovoicing", "Hammond XK-SK.ovoicing", "Roland VTW.ovoicing", "setBfree.ovoicing"]
+    );
     let mut ids = BTreeSet::new();
     for f in &files {
         let m = model::read(f).unwrap_or_else(|e| panic!("{e}"));
         assert!(ids.insert(m.id.clone()), "{}: id {} is used twice", f.display(), m.id);
         assert_ne!(m.id, model::BUILT_IN_ID);
+        assert!(!model::BUILT_IN_ALIASES.contains(&m.id.as_str()));
         let problems = schema_problems(&schema, &std::fs::read_to_string(f).unwrap());
         assert!(problems.is_empty(), "{}: {problems:?}", f.display());
     }
@@ -128,17 +164,23 @@ fn the_schema_and_the_reader_name_the_same_fields() {
 #[test]
 fn the_schema_and_the_reader_refuse_the_same_bad_files() {
     let schema = schema();
-    let base = std::fs::read_to_string("Voicings/hammond-b3.json").unwrap();
+    let base = std::fs::read_to_string(path_of("hammond-b3.json")).unwrap();
     let good: Value = serde_json::from_str(&base).unwrap();
     assert!(model::parse(&base).is_ok() && schema_problems(&schema, &base).is_empty());
     let combo = serde_json::json!({"level": [1, 1, 1, 1], "pulse": [0.5, 0.5, 0.5, 0.5], "filter": {"type": "bypass"}, "output": 0.2});
     // Each case changes one member of a good file.
     let cases: Vec<(&str, Value)> = vec![
-        ("kind", "org.oscairn.va/model".into()),
+        ("format", "org.oscairn.va/model".into()),
         ("version", 2.into()),
-        ("id", "".into()),
-        ("name", "x".repeat(65).into()),
-        ("notes", "".into()),
+        ("info", "x".into()),
+        ("info/id", "".into()),
+        ("info/id", "a".repeat(65).into()),
+        ("info/name", "".into()),
+        ("info/name", "x".repeat(257).into()),
+        ("info/description", "x".repeat(4097).into()),
+        ("info/tags", serde_json::json!([""])),
+        ("info/origin", 1.into()),
+        ("info/extra", 1.into()),
         ("wheel_level", serde_json::json!(vec![1.0; 90])),
         ("leakage", serde_json::json!(vec![2.0; 91])),
         ("key_taper", serde_json::json!(vec![-1.0; 61])),
@@ -162,7 +204,7 @@ fn the_schema_and_the_reader_refuse_the_same_bad_files() {
     ];
     for (key, value) in cases {
         let mut doc = good.clone();
-        doc[key] = value.clone();
+        set(&mut doc, key, value.clone());
         let text = doc.to_string();
         let reader = model::parse(&text);
         let schema_says = schema_problems(&schema, &text);
@@ -170,16 +212,19 @@ fn the_schema_and_the_reader_refuse_the_same_bad_files() {
         assert!(!schema_says.is_empty(), "the schema accepted {key} = {value}");
     }
     // Leaving out a required member.
-    for key in ["kind", "version", "id", "name"] {
+    for key in ["format", "version", "info", "info/id", "info/name", "info/description", "info/tags", "info/color", "info/revision", "info/parent", "info/hash", "info/origin"] {
         let mut doc = good.clone();
-        doc.as_object_mut().unwrap().remove(key);
+        match key.split_once('/') {
+            Some((a, b)) => doc[a].as_object_mut().unwrap().remove(b),
+            None => doc.as_object_mut().unwrap().remove(key),
+        };
         let text = doc.to_string();
         assert!(model::parse(&text).is_err(), "the reader accepted a file without {key}");
         assert!(!schema_problems(&schema, &text).is_empty(), "the schema accepted a file without {key}");
     }
 }
 
-/// The VTW model's `notes` give the drawbar law `D` and its dB, the only place
+/// The VTW model's description gives the drawbar law `D` and its dB, the only place
 /// the format can carry it (there is no drawbar-law member).
 fn vtw_drawbar_law(notes: &str) -> (Vec<i32>, Vec<f64>) {
     let ints = notes.split("D (0..8, of 127): ").nth(1).expect("the notes give D").split(';').next().unwrap();
@@ -217,9 +262,9 @@ fn the_vtw_model_sets_its_documented_parameter_defaults() {
 
 #[test]
 fn the_vtw_drawbar_law_matches_the_research_table() {
-    let text = std::fs::read_to_string("Voicings/roland-vtw.json").unwrap();
+    let text = std::fs::read_to_string(path_of("roland-vtw.json")).unwrap();
     let doc = serde_json::from_str::<Value>(&text).unwrap();
-    let notes = doc["notes"].as_str().unwrap();
+    let notes = doc["info"]["description"].as_str().unwrap();
     let (d, db) = vtw_drawbar_law(notes);
     assert_eq!(d, [0, 3, 6, 12, 21, 38, 63, 89, 127], "the notes' D");
     assert_eq!(db.len(), d.len(), "the notes' dB");
@@ -301,12 +346,12 @@ fn shipped_voicings_carry_no_private_text() {
     for f in shipped() {
         let text = std::fs::read_to_string(&f).unwrap();
         let doc: Value = serde_json::from_str(&text).unwrap();
-        for key in ["id", "name", "notes"] {
-            let value = doc[key].as_str().unwrap_or_else(|| panic!("{}: {key} is not a string", f.display()));
+        for key in ["id", "name", "description"] {
+            let value = doc["info"][key].as_str().unwrap_or_else(|| panic!("{}: {key} is not a string", f.display()));
             let problems = private_text_problems(value);
             assert!(problems.is_empty(), "{}: {key} holds private text {problems:?}: {value}", f.display());
         }
-        let notes = doc["notes"].as_str().unwrap();
+        let notes = doc["info"]["description"].as_str().unwrap();
         assert!(!notes.is_empty(), "{}: notes is empty", f.display());
         assert!(notes.chars().count() <= 4096, "{}: notes is {} characters", f.display(), notes.chars().count());
     }
@@ -354,7 +399,7 @@ fn the_vtw_drawbar_law_sets_the_tap_gains() {
 
 #[test]
 fn the_reader_refuses_a_bad_drawbar_law() {
-    let base = std::fs::read_to_string("Voicings/hammond-b3.json").unwrap();
+    let base = std::fs::read_to_string(path_of("hammond-b3.json")).unwrap();
     let good: Value = serde_json::from_str(&base).unwrap();
     let cases: Vec<(&str, Value)> = vec![
         ("eight values", serde_json::json!([0.0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875])),
@@ -434,7 +479,7 @@ fn the_foldback_attenuates_the_folded_tap_and_leaves_the_unfolded_one() {
 
 #[test]
 fn the_reader_refuses_a_bad_foldback_db_per_octave() {
-    let base = std::fs::read_to_string("Voicings/hammond-b3.json").unwrap();
+    let base = std::fs::read_to_string(path_of("hammond-b3.json")).unwrap();
     let good: Value = serde_json::from_str(&base).unwrap();
     for (what, value) in
         [("below the range", serde_json::json!(-12.5)), ("above the range", serde_json::json!(0.5)), ("a string", serde_json::json!("-3"))]

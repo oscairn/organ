@@ -29,6 +29,14 @@ static A: Counting = Counting;
 
 #[test]
 fn a_model_switch_mid_note_allocates_nothing_on_the_audio_thread() {
+    // Both checks run sequentially in this single test so no other test thread
+    // (or the test harness reporting another test) can increment ALLOCS while
+    // the audio thread is measured.
+    check_voicing_swap_alloc();
+    check_clap_item_choice_alloc();
+}
+
+fn check_voicing_swap_alloc() {
     // The new model has everything the swap moves: table wheels, leakage,
     // crosstalk, a taper and sampled clicks (a Vec, swapped by pointer).
     let bank = MemoryClickBank {
@@ -88,8 +96,7 @@ fn a_model_switch_mid_note_allocates_nothing_on_the_audio_thread() {
     swap.clear();
 }
 
-#[test]
-fn a_clap_item_choice_switch_allocates_nothing_on_the_audio_thread() {
+fn check_clap_item_choice_alloc() {
     use std::ffi::{c_char, CString};
 
     use clap_sys::audio_buffer::clap_audio_buffer;

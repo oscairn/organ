@@ -132,9 +132,9 @@ pub const DRAWBAR_OFFSET: [i32; 9] = [-12, 7, 0, 12, 19, 24, 28, 31, 36];
 /// paired wheel.
 pub const WHEEL_PAIR: [u16; WHEEL_COUNT] = [
     49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72,
-    73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 0, 0, 0, 0, 0, 85, 86, 87, 88, 89, 90, 91, 1, 2, 3,
-    4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29,
-    30, 31, 32, 33, 34, 35, 36, 42, 43, 44, 45, 46, 47, 48,
+    73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 0, 0, 0, 0, 0, 85, 86, 87, 88, 89, 90, 91, 1,
+    2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27,
+    28, 29, 30, 31, 32, 33, 34, 35, 36, 42, 43, 44, 45, 46, 47, 48,
 ];
 
 /// Wheel-index offset of the percussion's second harmonic (the 4' wheel).
@@ -162,7 +162,9 @@ pub const ALL_WHEELS: usize = WHEEL_COUNT + EXTRA_WHEELS;
 /// The wheel that sounds MIDI pitch `m` (0..=127).
 pub fn pitch_wheel(m: i32) -> usize {
     match m {
-        _ if m >= WHEEL_MIDI_BASE as i32 && m <= LADDER_HIGH => (m - WHEEL_MIDI_BASE as i32) as usize,
+        _ if m >= WHEEL_MIDI_BASE as i32 && m <= LADDER_HIGH => {
+            (m - WHEEL_MIDI_BASE as i32) as usize
+        }
         _ if m < LADDER_LOW => WHEEL_COUNT + m as usize,
         _ => m as usize,
     }
@@ -285,14 +287,97 @@ mod tests {
     /// 128 for C1-B7, 192 for C8-F#8; setBfree `src/tonegen.c:1451-1455`),
     /// at the generator's 20 rev/s shaft speed (`src/tonegen.c:1463`).
     const SOURCED: [(u16, u8); WHEEL_COUNT] = [
-        (2, 0), (2, 1), (2, 2), (2, 3), (2, 4), (2, 5), (2, 6), (2, 7), (2, 8), (2, 9), (2, 10), (2, 11),
-        (4, 0), (4, 1), (4, 2), (4, 3), (4, 4), (4, 5), (4, 6), (4, 7), (4, 8), (4, 9), (4, 10), (4, 11),
-        (8, 0), (8, 1), (8, 2), (8, 3), (8, 4), (8, 5), (8, 6), (8, 7), (8, 8), (8, 9), (8, 10), (8, 11),
-        (16, 0), (16, 1), (16, 2), (16, 3), (16, 4), (16, 5), (16, 6), (16, 7), (16, 8), (16, 9), (16, 10), (16, 11),
-        (32, 0), (32, 1), (32, 2), (32, 3), (32, 4), (32, 5), (32, 6), (32, 7), (32, 8), (32, 9), (32, 10), (32, 11),
-        (64, 0), (64, 1), (64, 2), (64, 3), (64, 4), (64, 5), (64, 6), (64, 7), (64, 8), (64, 9), (64, 10), (64, 11),
-        (128, 0), (128, 1), (128, 2), (128, 3), (128, 4), (128, 5), (128, 6), (128, 7), (128, 8), (128, 9), (128, 10), (128, 11),
-        (192, 5), (192, 6), (192, 7), (192, 8), (192, 9), (192, 10), (192, 11),
+        (2, 0),
+        (2, 1),
+        (2, 2),
+        (2, 3),
+        (2, 4),
+        (2, 5),
+        (2, 6),
+        (2, 7),
+        (2, 8),
+        (2, 9),
+        (2, 10),
+        (2, 11),
+        (4, 0),
+        (4, 1),
+        (4, 2),
+        (4, 3),
+        (4, 4),
+        (4, 5),
+        (4, 6),
+        (4, 7),
+        (4, 8),
+        (4, 9),
+        (4, 10),
+        (4, 11),
+        (8, 0),
+        (8, 1),
+        (8, 2),
+        (8, 3),
+        (8, 4),
+        (8, 5),
+        (8, 6),
+        (8, 7),
+        (8, 8),
+        (8, 9),
+        (8, 10),
+        (8, 11),
+        (16, 0),
+        (16, 1),
+        (16, 2),
+        (16, 3),
+        (16, 4),
+        (16, 5),
+        (16, 6),
+        (16, 7),
+        (16, 8),
+        (16, 9),
+        (16, 10),
+        (16, 11),
+        (32, 0),
+        (32, 1),
+        (32, 2),
+        (32, 3),
+        (32, 4),
+        (32, 5),
+        (32, 6),
+        (32, 7),
+        (32, 8),
+        (32, 9),
+        (32, 10),
+        (32, 11),
+        (64, 0),
+        (64, 1),
+        (64, 2),
+        (64, 3),
+        (64, 4),
+        (64, 5),
+        (64, 6),
+        (64, 7),
+        (64, 8),
+        (64, 9),
+        (64, 10),
+        (64, 11),
+        (128, 0),
+        (128, 1),
+        (128, 2),
+        (128, 3),
+        (128, 4),
+        (128, 5),
+        (128, 6),
+        (128, 7),
+        (128, 8),
+        (128, 9),
+        (128, 10),
+        (128, 11),
+        (192, 5),
+        (192, 6),
+        (192, 7),
+        (192, 8),
+        (192, 9),
+        (192, 10),
+        (192, 11),
     ];
 
     #[test]
@@ -325,7 +410,8 @@ mod tests {
         // The twelve ratios are a semitone apart by construction; no key is
         // closer than 90 cents to its neighbour.
         for m in 1..128 {
-            let cents = 1200.0 * (wheel_freq(pitch_wheel(m)) / wheel_freq(pitch_wheel(m - 1))).log2();
+            let cents =
+                1200.0 * (wheel_freq(pitch_wheel(m)) / wheel_freq(pitch_wheel(m - 1))).log2();
             assert!(cents > 90.0, "keys {} and {}: {cents} cents", m - 1, m);
         }
     }
@@ -368,7 +454,11 @@ mod tests {
         // Known wheel frequencies: the lowest wheel is the 2-tooth C1 at
         // 20 rev/s, the highest the 192-tooth F#8.
         assert!((wheel_freq(0) - 32.6923).abs() < 0.01, "{}", wheel_freq(0));
-        assert!((wheel_freq(WHEEL_COUNT - 1) - 5924.57).abs() < 0.1, "{}", wheel_freq(WHEEL_COUNT - 1));
+        assert!(
+            (wheel_freq(WHEEL_COUNT - 1) - 5924.57).abs() < 0.1,
+            "{}",
+            wheel_freq(WHEEL_COUNT - 1)
+        );
     }
 
     #[test]
@@ -380,8 +470,14 @@ mod tests {
         }
         // The 4' drawbar is twelve wheels up, the 2' twenty-four up.
         for key in KEY_BASE..KEY_BASE + KEY_COUNT as u8 {
-            assert_eq!(tap_wheel(key, 3), key as usize - WHEEL_MIDI_BASE as usize + 12);
-            assert_eq!(tap_wheel(key, 5), pitch_wheel(fold_pitch(key as i32 + 24, LADDER_LOW, LADDER_HIGH)));
+            assert_eq!(
+                tap_wheel(key, 3),
+                key as usize - WHEEL_MIDI_BASE as usize + 12
+            );
+            assert_eq!(
+                tap_wheel(key, 5),
+                pitch_wheel(fold_pitch(key as i32 + 24, LADDER_LOW, LADDER_HIGH))
+            );
         }
     }
 
@@ -406,7 +502,10 @@ mod tests {
                 assert_eq!(tap_wheel(key, d), pitch_wheel(got));
                 assert!(tap_wheel(key, d) < ALL_WHEELS);
                 assert_eq!((want - got).rem_euclid(12), 0);
-                assert!(got <= want && got >= LADDER_HIGH - 11 || got == want, "key {key} drawbar {d}");
+                assert!(
+                    got <= want && got >= LADDER_HIGH - 11 || got == want,
+                    "key {key} drawbar {d}"
+                );
             }
         }
     }
@@ -420,7 +519,11 @@ mod tests {
                 let n = fold_octaves(key, DRAWBAR_OFFSET[d], OutOfRange::Extend);
                 let asked = key as i32 + DRAWBAR_OFFSET[d];
                 let got = wheel_midi(key_wheel(key, DRAWBAR_OFFSET[d], OutOfRange::Extend));
-                assert_eq!((asked - got).abs(), 12 * n, "key {key} drawbar {d}: asked {asked}, sounds {got}, {n} octaves");
+                assert_eq!(
+                    (asked - got).abs(),
+                    12 * n,
+                    "key {key} drawbar {d}: asked {asked}, sounds {got}, {n} octaves"
+                );
             }
         }
         // Inside the ladder: no fold. The 8' of the manual's own keys, and
@@ -452,7 +555,10 @@ mod tests {
         for key in 0u8..128 {
             for mode in [OutOfRange::Extend, OutOfRange::Fold] {
                 for d in 0..9 {
-                    assert!(fold_octaves(key, DRAWBAR_OFFSET[d], mode) <= 13, "key {key} drawbar {d} {mode:?}");
+                    assert!(
+                        fold_octaves(key, DRAWBAR_OFFSET[d], mode) <= 13,
+                        "key {key} drawbar {d} {mode:?}"
+                    );
                 }
             }
         }
@@ -479,7 +585,11 @@ mod tests {
         let manual = KEY_BASE..KEY_BASE + KEY_COUNT as u8;
         for key in 0u8..128 {
             for d in 0..9 {
-                let (o, ext, fold) = (DRAWBAR_OFFSET[d], key_wheel(key, DRAWBAR_OFFSET[d], OutOfRange::Extend), key_wheel(key, DRAWBAR_OFFSET[d], OutOfRange::Fold));
+                let (o, ext, fold) = (
+                    DRAWBAR_OFFSET[d],
+                    key_wheel(key, DRAWBAR_OFFSET[d], OutOfRange::Extend),
+                    key_wheel(key, DRAWBAR_OFFSET[d], OutOfRange::Fold),
+                );
                 if manual.contains(&key) {
                     assert_eq!(ext, fold, "key {key} drawbar {d}");
                     continue;
@@ -506,11 +616,19 @@ mod tests {
         for key in KEY_BASE..KEY_BASE + KEY_COUNT as u8 {
             assert_eq!(
                 perc_wheel(key, false),
-                pitch_wheel(fold_pitch(key as i32 + PERC_SECOND_OFFSET, LADDER_LOW, LADDER_HIGH))
+                pitch_wheel(fold_pitch(
+                    key as i32 + PERC_SECOND_OFFSET,
+                    LADDER_LOW,
+                    LADDER_HIGH
+                ))
             );
             assert_eq!(
                 perc_wheel(key, true),
-                pitch_wheel(fold_pitch(key as i32 + PERC_THIRD_OFFSET, LADDER_LOW, LADDER_HIGH))
+                pitch_wheel(fold_pitch(
+                    key as i32 + PERC_THIRD_OFFSET,
+                    LADDER_LOW,
+                    LADDER_HIGH
+                ))
             );
         }
         // The third harmonic is higher than the second.

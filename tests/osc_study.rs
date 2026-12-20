@@ -21,7 +21,9 @@ fn incs() -> [u32; NW] {
 
 fn table(bits: u32) -> Vec<f32> {
     let n = 1usize << bits;
-    (0..=n).map(|i| (2.0 * PI * i as f64 / n as f64).sin() as f32).collect()
+    (0..=n)
+        .map(|i| (2.0 * PI * i as f64 / n as f64).sin() as f32)
+        .collect()
 }
 
 /// The reference: the exact sine of the 32-bit phase accumulator.
@@ -46,7 +48,13 @@ struct Table {
 
 impl Table {
     fn new(bits: u32, quad: bool) -> Self {
-        Table { t: table(bits), shift: 32 - bits, phase: [0; NW], inc: incs(), quad }
+        Table {
+            t: table(bits),
+            shift: 32 - bits,
+            phase: [0; NW],
+            inc: incs(),
+            quad,
+        }
     }
     #[inline(always)]
     fn val(&self, p: u32) -> f32 {
@@ -92,7 +100,12 @@ struct Circle {
 impl Circle {
     fn new(renorm: bool) -> Self {
         let inc = incs();
-        let mut o = Circle { s: [0.0; NW], c: [0.0; NW], e: [0.0; NW], renorm };
+        let mut o = Circle {
+            s: [0.0; NW],
+            c: [0.0; NW],
+            e: [0.0; NW],
+            renorm,
+        };
         for w in 0..NW {
             let om = 2.0 * PI * inc[w] as f64 / 4294967296.0;
             let e = 2.0 * (om / 2.0).sin();
@@ -145,7 +158,8 @@ impl Osc for Circle {
                     }
                 }
                 for l in 0..4 {
-                    a[l] += (k[0][l] * s[0][l] + k[1][l] * s[1][l]) + (k[2][l] * s[2][l] + k[3][l] * s[3][l]);
+                    a[l] += (k[0][l] * s[0][l] + k[1][l] * s[1][l])
+                        + (k[2][l] * s[2][l] + k[3][l] * s[3][l]);
                 }
             }
             for g in 0..G {
@@ -290,13 +304,22 @@ fn error(mk: &dyn Fn() -> Box<dyn Osc>, secs: f64, blockwise: bool) -> f64 {
 #[test]
 fn osc_study() {
     let kinds: [(&str, &dyn Fn() -> Box<dyn Osc>); 4] = [
-        ("table 2048 + interp + quad read (today)", &|| Box::new(Table::new(11, true))),
+        ("table 2048 + interp + quad read (today)", &|| {
+            Box::new(Table::new(11, true))
+        }),
         ("table 2048 + interp", &|| Box::new(Table::new(11, false))),
         ("table 256 + interp", &|| Box::new(Table::new(8, false))),
-        ("phase + 7th-order polynomial", &|| Box::new(Poly { phase: [0; NW], inc: incs() })),
+        ("phase + 7th-order polynomial", &|| {
+            Box::new(Poly {
+                phase: [0; NW],
+                inc: incs(),
+            })
+        }),
     ];
     // OSC_LONG=<seconds> runs the circle's drift test longer.
-    let long = std::env::var("OSC_LONG").map(|v| v.parse().unwrap()).unwrap_or(10.0);
+    let long = std::env::var("OSC_LONG")
+        .map(|v| v.parse().unwrap())
+        .unwrap_or(10.0);
     for (name, mk) in kinds {
         let us = cost(&mut *mk());
         let err = error(mk, 10.0, true);

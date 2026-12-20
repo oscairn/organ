@@ -112,7 +112,11 @@ fn bench_playing() -> f64 {
 fn bench_playing_sampled() -> f64 {
     let on: Vec<Vec<f32>> = (0..128).map(|_| vec![1.0; 64]).collect();
     let off: Vec<Vec<f32>> = (0..128).map(|_| vec![1.0; 64]).collect();
-    let bank = oscairn_organ::voicing::MemoryClickBank { sample_rate: 48000.0, on, off };
+    let bank = oscairn_organ::voicing::MemoryClickBank {
+        sample_rate: 48000.0,
+        on,
+        off,
+    };
     let mut voicing = oscairn_organ::voicing::Voicing::default();
     voicing.sample_click = 1.0;
     voicing.clicks = Some(&bank);
@@ -197,17 +201,43 @@ fn bench_blocks() {
         ("61 keys, 128", bench(61, 128)),
         ("playing, 128", bench_playing()),
         ("idle, 128", bench_idle()),
-        ("10 keys, 128, low 12 on tables", bench_voicing(10, 128, &low_wheels_on_tables(12))),
-        ("61 keys, 128, low 12 on tables", bench_voicing(61, 128, &low_wheels_on_tables(12))),
-        ("10 keys, 128, all on tables", bench_voicing(10, 128, &all_wheels_on_tables())),
-        ("61 keys, 128, all on tables", bench_voicing(61, 128, &all_wheels_on_tables())),
+        (
+            "10 keys, 128, low 12 on tables",
+            bench_voicing(10, 128, &low_wheels_on_tables(12)),
+        ),
+        (
+            "61 keys, 128, low 12 on tables",
+            bench_voicing(61, 128, &low_wheels_on_tables(12)),
+        ),
+        (
+            "10 keys, 128, all on tables",
+            bench_voicing(10, 128, &all_wheels_on_tables()),
+        ),
+        (
+            "61 keys, 128, all on tables",
+            bench_voicing(61, 128, &all_wheels_on_tables()),
+        ),
         ("playing, 128, sampled clicks", bench_playing_sampled()),
         ("10 keys, 128, transistor Vox", bench_transistor(10, 0)),
         ("61 keys, 128, transistor Vox", bench_transistor(61, 0)),
         ("10 keys, 128, transistor Farfisa", bench_transistor(10, 1)),
         ("61 keys, 128, transistor Farfisa", bench_transistor(61, 1)),
-        ("playing, 128, transistor, pitch vibrato", bench_transistor_playing()),
-        ("61 keys, 128, B3 crosstalk", bench_voicing(61, 128, &oscairn_organ::model::read(std::path::Path::new("Models/hammond/Hammond B-3.ovoicing/voicing.json")).unwrap().voicing)),
+        (
+            "playing, 128, transistor, pitch vibrato",
+            bench_transistor_playing(),
+        ),
+        (
+            "61 keys, 128, B3 crosstalk",
+            bench_voicing(
+                61,
+                128,
+                &oscairn_organ::model::read(std::path::Path::new(
+                    "Models/hammond/Hammond B-3.ovoicing/voicing.json",
+                ))
+                .unwrap()
+                .voicing,
+            ),
+        ),
     ];
     for (name, us) in r {
         println!("bench {name}: {us:.3} us/block");

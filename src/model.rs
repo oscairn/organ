@@ -15,7 +15,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
-use crate::params::{clamp_raw, INFO, MAX_MODELS, OUT_OF_RANGE, PARAM_COUNT, PERC_CANCEL, PERC_DROP, ROBBING_DEPTH};
+use crate::params::{
+    clamp_raw, INFO, MAX_MODELS, OUT_OF_RANGE, PARAM_COUNT, PERC_CANCEL, PERC_DROP, ROBBING_DEPTH,
+};
 use crate::voicing::{ComboVoicing, FilterShape, Voicing, Wave, FOOTAGES};
 use crate::wheels::{OutOfRange, WHEEL_COUNT};
 
@@ -63,7 +65,17 @@ pub const BUILT_IN_NAME: &str = "Oscairn";
 pub const BUILT_IN_ALIASES: [&str; 1] = ["org.oscairn.organ.default"];
 
 /// The members of a document's `info` block; every one is required.
-const INFO_MEMBERS: [&str; 9] = ["id", "name", "description", "tags", "color", "revision", "parent", "hash", "origin"];
+const INFO_MEMBERS: [&str; 9] = [
+    "id",
+    "name",
+    "description",
+    "tags",
+    "color",
+    "revision",
+    "parent",
+    "hash",
+    "origin",
+];
 
 /// The parameters a model gives a default to, one per field: Out of Range,
 /// Robbing Depth, Percussion 1' Cancel and Percussion Drawbar Drop.
@@ -90,7 +102,11 @@ pub struct Model {
 impl Model {
     /// The built-in model: `Voicing::default()`.
     pub fn built_in() -> Model {
-        Model { id: BUILT_IN_ID.into(), name: BUILT_IN_NAME.into(), voicing: Voicing::default() }
+        Model {
+            id: BUILT_IN_ID.into(),
+            name: BUILT_IN_NAME.into(),
+            voicing: Voicing::default(),
+        }
     }
 }
 
@@ -107,7 +123,12 @@ pub struct Listed {
 
 impl Listed {
     pub fn built_in() -> Listed {
-        Listed { id: BUILT_IN_ID.into(), name: BUILT_IN_NAME.into(), sha256: String::new(), path: None }
+        Listed {
+            id: BUILT_IN_ID.into(),
+            name: BUILT_IN_NAME.into(),
+            sha256: String::new(),
+            path: None,
+        }
     }
 }
 
@@ -134,7 +155,14 @@ pub fn resolve(models: &[Listed], id: &str, sha256: &str) -> Resolved {
     if id == BUILT_IN_ID || BUILT_IN_ALIASES.contains(&id) {
         return Resolved::Same(0);
     }
-    let first = |f: &dyn Fn(&Listed) -> bool| models.iter().enumerate().skip(1).find(|(_, m)| f(m)).map(|(i, _)| i);
+    let first = |f: &dyn Fn(&Listed) -> bool| {
+        models
+            .iter()
+            .enumerate()
+            .skip(1)
+            .find(|(_, m)| f(m))
+            .map(|(i, _)| i)
+    };
     let unknown = |m: &Listed| sha256.is_empty() || m.sha256.is_empty();
     if let Some(i) = first(&|m| m.id == id && (unknown(m) || m.sha256 == sha256)) {
         return Resolved::Same(i);
@@ -157,7 +185,9 @@ pub fn resolve(models: &[Listed], id: &str, sha256: &str) -> Resolved {
 pub fn list(folders: &[PathBuf], refused: &mut Vec<String>) -> Vec<Listed> {
     let mut out = vec![Listed::built_in()];
     for folder in folders {
-        let Ok(entries) = std::fs::read_dir(folder) else { continue };
+        let Ok(entries) = std::fs::read_dir(folder) else {
+            continue;
+        };
         let mut items: Vec<PathBuf> = entries
             .filter_map(|e| e.ok().map(|e| e.path()))
             .filter(|p| p.extension().is_some_and(|x| x == FOLDER_SUFFIX) && p.is_dir())
@@ -170,10 +200,23 @@ pub fn list(folders: &[PathBuf], refused: &mut Vec<String>) -> Vec<Listed> {
                 return out;
             }
             match read(&path) {
-                Ok(m) if m.id == BUILT_IN_ID || BUILT_IN_ALIASES.contains(&m.id.as_str()) || out.iter().any(|l| l.id == m.id) => {
-                    refused.push(format!("{}: id {} is already another model's; the first one is kept", path.display(), m.id))
+                Ok(m)
+                    if m.id == BUILT_IN_ID
+                        || BUILT_IN_ALIASES.contains(&m.id.as_str())
+                        || out.iter().any(|l| l.id == m.id) =>
+                {
+                    refused.push(format!(
+                        "{}: id {} is already another model's; the first one is kept",
+                        path.display(),
+                        m.id
+                    ))
                 }
-                Ok(m) => out.push(Listed { id: m.id, name: m.name, sha256: String::new(), path: Some(path) }),
+                Ok(m) => out.push(Listed {
+                    id: m.id,
+                    name: m.name,
+                    sha256: String::new(),
+                    path: Some(path),
+                }),
                 Err(e) => refused.push(e),
             }
         }
@@ -207,8 +250,16 @@ pub fn parse(text: &str) -> Result<Model, String> {
     }
     match obj.get("format") {
         Some(Value::String(k)) if k == FORMAT => {}
-        Some(other) => return Err(format!("format is {other}, not \"{FORMAT}\": not an organ voicing model")),
-        None => return Err(format!("no `format`: an organ voicing model says \"format\": \"{FORMAT}\"")),
+        Some(other) => {
+            return Err(format!(
+                "format is {other}, not \"{FORMAT}\": not an organ voicing model"
+            ))
+        }
+        None => {
+            return Err(format!(
+                "no `format`: an organ voicing model says \"format\": \"{FORMAT}\""
+            ))
+        }
     }
     match obj.get("version") {
         Some(v) if v.as_u64() == Some(VERSION) => {}
@@ -242,9 +293,15 @@ pub fn parse(text: &str) -> Result<Model, String> {
             if matches!(v.wave[w], Wave::Cycle(_)) {
                 return Err(format!("`{at}`: wheel {wheel} is listed twice"));
             }
-            let cycle = e.get("cycle").and_then(Value::as_array).ok_or(format!("`{at}.cycle` is not an array"))?;
+            let cycle = e
+                .get("cycle")
+                .and_then(Value::as_array)
+                .ok_or(format!("`{at}.cycle` is not an array"))?;
             if cycle.len() < 2 || cycle.len() > MAX_CYCLE {
-                return Err(format!("`{at}.cycle` has {} samples: 2 to {MAX_CYCLE}", cycle.len()));
+                return Err(format!(
+                    "`{at}.cycle` has {} samples: 2 to {MAX_CYCLE}",
+                    cycle.len()
+                ));
             }
             let samples = cycle
                 .iter()
@@ -260,7 +317,10 @@ pub fn parse(text: &str) -> Result<Model, String> {
     if let Some(x) = obj.get("combo") {
         let entries = x.as_array().ok_or("`combo` is not an array")?;
         if entries.len() != 2 {
-            return Err(format!("`combo` has {} entries: it has two, Vox Continental then Farfisa Compact", entries.len()));
+            return Err(format!(
+                "`combo` has {} entries: it has two, Vox Continental then Farfisa Compact",
+                entries.len()
+            ));
         }
         for (i, e) in entries.iter().enumerate() {
             v.combo[i] = combo(e, &format!("combo[{i}]"))?;
@@ -277,7 +337,9 @@ pub fn parse(text: &str) -> Result<Model, String> {
         v.compartment_crosstalk = number(x, "compartment_crosstalk", 0.0, 0.5)? as f32;
     }
     if let Some(x) = obj.get("perc_cancel_1ft") {
-        v.perc_cancel_1ft = x.as_bool().ok_or(format!("`perc_cancel_1ft` is {x}: true or false"))?;
+        v.perc_cancel_1ft = x
+            .as_bool()
+            .ok_or(format!("`perc_cancel_1ft` is {x}: true or false"))?;
     }
     // The two dB fields set parameters' defaults, so their ranges are the
     // parameters' (src/params.rs).
@@ -293,7 +355,11 @@ pub fn parse(text: &str) -> Result<Model, String> {
     if let Some(x) = obj.get("foldback_db_per_octave") {
         v.foldback_db_per_octave = number(x, "foldback_db_per_octave", -12.0, 0.0)? as f32;
     }
-    Ok(Model { id, name, voicing: v })
+    Ok(Model {
+        id,
+        name,
+        voicing: v,
+    })
 }
 
 /// Check a document's info block (RFC 0052, as a Performance's: every member
@@ -305,17 +371,35 @@ fn info(x: &Value) -> Result<(String, String), String> {
         return Err(format!("`info` has no `{key}`"));
     }
     let id = text_field(obj, "id", 64)?.ok_or("no `id`")?;
-    if !id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')) {
-        return Err(format!("`info.id` {id:?} has a character other than A-Z, a-z, 0-9, '.', '-' and '_'"));
+    if !id
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+    {
+        return Err(format!(
+            "`info.id` {id:?} has a character other than A-Z, a-z, 0-9, '.', '-' and '_'"
+        ));
     }
     let name = text_field(obj, "name", 256)?.ok_or("no `name`")?;
     text_or_empty(obj, "description", 4096)?;
-    let tags = obj["tags"].as_array().ok_or("`info.tags` is not an array")?;
-    if tags.len() > 32 || tags.iter().any(|t| !t.as_str().is_some_and(|t| (1..=64).contains(&t.len()))) {
-        return Err("`info.tags` has more than 32 entries, or an entry that is not 1 to 64 bytes of text".into());
+    let tags = obj["tags"]
+        .as_array()
+        .ok_or("`info.tags` is not an array")?;
+    if tags.len() > 32
+        || tags
+            .iter()
+            .any(|t| !t.as_str().is_some_and(|t| (1..=64).contains(&t.len())))
+    {
+        return Err(
+            "`info.tags` has more than 32 entries, or an entry that is not 1 to 64 bytes of text"
+                .into(),
+        );
     }
     match obj["color"].as_str() {
-        Some(c) if c.is_empty() || (c.len() == 7 && c.starts_with('#') && c[1..].bytes().all(|b| b.is_ascii_hexdigit())) => {}
+        Some(c)
+            if c.is_empty()
+                || (c.len() == 7
+                    && c.starts_with('#')
+                    && c[1..].bytes().all(|b| b.is_ascii_hexdigit())) => {}
         _ => return Err("`info.color` is not #rrggbb or empty".into()),
     }
     for key in ["revision", "parent", "hash"] {
@@ -330,9 +414,13 @@ fn info(x: &Value) -> Result<(String, String), String> {
 /// An info member that is text of at most `max` bytes, empty allowed;
 /// only the description may hold control characters (line breaks).
 fn text_or_empty(obj: &Map<String, Value>, key: &str, max: usize) -> Result<(), String> {
-    let s = obj[key].as_str().ok_or(format!("`info.{key}` is not a string"))?;
+    let s = obj[key]
+        .as_str()
+        .ok_or(format!("`info.{key}` is not a string"))?;
     if s.len() > max || (key != "description" && s.chars().any(char::is_control)) {
-        return Err(format!("`info.{key}` is over {max} bytes or has a control character"));
+        return Err(format!(
+            "`info.{key}` is over {max} bytes or has a control character"
+        ));
     }
     Ok(())
 }
@@ -340,7 +428,9 @@ fn text_or_empty(obj: &Map<String, Value>, key: &str, max: usize) -> Result<(), 
 /// A string field of at most `max` bytes with no control characters, or
 /// `None` when the object leaves it out.
 fn text_field(obj: &Map<String, Value>, key: &str, max: usize) -> Result<Option<String>, String> {
-    let Some(x) = obj.get(key) else { return Ok(None) };
+    let Some(x) = obj.get(key) else {
+        return Ok(None);
+    };
     let s = x.as_str().ok_or(format!("`{key}` is not a string"))?;
     if s.is_empty() || s.len() > max {
         return Err(format!("`{key}` is {} bytes: 1 to {max}", s.len()));
@@ -387,14 +477,22 @@ fn numbers<const N: usize>(x: &Value, at: &str, min: f64, max: f64) -> Result<[f
 fn drawbar_law(x: &Value) -> Result<[f32; 9], String> {
     let law = numbers::<9>(x, "drawbar_law", 0.0, 1.0)?;
     if law[0] != 0.0 {
-        return Err(format!("`drawbar_law` starts at {}: it starts at 0", law[0]));
+        return Err(format!(
+            "`drawbar_law` starts at {}: it starts at 0",
+            law[0]
+        ));
     }
     if law[8] != 1.0 {
         return Err(format!("`drawbar_law` ends at {}: it ends at 1", law[8]));
     }
     for i in 1..9 {
         if law[i] < law[i - 1] {
-            return Err(format!("`drawbar_law[{i}]` is {}: it is below `drawbar_law[{}]` ({})", law[i], i - 1, law[i - 1]));
+            return Err(format!(
+                "`drawbar_law[{i}]` is {}: it is below `drawbar_law[{}]` ({})",
+                law[i],
+                i - 1,
+                law[i - 1]
+            ));
         }
     }
     Ok(law)
@@ -405,20 +503,36 @@ fn combo(x: &Value, at: &str) -> Result<ComboVoicing, String> {
     let e = x.as_object().ok_or(format!("`{at}` is not an object"))?;
     only(e, &["level", "pulse", "filter", "output"], at)?;
     let get = |k: &str| e.get(k).ok_or(format!("`{at}` has no `{k}`"));
-    let f = get("filter")?.as_object().ok_or(format!("`{at}.filter` is not an object"))?;
+    let f = get("filter")?
+        .as_object()
+        .ok_or(format!("`{at}.filter` is not an object"))?;
     let kind = f.get("type").and_then(Value::as_str).unwrap_or("");
     let filter = if kind == "bypass" {
         only(f, &["type"], &format!("{at}.filter"))?;
         FilterShape::Bypass
     } else {
         only(f, &["type", "hz", "q"], &format!("{at}.filter"))?;
-        let hz = number(f.get("hz").unwrap_or(&Value::Null), &format!("{at}.filter.hz"), 20.0, 20000.0)?;
-        let q = number(f.get("q").unwrap_or(&Value::Null), &format!("{at}.filter.q"), 0.1, 20.0)?;
+        let hz = number(
+            f.get("hz").unwrap_or(&Value::Null),
+            &format!("{at}.filter.hz"),
+            20.0,
+            20000.0,
+        )?;
+        let q = number(
+            f.get("q").unwrap_or(&Value::Null),
+            &format!("{at}.filter.q"),
+            0.1,
+            20.0,
+        )?;
         match kind {
             "lowpass" => FilterShape::Lowpass { hz, q },
             "highpass" => FilterShape::Highpass { hz, q },
             "bandpass" => FilterShape::Bandpass { hz, q },
-            _ => return Err(format!("`{at}.filter.type` is {kind:?}: bypass, lowpass, highpass or bandpass")),
+            _ => {
+                return Err(format!(
+                    "`{at}.filter.type` is {kind:?}: bypass, lowpass, highpass or bandpass"
+                ))
+            }
         }
     };
     Ok(ComboVoicing {
@@ -448,7 +562,10 @@ mod tests {
         assert_eq!((m.id.as_str(), m.name.as_str()), ("x.y", "X"));
         assert_eq!(m.voicing.key_taper, d.key_taper);
         assert_eq!(m.voicing.robbing_depth_db, d.robbing_depth_db);
-        assert_eq!(m.voicing.perc_normal_drawbar_drop_db, d.perc_normal_drawbar_drop_db);
+        assert_eq!(
+            m.voicing.perc_normal_drawbar_drop_db,
+            d.perc_normal_drawbar_drop_db
+        );
     }
 
     #[test]
@@ -527,23 +644,43 @@ mod tests {
     fn the_built_in_model_gives_the_parameter_table_its_defaults() {
         // The parameter table's defaults are the built-in model's, so a fresh
         // instance and one that loaded the built-in model agree.
-        assert_eq!(parameter_defaults(&Voicing::default()), INFO.map(|i| i.default));
+        assert_eq!(
+            parameter_defaults(&Voicing::default()),
+            INFO.map(|i| i.default)
+        );
         let m = parse(&with(r#""out_of_range": "fold", "perc_cancel_1ft": false, "robbing_depth_db": 0, "perc_normal_drawbar_drop_db": -4.5"#)).unwrap();
         let d = parameter_defaults(&m.voicing);
-        assert_eq!((d[OUT_OF_RANGE], d[PERC_CANCEL], d[ROBBING_DEPTH]), (1, 0, 0));
+        assert_eq!(
+            (d[OUT_OF_RANGE], d[PERC_CANCEL], d[ROBBING_DEPTH]),
+            (1, 0, 0)
+        );
         assert_eq!(d[PERC_DROP], (-4_500_000i32) as u32);
     }
 
     fn listed(id: &str, sha256: &str) -> Listed {
-        Listed { id: id.into(), name: id.into(), sha256: sha256.into(), path: Some(PathBuf::from(id)) }
+        Listed {
+            id: id.into(),
+            name: id.into(),
+            sha256: sha256.into(),
+            path: Some(PathBuf::from(id)),
+        }
     }
 
     #[test]
     fn a_saved_model_resolves_by_id_and_hash_then_the_same_id_then_the_built_in_model() {
-        let models = [Listed::built_in(), listed("a", "h1"), listed("b", "h2"), listed("a", "h3"), listed("c", "")];
+        let models = [
+            Listed::built_in(),
+            listed("a", "h1"),
+            listed("b", "h2"),
+            listed("a", "h3"),
+            listed("c", ""),
+        ];
         // The built-in model, by its id and by its old one.
         assert_eq!(resolve(&models, BUILT_IN_ID, ""), Resolved::Same(0));
-        assert_eq!(resolve(&models, "org.oscairn.organ.default", "x"), Resolved::Same(0));
+        assert_eq!(
+            resolve(&models, "org.oscairn.organ.default", "x"),
+            Resolved::Same(0)
+        );
         // The exact item, the first of two with one id.
         assert_eq!(resolve(&models, "a", "h3"), Resolved::Same(3));
         assert_eq!(resolve(&models, "a", "h1"), Resolved::Same(1));
@@ -570,9 +707,16 @@ mod tests {
         item("B.ovoicing", "model.json", MINIMAL); // the wrong document
         item("C.other", "voicing.json", &MINIMAL.replace("x.y", "x.z")); // the wrong suffix
         std::fs::write(dir.join("D.json"), MINIMAL.replace("x.y", "x.w")).unwrap(); // a flat file
-        item("E.ovoicing", "voicing.json", &MINIMAL.replace("x.y", BUILT_IN_ID)); // takes the built-in model's id
+        item(
+            "E.ovoicing",
+            "voicing.json",
+            &MINIMAL.replace("x.y", BUILT_IN_ID),
+        ); // takes the built-in model's id
         let mut refused = Vec::new();
-        let ids: Vec<String> = list(&[dir.clone()], &mut refused).into_iter().map(|l| l.id).collect();
+        let ids: Vec<String> = list(&[dir.clone()], &mut refused)
+            .into_iter()
+            .map(|l| l.id)
+            .collect();
         assert_eq!(ids, [BUILT_IN_ID, "x.y"]);
         assert_eq!(refused.len(), 2, "{refused:?}");
         std::fs::remove_dir_all(&dir).unwrap();
@@ -581,7 +725,11 @@ mod tests {
     #[test]
     fn a_filter_frequency_past_nyquist_stays_stable() {
         // A model may name 20 kHz; at 32 kHz that is past Nyquist.
-        let f = FilterShape::Lowpass { hz: 20000.0, q: 0.7 }.at(32000.0);
+        let f = FilterShape::Lowpass {
+            hz: 20000.0,
+            q: 0.7,
+        }
+        .at(32000.0);
         // A two-pole section is stable when |a2| < 1 and |a1| < 1 + a2.
         assert!(f.a2.abs() < 1.0 && f.a1.abs() < 1.0 + f.a2, "{f:?}");
     }

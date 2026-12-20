@@ -27,7 +27,11 @@ static A: Counting = Counting;
 
 #[test]
 fn render_allocates_nothing() {
-    let bank = MemoryClickBank { sample_rate: 44100.0, on: vec![vec![0.5; 300]; 128], off: vec![vec![-0.5; 200]; 128] };
+    let bank = MemoryClickBank {
+        sample_rate: 44100.0,
+        on: vec![vec![0.5; 300]; 128],
+        off: vec![vec![-0.5; 200]; 128],
+    };
     let mut v = Voicing::default();
     for w in 0..12 {
         v.wave[w] = Wave::Cycle((0..64).map(|i| if i < 32 { 1.0 } else { -1.0 }).collect());
@@ -80,5 +84,9 @@ fn render_allocates_nothing() {
         }
         e.render(&p, &mut l, &mut r);
     }
-    assert_eq!(ALLOCS.load(Ordering::Relaxed) - before, 0, "render or a note event allocated");
+    assert_eq!(
+        ALLOCS.load(Ordering::Relaxed) - before,
+        0,
+        "render or a note event allocated"
+    );
 }

@@ -82,7 +82,11 @@ fn default_sound_fingerprint() {
     // sin, which fills the tables), so it has its own checksum. Linux and
     // macOS match main's render on macOS; the Windows value is recorded from
     // CI's output, not compared with main on Windows.
-    let want = if cfg!(target_os = "windows") { 10939661247669236853 } else { 13354805184748844473 };
+    let want = if cfg!(target_os = "windows") {
+        10939661247669236853
+    } else {
+        13354805184748844473
+    };
     assert_eq!(checksum(&all), want);
 }
 
@@ -101,7 +105,11 @@ fn robbing_depth_0_renders_what_the_base_rendered() {
     params.set(PERC_TRIGGER, 1);
     params.set(ROBBING_DEPTH_ID, 0);
     let all = render_sequence(&params);
-    let base = if cfg!(target_os = "windows") { 2165198172086094057 } else { 172901788541195481 };
+    let base = if cfg!(target_os = "windows") {
+        2165198172086094057
+    } else {
+        172901788541195481
+    };
     assert_eq!(checksum(&all), base);
 }
 
@@ -123,6 +131,10 @@ fn drop_0_and_cancel_on_render_what_the_base_rendered() {
     params.set(PERC_DROP_ID, 0);
     params.set(PERC_CANCEL_ID, 1);
     let all = render_sequence(&params);
-    let base = if cfg!(target_os = "windows") { 13352364333556281797 } else { 2881486935176803217 };
+    let base = if cfg!(target_os = "windows") {
+        13352364333556281797
+    } else {
+        2881486935176803217
+    };
     assert_eq!(checksum(&all), base);
 }

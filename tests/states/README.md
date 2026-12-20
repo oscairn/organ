@@ -3,7 +3,7 @@
 Saved states of Oscairn Organ (plugin id `org.oscairn.organ`), one folder per published version,
 each written by that version's own CLAP `state.save` implementation. `cargo test` (the CI test
 step) loads every `.state` file under `tests/states/` through the plugin's CLAP entry points
-(`tests/states.rs`): each must open cleanly (both with `Voicings/` installed and without),
+(`tests/states.rs`): each must open cleanly (both with the voicing items listed and without),
 round-trip through `state.save`, and render finite, non-silent audio. The packages repository's
 state check (`oscairn-plugin-check --state-from`) can use the same files.
 
@@ -24,3 +24,10 @@ state check (`oscairn-plugin-check --state-from`) can use the same files.
 ```sh
 cargo test --test states generate_0_1_0_states -- --ignored
 ```
+
+## Reading old states
+
+A 0.1.0 state is state format version 8 (a model id, no hash). The current organ writes version 9 (id and hash)
+and still reads version 8: `tests/states.rs` loads each file here, checks the parameters survive a save, and
+that what it saves loads and saves again unchanged. `org.oscairn.organ.setbfree` and `org.oscairn.organ.hammond-b3`
+resolve by id; the model parameter is a list position, so it is not compared.

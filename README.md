@@ -67,11 +67,11 @@ when either drifts from the code.
   the rest in [docs/parameters.md](docs/parameters.md).
   `text_to_value` parses the same text `value_to_text` writes.
 - **Voicing models.** Library items (`<Name>.ovoicing/voicing.json`, type
-  `org.oscairn.organ.voicing`), chosen by the Tonewheel Model parameter and
-  swapped into the engine while keys sound. The built-in Oscairn model is in the
-  code; setBfree is in `Voicings/`; the Hammond and Roland voicings are kept under
-  `Models/` and published as separate packages; see
-  [docs/models.md](docs/models.md).
+  `org.oscairn.organ.voicing`), chosen through the host's item picker
+  (`oscairn.item-choice/draft-1`) and swapped into the engine while keys sound.
+  The built-in Oscairn model is in the code; setBfree is in `Voicings/`; the
+  Hammond and Roland voicings are kept under `Models/` and published as
+  separate packages; see [docs/models.md](docs/models.md).
 - **State.** A versioned, little-endian byte format (`ORG1`, version 9, one
   `u32` per parameter and the voicing model's id and hash), saved and loaded through
   `clap.state`; older versions load as [docs/parameters.md](docs/parameters.md)
@@ -87,7 +87,8 @@ when either drifts from the code.
   wheel and percussion oscillators are magic-circle oscillators, the wheels
   renormalised once per block.
 - **CLAP plugin.** `cdylib` exporting `clap_entry`, with the params, state,
-  audio-ports, note-ports, tail and render extensions, parameter flush output
+  audio-ports, note-ports, tail, render and `oscairn.item-choice/draft-1`
+  extensions, parameter flush output
   and `NOTE_END`. Stereo output, CLAP and MIDI note input.
 
 ## What is real, what is TODO, and why

@@ -789,6 +789,7 @@ fn the_percussion_settings_report_their_range_and_default_through_the_clap() {
 struct Recorder {
     rescans: Vec<clap_param_rescan_flags>,
     callbacks: u32,
+    dirty: u32,
     logs: Vec<String>,
     /// The voicing items an `oscairn.assets/draft-5` host lists (id, name,
     /// sha256, document path); `None`: the host has no draft 5.
@@ -823,10 +824,16 @@ unsafe extern "C" fn rec_log(
 unsafe extern "C" fn rec_callback(host: *const clap_host) {
     recorder(host).callbacks += 1;
 }
+unsafe extern "C" fn rec_mark_dirty(host: *const clap_host) {
+    recorder(host).dirty += 1;
+}
 static REC_PARAMS: clap_host_params = clap_host_params {
     rescan: Some(rec_rescan),
     clear: Some(rec_clear),
     request_flush: Some(rec_flush),
+};
+static REC_STATE: clap_host_state = clap_host_state {
+    mark_dirty: Some(rec_mark_dirty),
 };
 static REC_LOG: clap_host_log = clap_host_log { log: Some(rec_log) };
 unsafe extern "C" fn rec_item_count(
@@ -888,6 +895,8 @@ unsafe extern "C" fn rec_extension(host: *const clap_host, id: *const c_char) ->
         }
     } else if id == CLAP_EXT_PARAMS {
         &REC_PARAMS as *const clap_host_params as *const c_void
+    } else if id == CLAP_EXT_STATE {
+        &REC_STATE as *const clap_host_state as *const c_void
     } else if id == CLAP_EXT_LOG {
         &REC_LOG as *const clap_host_log as *const c_void
     } else {
@@ -938,29 +947,104 @@ fn default_of(h: &Host, id: usize) -> f64 {
     unsafe { info.assume_init() }.default_value
 }
 
-/// The Tonewheel Model value of the model named `name`.
-fn model_index(h: &Host, name: &str) -> f64 {
-    let name = std::ffi::CString::new(name).unwrap();
-    let mut v = -1.0;
+fn item_choice_ext(p: *const clap_plugin) -> &'static OscairnPluginItemChoice {
+    let raw = unsafe { plugin_get_extension(p, OSCAIRN_EXT_ITEM_CHOICE.as_ptr()) }
+        as *const OscairnPluginItemChoice;
     assert!(
-        unsafe { params_text_to_value(h.p, TONEWHEEL_MODEL as clap_id, name.as_ptr(), &mut v) },
-        "{name:?} is not listed"
+        !raw.is_null(),
+        "plugin did not answer oscairn.item-choice/draft-1"
     );
-    v
+    unsafe { &*raw }
 }
 
-/// Choose model `index` as the host does: a parameter event in a block,
-/// then the main-thread callback it asked for.
-fn choose(h: &mut Host, index: f64) {
-    h.block(BLOCK, vec![param(TONEWHEEL_MODEL, index)]);
-    unsafe { plugin_on_main_thread(h.p) };
+fn make_item(id: &str, name: &str, sha256: &str, path: &str, version: u32) -> OscairnItem {
+    let mut item: OscairnItem = unsafe { std::mem::zeroed() };
+    put(&mut item.type_, model::FORMAT);
+    put(&mut item.id, id);
+    put(&mut item.name, name);
+    put(&mut item.sha256, sha256);
+    put(&mut item.path, path);
+    item.version = version;
+    item
+}
+
+fn set_item(
+    p: *const clap_plugin,
+    picker: &str,
+    ty: &str,
+    item: Option<&OscairnItem>,
+) -> Result<(), String> {
+    let ext = item_choice_ext(p);
+    let picker = CString::new(picker).unwrap();
+    let ty = CString::new(ty).unwrap();
+    let mut msg = [0 as c_char; 256];
+    let ok = unsafe {
+        (ext.set_item.unwrap())(
+            p,
+            picker.as_ptr(),
+            ty.as_ptr(),
+            item.map_or(std::ptr::null(), |i| i as *const OscairnItem),
+            msg.as_mut_ptr(),
+            msg.len() as u32,
+        )
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(unsafe { CStr::from_ptr(msg.as_ptr()) }
+            .to_string_lossy()
+            .into_owned())
+    }
+}
+
+fn get_item(p: *const clap_plugin, picker: &str) -> Option<(String, String)> {
+    let ext = item_choice_ext(p);
+    let picker = CString::new(picker).unwrap();
+    let mut id = [0 as c_char; 65];
+    let mut sha = [0 as c_char; 65];
+    let ok =
+        unsafe { (ext.get_item.unwrap())(p, picker.as_ptr(), id.as_mut_ptr(), sha.as_mut_ptr()) };
+    if ok {
+        Some((
+            unsafe { CStr::from_ptr(id.as_ptr()) }
+                .to_string_lossy()
+                .into_owned(),
+            unsafe { CStr::from_ptr(sha.as_ptr()) }
+                .to_string_lossy()
+                .into_owned(),
+        ))
+    } else {
+        None
+    }
+}
+
+/// Choose a listed model by name through `oscairn.item-choice/draft-1`.
+fn choose(h: &Host, name: &str) -> Result<(), String> {
+    let item = {
+        let inst = Instance::from_raw(h.p);
+        let listed = inst
+            .models
+            .iter()
+            .find(|m| m.name == name)
+            .unwrap_or_else(|| panic!("{name:?} is not listed"));
+        listed.path.as_ref().map(|path| {
+            make_item(
+                &listed.id,
+                &listed.name,
+                &listed.sha256,
+                path.to_str().unwrap(),
+                model::VERSION as u32,
+            )
+        })
+    };
+    set_item(h.p, VOICING_PICKER_ID, model::FORMAT, item.as_ref())
 }
 
 #[test]
 fn a_model_load_sets_its_parameter_defaults_and_asks_for_a_rescan() {
     let mut rec = Recorder::default();
     let host = recording_host(&mut rec);
-    let mut h = with_models(&host, &PARTS);
+    let h = with_models(&host, &PARTS);
     let names: Vec<&str> = Instance::from_raw(h.p)
         .models
         .iter()
@@ -977,27 +1061,11 @@ fn a_model_load_sets_its_parameter_defaults_and_asks_for_a_rescan() {
             "Roland VTW"
         ]
     );
-    let mut info = std::mem::MaybeUninit::<clap_param_info>::uninit();
-    assert!(unsafe { params_get_info(h.p, TONEWHEEL_MODEL as u32, info.as_mut_ptr()) });
-    assert_eq!(
-        unsafe { info.assume_init() }.max_value,
-        5.0,
-        "the host sees the instance's model count"
-    );
+    assert_eq!(unsafe { params_count(h.p) }, PARAM_COUNT as u32);
+    assert_eq!(get_item(h.p, VOICING_PICKER_ID), None);
     assert_eq!(value(&h, PERC_DROP), -3.0);
 
-    let setbfree = model_index(&h, "setBfree");
-    h.block(BLOCK, vec![param(TONEWHEEL_MODEL, setbfree)]);
-    assert_eq!(
-        rec.callbacks, 1,
-        "the audio thread asks for the main thread"
-    );
-    assert_eq!(
-        value(&h, PERC_DROP),
-        -3.0,
-        "the model loads on the main thread, not in process"
-    );
-    unsafe { plugin_on_main_thread(h.p) };
+    choose(&h, "setBfree").unwrap();
     let drop = (20.0 * 0.60512f64.log10()) as f32 as f64;
     assert!(
         (value(&h, PERC_DROP) - drop).abs() < 1e-6,
@@ -1013,17 +1081,31 @@ fn a_model_load_sets_its_parameter_defaults_and_asks_for_a_rescan() {
         rec.rescans,
         [CLAP_PARAM_RESCAN_INFO | CLAP_PARAM_RESCAN_VALUES]
     );
+    assert_eq!(rec.dirty, 1);
+    assert_eq!(
+        get_item(h.p, VOICING_PICKER_ID),
+        Some(("org.oscairn.organ.setbfree".to_string(), String::new()))
+    );
 
     // The Hammond XK/SK has no robbing.
-    let i = model_index(&h, "Hammond XK/SK");
-    choose(&mut h, i);
+    choose(&h, "Hammond XK/SK").unwrap();
     assert_eq!(
         (value(&h, ROBBING_DEPTH), default_of(&h, ROBBING_DEPTH)),
         (0.0, 0.0)
     );
     assert_eq!(value(&h, PERC_DROP), -3.0);
     assert_eq!(rec.rescans.len(), 2);
-    assert_eq!(value(&h, TONEWHEEL_MODEL), model_index(&h, "Hammond XK/SK"));
+    assert_eq!(rec.dirty, 2);
+    assert_eq!(
+        get_item(h.p, VOICING_PICKER_ID),
+        Some(("org.oscairn.organ.hammond-xk".to_string(), String::new()))
+    );
+
+    // NULL switches back to the built-in Oscairn model and is never refused.
+    set_item(h.p, VOICING_PICKER_ID, model::FORMAT, None).unwrap();
+    assert_eq!(get_item(h.p, VOICING_PICKER_ID), None);
+    assert_eq!(value(&h, ROBBING_DEPTH), -9.0);
+    assert_eq!(rec.dirty, 3);
 }
 
 #[test]
@@ -1036,8 +1118,7 @@ fn a_chosen_model_reaches_the_sound() {
     evs.push(param(KEY_CLICK, 0.0));
     h.run(0.05, evs);
     let built_in = rms(win(&h.run(0.5, vec![on(36, 0)]), 0.2, 0.5));
-    let i = model_index(&h, "Hammond B-3");
-    choose(&mut h, i);
+    choose(&h, "Hammond B-3").unwrap();
     let b3 = rms(win(&h.run(0.5, Vec::new()), 0.2, 0.5));
     let change = db(b3 / built_in);
     // -7 dB of taper; the compartment crosstalk takes 0.09 dB more.
@@ -1045,6 +1126,9 @@ fn a_chosen_model_reaches_the_sound() {
         (change + 7.09).abs() < 0.1,
         "the B-3 changed key 36 by {change} dB"
     );
+    // Audio thread asked for on_main_thread to reclaim the retired engine.
+    assert!(rec.callbacks >= 1);
+    unsafe { plugin_on_main_thread(h.p) };
 }
 
 /// The state the plugin saves.
@@ -1085,8 +1169,7 @@ fn a_saved_edit_survives_a_reload_and_the_model_comes_back() {
     let mut rec = Recorder::default();
     let host = recording_host(&mut rec);
     let mut h = with_models(&host, &PARTS);
-    let i = model_index(&h, "setBfree");
-    choose(&mut h, i);
+    choose(&h, "setBfree").unwrap();
     h.block(BLOCK, vec![param(PERC_DROP, -1.0), param(PERC_CANCEL, 0.0)]);
     let saved = save_state(&h);
 
@@ -1101,7 +1184,10 @@ fn a_saved_edit_survives_a_reload_and_the_model_comes_back() {
     );
     assert!((default_of(&h2, PERC_DROP) + 4.36317).abs() < 1e-5);
     assert_eq!(default_of(&h2, PERC_CANCEL), 1.0);
-    assert_eq!(value(&h2, TONEWHEEL_MODEL), model_index(&h2, "setBfree"));
+    assert_eq!(
+        get_item(h2.p, VOICING_PICKER_ID),
+        Some(("org.oscairn.organ.setbfree".to_string(), String::new()))
+    );
     assert_eq!(
         rec2.rescans,
         [CLAP_PARAM_RESCAN_INFO | CLAP_PARAM_RESCAN_VALUES]
@@ -1115,7 +1201,7 @@ fn a_saved_edit_survives_a_reload_and_the_model_comes_back() {
     missing.extend(id);
     missing.extend(0u32.to_le_bytes());
     assert!(load_state(&h2, &missing));
-    assert_eq!(value(&h2, TONEWHEEL_MODEL), 0.0);
+    assert_eq!(get_item(h2.p, VOICING_PICKER_ID), None);
     assert_eq!(value(&h2, PERC_DROP), -1.0);
     assert!(
         rec2.logs
@@ -1155,7 +1241,7 @@ fn a_bad_model_file_is_refused() {
 
     let mut rec = Recorder::default();
     let host = recording_host(&mut rec);
-    let mut h = with_models(&host, &[dir.to_str().unwrap()]);
+    let h = with_models(&host, &[dir.to_str().unwrap()]);
     let names: Vec<&str> = Instance::from_raw(h.p)
         .models
         .iter()
@@ -1185,8 +1271,9 @@ fn a_bad_model_file_is_refused() {
     // A file that goes bad after it was listed is refused when chosen: the
     // loaded model and every value stay.
     std::fs::write(&good, "{}").unwrap();
-    choose(&mut h, 1.0);
-    assert_eq!(value(&h, TONEWHEEL_MODEL), 0.0);
+    let err = choose(&h, "Hammond B-3").unwrap_err();
+    assert!(!err.is_empty());
+    assert_eq!(get_item(h.p, VOICING_PICKER_ID), None);
     assert_eq!(value(&h, PERC_DROP), -3.0);
     assert!(
         rec.logs.last().unwrap().contains("refused"),
@@ -1245,11 +1332,15 @@ fn a_draft_5_host_lists_the_voicing_items_on_the_main_thread() {
     );
     assert_eq!(rec.threads, [me], "listed on the main thread, at init");
     // process() never lists.
-    h.block(BLOCK, vec![param(TONEWHEEL_MODEL, 1.0)]);
+    h.block(BLOCK, Vec::new());
     assert_eq!(rec.counts.len(), 1);
-    // A listed item is chosen and read from the path the host gave.
-    choose(&mut h, 2.0);
-    assert_eq!(value(&h, TONEWHEEL_MODEL), 2.0);
+    // A listed item is chosen via item-choice and read from the path the host gave.
+    let vtw_item = make_item("org.oscairn.organ.roland-vtw", "Roland VTW", "cc", &vtw, 1);
+    set_item(h.p, VOICING_PICKER_ID, model::FORMAT, Some(&vtw_item)).unwrap();
+    assert_eq!(
+        get_item(h.p, VOICING_PICKER_ID),
+        Some(("org.oscairn.organ.roland-vtw".to_string(), "cc".to_string()))
+    );
     assert_eq!(
         value(&h, PERC_CANCEL),
         0.0,
@@ -1289,11 +1380,12 @@ fn a_state_gets_the_exact_item_then_the_same_id_then_the_built_in_model() {
         &[["org.oscairn.organ.hammond-b3", "Hammond B-3", "h1", &b3]],
     );
     let mut h = Host::with(&*host, SR);
-    choose(&mut h, 1.0);
+    let b3_item = make_item("org.oscairn.organ.hammond-b3", "Hammond B-3", "h1", &b3, 1);
+    set_item(h.p, VOICING_PICKER_ID, model::FORMAT, Some(&b3_item)).unwrap();
     h.block(BLOCK, vec![param(PERC_DROP, -1.0)]);
     let saved = save_state(&h);
     let saved_with = |id: &str, sha: &str| {
-        let params = &saved[..8 + 4 * PARAM_COUNT];
+        let params = &saved[..8 + 4 * state::V8_PARAMS];
         [
             params,
             &(id.len() as u32).to_le_bytes(),
@@ -1308,7 +1400,10 @@ fn a_state_gets_the_exact_item_then_the_same_id_then_the_built_in_model() {
     // The exact item: nothing reported.
     rec.logs.clear();
     assert!(load_state(&h, &saved));
-    assert_eq!(value(&h, TONEWHEEL_MODEL), 1.0);
+    assert_eq!(
+        get_item(h.p, VOICING_PICKER_ID),
+        Some(("org.oscairn.organ.hammond-b3".to_string(), "h1".to_string()))
+    );
     assert!(rec.logs.is_empty(), "{:?}", rec.logs);
 
     // The hash changed since the save: the installed item with the id plays, and says so.
@@ -1316,7 +1411,10 @@ fn a_state_gets_the_exact_item_then_the_same_id_then_the_built_in_model() {
         &h,
         &saved_with("org.oscairn.organ.hammond-b3", "old")
     ));
-    assert_eq!(value(&h, TONEWHEEL_MODEL), 1.0);
+    assert_eq!(
+        get_item(h.p, VOICING_PICKER_ID),
+        Some(("org.oscairn.organ.hammond-b3".to_string(), "h1".to_string()))
+    );
     assert_eq!(value(&h, PERC_DROP), -1.0, "the state's values stay");
     assert!(
         rec.logs
@@ -1332,7 +1430,10 @@ fn a_state_gets_the_exact_item_then_the_same_id_then_the_built_in_model() {
     v8.truncate(v8.len() - 4);
     v8[4..8].copy_from_slice(&8u32.to_le_bytes());
     assert!(load_state(&h, &v8));
-    assert_eq!(value(&h, TONEWHEEL_MODEL), 1.0);
+    assert_eq!(
+        get_item(h.p, VOICING_PICKER_ID),
+        Some(("org.oscairn.organ.hammond-b3".to_string(), "h1".to_string()))
+    );
     assert!(rec.logs.is_empty(), "{:?}", rec.logs);
 
     // The model's part is not installed (the Hammond part is absent): the built-in
@@ -1341,7 +1442,7 @@ fn a_state_gets_the_exact_item_then_the_same_id_then_the_built_in_model() {
     let host2 = draft5_host(&mut rec2, &[]);
     let h2 = Host::with(&*host2, SR);
     assert!(load_state(&h2, &saved));
-    assert_eq!(value(&h2, TONEWHEEL_MODEL), 0.0);
+    assert_eq!(get_item(h2.p, VOICING_PICKER_ID), None);
     assert_eq!(value(&h2, PERC_DROP), -1.0);
     assert!(
         rec2.logs
@@ -1353,9 +1454,155 @@ fn a_state_gets_the_exact_item_then_the_same_id_then_the_built_in_model() {
 
     // Both names of the built-in model load it, quietly.
     rec2.logs.clear();
-    for id in [model::BUILT_IN_ID, "org.oscairn.organ.default"] {
+    for id in [model::BUILT_IN_ID, "org.oscairn.organ.default", ""] {
         assert!(load_state(&h2, &saved_with(id, "")));
-        assert_eq!(value(&h2, TONEWHEEL_MODEL), 0.0);
+        assert_eq!(get_item(h2.p, VOICING_PICKER_ID), None);
     }
     assert!(rec2.logs.is_empty(), "{:?}", rec2.logs);
+}
+
+#[test]
+fn item_choice_extension_rejects_bad_inputs_and_preserves_state() {
+    let b3 = shipped("Models/hammond", "Hammond B-3");
+    let mut rec = Recorder::default();
+    let host = recording_host(&mut rec);
+    let h = Host::with(&*host, SR);
+
+    // Start by choosing a valid item so we can prove refusals change nothing.
+    let good = make_item(
+        "org.oscairn.organ.hammond-b3",
+        "Hammond B-3",
+        "abcd",
+        &b3,
+        1,
+    );
+    set_item(h.p, VOICING_PICKER_ID, model::FORMAT, Some(&good)).unwrap();
+    let dirty_before = rec.dirty;
+    let drop_before = value(&h, PERC_DROP);
+
+    // Unknown picker for both get_item and set_item.
+    assert_eq!(get_item(h.p, "other"), None);
+    let err = set_item(h.p, "other", model::FORMAT, None).unwrap_err();
+    assert!(err.contains("unknown picker"), "{err}");
+
+    // Unknown type.
+    let err = set_item(
+        h.p,
+        VOICING_PICKER_ID,
+        "org.oscairn.effects.rotary-model",
+        None,
+    )
+    .unwrap_err();
+    assert!(err.contains("unsupported item type"), "{err}");
+
+    // Unsupported document version.
+    let bad_ver = make_item(
+        "org.oscairn.organ.hammond-b3",
+        "Hammond B-3",
+        "abcd",
+        &b3,
+        2,
+    );
+    let err = set_item(h.p, VOICING_PICKER_ID, model::FORMAT, Some(&bad_ver)).unwrap_err();
+    assert!(err.contains("version 2"), "{err}");
+
+    // Built-in or empty id in non-null item.
+    for bad_id in ["", model::BUILT_IN_ID, "org.oscairn.organ.default"] {
+        let bad = make_item(bad_id, "Bad", "abcd", &b3, 1);
+        assert!(set_item(h.p, VOICING_PICKER_ID, model::FORMAT, Some(&bad)).is_err());
+    }
+
+    // Mismatched id vs document info.id.
+    let wrong_id = make_item("org.oscairn.organ.wrong", "Hammond B-3", "abcd", &b3, 1);
+    let err = set_item(h.p, VOICING_PICKER_ID, model::FORMAT, Some(&wrong_id)).unwrap_err();
+    assert!(err.contains("expected org.oscairn.organ.wrong"), "{err}");
+
+    // Missing file path.
+    let missing = make_item(
+        "org.oscairn.organ.missing",
+        "Missing",
+        "abcd",
+        "/nonexistent/voicing.json",
+        1,
+    );
+    assert!(set_item(h.p, VOICING_PICKER_ID, model::FORMAT, Some(&missing)).is_err());
+
+    // Nothing changed on any refusal.
+    assert_eq!(
+        get_item(h.p, VOICING_PICKER_ID),
+        Some((
+            "org.oscairn.organ.hammond-b3".to_string(),
+            "abcd".to_string()
+        ))
+    );
+    assert_eq!(rec.dirty, dirty_before);
+    assert_eq!(value(&h, PERC_DROP), drop_before);
+
+    // Small message buffer truncates cleanly with NUL; null/zero capacity does not crash.
+    let ext = item_choice_ext(h.p);
+    let mut tiny = [0x7fi8 as c_char; 8];
+    assert!(!unsafe {
+        (ext.set_item.unwrap())(
+            h.p,
+            c"unknown".as_ptr(),
+            c"org.oscairn.organ.voicing".as_ptr(),
+            std::ptr::null(),
+            tiny.as_mut_ptr(),
+            tiny.len() as u32,
+        )
+    });
+    assert_eq!(tiny[7], 0);
+    assert!(!unsafe {
+        (ext.set_item.unwrap())(
+            h.p,
+            c"unknown".as_ptr(),
+            c"org.oscairn.organ.voicing".as_ptr(),
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            0,
+        )
+    });
+}
+
+#[test]
+fn item_choice_works_while_inactive_and_persists_through_activate() {
+    let b3 = shipped("Models/hammond", "Hammond B-3");
+    let mut rec = Recorder::default();
+    let host = recording_host(&mut rec);
+    let p = unsafe { factory_create(&FACTORY, &*host, PLUGIN_ID.as_ptr()) };
+    assert!(unsafe { plugin_init(p) });
+
+    // Inactive: set_item swaps directly without needing process().
+    let item = make_item(
+        "org.oscairn.organ.hammond-b3",
+        "Hammond B-3",
+        "beef",
+        &b3,
+        1,
+    );
+    set_item(p, VOICING_PICKER_ID, model::FORMAT, Some(&item)).unwrap();
+    assert_eq!(
+        get_item(p, VOICING_PICKER_ID),
+        Some((
+            "org.oscairn.organ.hammond-b3".to_string(),
+            "beef".to_string()
+        ))
+    );
+    assert_eq!(rec.dirty, 1);
+
+    // Activating picks up the chosen voicing.
+    assert!(unsafe { plugin_activate(p, SR, 1, 4096) });
+    assert!(unsafe { plugin_start_processing(p) });
+    assert_eq!(
+        get_item(p, VOICING_PICKER_ID),
+        Some((
+            "org.oscairn.organ.hammond-b3".to_string(),
+            "beef".to_string()
+        ))
+    );
+    unsafe {
+        plugin_stop_processing(p);
+        plugin_deactivate(p);
+        plugin_destroy(p);
+    }
 }

@@ -30,9 +30,11 @@ model installed, and the value of every field a document leaves out. Its old
 id, `org.oscairn.organ.default`, is an alias: a saved state that names it
 loads the built-in model.
 
-The plugin lists the built-in model and every voicing item it finds
-([Installing](#installing)); the Tonewheel Model parameter chooses one
-([Selecting](#selecting)).
+The host draws the voicing picker from the layout's `item-picker` element and
+hands each choice to the plugin through `oscairn.item-choice/draft-1`
+([Selecting](#selecting)); on state load the plugin resolves saved model ids
+against the models listed by the host or beside the plugin
+([Installing](#installing)).
 
 ## The file format
 
@@ -322,23 +324,32 @@ models are listed, the built-in one included.
 
 ## Selecting
 
-The **Tonewheel Model** parameter (id 24, on the Voicing page while the
-tonewheel generator plays) lists the built-in model, `Oscairn`, then the
-models found. Choosing one:
+The Voicing page declares a host-drawn `item-picker` element (`id: "voicing"`,
+`type: "org.oscairn.organ.voicing"`, `maxVersion: 1`, shown while the tonewheel
+generator plays). Choosing a model is handled by the plugin's
+`oscairn.item-choice/draft-1` extension (`set_item` / `get_item`, Oscairn
+RFC 0052); there is no CLAP parameter, automation lane, MIDI control or scene
+target for the voicing model.
 
-1. Where the value arrives (`process` on the audio thread, or `flush`) only
-   the request is recorded, and the host is asked for a main-thread callback.
-2. On the main thread the document is read and checked again (one changed into
-   something bad since it was listed is refused, logged, and the parameter goes
-   back to the model that is loaded), and an engine is prepared with it at the
-   current sample rate.
-3. Out of Range, Robbing Depth, Percussion 1' Cancel and Percussion Drawbar
+When the host calls `set_item("voicing", "org.oscairn.organ.voicing", item, message, cap)`
+on the main thread:
+
+1. `item == NULL` selects the built-in `Oscairn` model (never refused). For a
+   non-null `oscairn_item_t`, the plugin checks the picker id, item type,
+   version, item id and reads and validates the document at `item.path`. Any
+   problem is refused synchronously: nothing changes, a UTF-8 reason is written
+   to `message`, and `set_item` returns `false`.
+2. Out of Range, Robbing Depth, Percussion 1' Cancel and Percussion Drawbar
    Drop are set to the model's values and take them as their defaults, and the
    host is asked to read the parameters' info and values again
    (`CLAP_PARAM_RESCAN_INFO | CLAP_PARAM_RESCAN_VALUES`).
-4. At the start of the next block the audio thread takes the prepared voicing
-   into its engine (`VoicingSwap`, `Engine::take_voicing`): atomics only, no
-   lock and no allocation. Held and releasing keys go on sounding at their
+3. If the plugin is active, an engine is prepared with the new voicing at the
+   current sample rate and published through `VoicingSwap`. At the start of the
+   next block the audio thread takes the prepared voicing into its engine
+   (`VoicingSwap::take_into`, `Engine::take_voicing`): atomics only, no lock
+   and no allocation, and asks for a main-thread callback so `on_main_thread`
+   reclaims the retired engine. When inactive, the voicing is updated directly
+   for the next `activate`. Held and releasing keys go on sounding at their
    phases, with the new model's levels from that sample. The level steps, as
    for a drawbar move; there is no glide. The stated bound, checked by
    `tests/model_switch.rs` on a held chord switched between the B-3 and
@@ -346,12 +357,10 @@ models found. Choosing one:
    model's own largest sample-to-sample step plus the largest difference
    between the two models' outputs. A wheel that changes between a sine and a
    table keeps its phase. A sampled click still sounding stops.
-
-The parameter's value is an index into this instance's list, which depends on
-what is installed; automation of it is only meaningful on the same install.
-Saved states store the model's id and hash instead (below). The host's own
-picker for the type (RFC 0052, `set_item`) is not built yet; this parameter
-stays until it is.
+4. `clap_host_state.mark_dirty` is called and `set_item` returns `true`.
+   `get_item("voicing", id, sha256)` copies the active item's id and SHA-256
+   (65-byte NUL-terminated buffers) and returns `true`, or returns `false` when
+   the built-in `Oscairn` model is active or the picker id is unknown.
 
 ## Compatibility of saved states
 
@@ -378,10 +387,11 @@ default (`src/state.rs`): version 1 lacks Percussion Source (id 16) and
 everything after, version 2 lacks Key Click (17) and after, version 3 lacks
 Generator Type (18) and Voicing (19), version 4 lacks Out of Range (20) and
 after, version 5 lacks Robbing Depth (21) and after, version 6 lacks Percussion
-1' Cancel (22) and after, version 7 lacks Tonewheel Model (24) and the
-model's id, so it plays the built-in model, and version 8 has the id and no
-hash. Version 9 is the current one. An unknown version, a bad magic or a bad
-id or hash (longer than 128 or 64 bytes, or not UTF-8) fails to load.
+1' Cancel (22) and after, version 7 lacks the model's id and plays the built-in
+model, and version 8 has the id and no hash (versions 8 and 9 carry a reserved
+word for the retired parameter 24 slot, ignored on load). Version 9 is the
+current one. An unknown version, a bad magic or a bad id or hash (longer than
+128 or 64 bytes, or not UTF-8) fails to load.
 
 A document written before a member existed loads with that member at the
 built-in model's value.

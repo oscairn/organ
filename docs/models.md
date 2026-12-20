@@ -286,26 +286,19 @@ against their sources.
 
 ## Packaging
 
-The organ's package has two `library` parts (oscairn RFC 0050 and 0052), both
-required:
+The organ's package ships one library, the **init library**
+`org.oscairn.organ.init`, in the shape the other plugins use (`init` and
+`dependencies.packages` in the release manifest). It holds the declaration of
+the item type, `Types/org.oscairn.organ/voicing.json`, so the type is known
+with no model installed (oscairn RFC 0052), and one Sound, `Init`: the organ
+at its defaults. `tools/release/init_library.py` builds it from the built
+plugin; `INIT_*` in `tools/release/release.conf` names it.
 
-| Part id | Version | Holds |
-| --- | --- | --- |
-| `org.oscairn.organ.types` | 1.0.0 | Only `Types/org.oscairn.organ/voicing.json`, the declaration of the item type `org.oscairn.organ.voicing`. |
-| `org.oscairn.organ.voicings` | 2.0.0 | `Voicings/setBfree.ovoicing/`, the one voicing that is not a maker's. (Version 1.0.0 was an asset library of flat files; a published version never changes, so this is a new version.) |
-
-Maker voicings (Hammond, Roland) are published as separate packages, later,
-and are not in the organ's package; they are kept in this repository under
-`Models/` so they stay valid. Whether a part may be optional is the part
-roles' (RFC 0050) business and comes later: every part is required for now.
-
-`LIBRARY_PARTS` in `tools/release/release.conf` lists the parts;
-`tools/release/manifest.py` checks each document in a part with
-`voicing-check`, zips the part's tree deterministically as
-`<id>-<version>.zip`, lists it under `libraries` in the release manifest. (The packages
-repository's release schema has no `libraries` list yet; it has `assets`,
-`examples` and `init`. This list is the proposed field.) Raise a part's version whenever its
-files change.
+No voicing item is in the release yet. The import does not take voicing items
+(oscairn/oscairn#785), so setBfree stays in the repository under `Voicings/`,
+tested like the others, and is not released until then. The Hammond and Roland
+voicings (`Models/`) are published as separate packages. Whether a part may be
+optional is the part roles' (RFC 0050) business and comes later.
 
 ## Installing
 

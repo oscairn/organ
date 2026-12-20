@@ -68,8 +68,8 @@ when either drifts from the code.
   `text_to_value` parses the same text `value_to_text` writes.
 - **Voicing models.** Library items (`<Name>.ovoicing/voicing.json`, type
   `org.oscairn.organ.voicing`), chosen by the Tonewheel Model parameter and
-  swapped into the engine while keys sound. The package ships the built-in
-  Oscairn model and setBfree; the Hammond and Roland voicings are kept under
+  swapped into the engine while keys sound. The built-in Oscairn model is in the
+  code; setBfree is in `Voicings/`; the Hammond and Roland voicings are kept under
   `Models/` and published as separate packages; see
   [docs/models.md](docs/models.md).
 - **State.** A versioned, little-endian byte format (`ORG1`, version 9, one

@@ -713,7 +713,7 @@ mod tests {
             &MINIMAL.replace("x.y", BUILT_IN_ID),
         ); // takes the built-in model's id
         let mut refused = Vec::new();
-        let ids: Vec<String> = list(&[dir.clone()], &mut refused)
+        let ids: Vec<String> = list(std::slice::from_ref(&dir), &mut refused)
             .into_iter()
             .map(|l| l.id)
             .collect();

@@ -177,8 +177,7 @@ impl Instance {
     /// key struck more than once gets one NOTE_END per note-on, oldest first.
     fn for_each_note_end(&mut self, mut f: impl FnMut(clap_event_note)) {
         let ended = self.engine.take_ended();
-        for i in 0..ended.len() {
-            let (time, k) = ended[i];
+        for &(time, k) in ended.iter() {
             // The engine reports the key index; the pending note-ons are
             // indexed by MIDI key.
             let key = k + crate::dsp::KEY_LOW;
@@ -530,8 +529,8 @@ unsafe extern "C" fn factory_create(
     // The host's values are the starting point: the first block must not
     // report every default as a change.
     let mut last_flushed = [0u32; PARAM_COUNT];
-    for i in 0..PARAM_COUNT {
-        last_flushed[i] = params.get(i);
+    for (i, slot) in last_flushed.iter_mut().enumerate() {
+        *slot = params.get(i);
     }
     let instance = Box::new(Instance {
         api: clap_plugin {
@@ -831,8 +830,8 @@ unsafe extern "C" fn params_get_info(
         (*out).cookie = std::ptr::null_mut();
         let name = info.name.as_bytes();
         let n = name.len().min(CLAP_NAME_SIZE - 1);
-        for i in 0..n {
-            (*out).name[i] = name[i] as c_char;
+        for (i, &b) in name[..n].iter().enumerate() {
+            (*out).name[i] = b as c_char;
         }
         (*out).name[n] = 0;
         for i in 0..CLAP_PATH_SIZE {
@@ -911,8 +910,8 @@ unsafe extern "C" fn params_value_to_text(
     let bytes = text.as_bytes();
     let n = bytes.len().min(cap as usize - 1);
     unsafe {
-        for i in 0..n {
-            *out.add(i) = bytes[i] as c_char;
+        for (i, &b) in bytes[..n].iter().enumerate() {
+            *out.add(i) = b as c_char;
         }
         *out.add(n) = 0;
     }
@@ -1048,8 +1047,8 @@ unsafe extern "C" fn state_save(p: *const clap_plugin, stream: *const clap_ostre
     }
     let inst = Instance::from_raw(p);
     let mut raw = [0u32; PARAM_COUNT];
-    for i in 0..PARAM_COUNT {
-        raw[i] = inst.params.get(i);
+    for (i, r) in raw.iter_mut().enumerate() {
+        *r = inst.params.get(i);
     }
     let model = &inst.models[inst.model];
     let buf = state::save(&raw, &model.id, &model.sha256);
@@ -1152,8 +1151,8 @@ unsafe extern "C" fn audio_ports_get(
             in_place_pair: CLAP_INVALID_ID,
         };
         let name = b"Main";
-        for i in 0..name.len() {
-            (*out).name[i] = name[i] as c_char;
+        for (i, &b) in name.iter().enumerate() {
+            (*out).name[i] = b as c_char;
         }
     }
     true
@@ -1189,8 +1188,8 @@ unsafe extern "C" fn note_ports_get(
             name: [0; CLAP_NAME_SIZE],
         };
         let name = b"Notes";
-        for i in 0..name.len() {
-            (*out).name[i] = name[i] as c_char;
+        for (i, &b) in name.iter().enumerate() {
+            (*out).name[i] = b as c_char;
         }
     }
     true

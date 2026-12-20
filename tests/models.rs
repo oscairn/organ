@@ -646,8 +646,10 @@ fn the_foldback_attenuates_the_folded_tap_and_leaves_the_unfolded_one() {
     // research's -3.0103 dB per octave.
     let flat = Voicing::default();
     assert_eq!(flat.foldback_db_per_octave, 0.0);
-    let mut folded_v = Voicing::default();
-    folded_v.foldback_db_per_octave = -3.0103;
+    let folded_v = Voicing {
+        foldback_db_per_octave: -3.0103,
+        ..Default::default()
+    };
     // The folded tap drops by the field, within 0.05 dB.
     let flat_folded = render_one_drawbar(&flat, FOLDED_DRAWBAR);
     let folded_folded = render_one_drawbar(&folded_v, FOLDED_DRAWBAR);

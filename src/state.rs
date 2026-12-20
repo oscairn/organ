@@ -159,9 +159,9 @@ mod tests {
         for i in 0..V1_PARAMS as u32 {
             buf.extend((i + 1).to_le_bytes());
         }
-        let (got, id) = load(&buf).expect("version 1 state rejected");
-        for i in 0..V1_PARAMS {
-            assert_eq!(got[i], i as u32 + 1);
+        let (got, _id) = load(&buf).expect("version 1 state rejected");
+        for (i, &g) in got[..V1_PARAMS].iter().enumerate() {
+            assert_eq!(g, i as u32 + 1);
         }
         assert_eq!(
             got[crate::params::PERC_SOURCE],
@@ -177,9 +177,9 @@ mod tests {
         for i in 0..V2_PARAMS as u32 {
             buf.extend((i + 1).to_le_bytes());
         }
-        let (got, id) = load(&buf).expect("version 2 state rejected");
-        for i in 0..V2_PARAMS {
-            assert_eq!(got[i], i as u32 + 1);
+        let (got, _id) = load(&buf).expect("version 2 state rejected");
+        for (i, &g) in got[..V2_PARAMS].iter().enumerate() {
+            assert_eq!(g, i as u32 + 1);
         }
         assert_eq!(got[crate::params::KEY_CLICK], 3);
         assert_eq!(load(&buf[..buf.len() - 1]), None);
@@ -207,9 +207,9 @@ mod tests {
         for i in 0..V3_PARAMS as u32 {
             buf.extend((i + 1).to_le_bytes());
         }
-        let (got, id) = load(&buf).expect("version 3 state rejected");
-        for i in 0..V3_PARAMS {
-            assert_eq!(got[i], i as u32 + 1);
+        let (got, _id) = load(&buf).expect("version 3 state rejected");
+        for (i, &g) in got[..V3_PARAMS].iter().enumerate() {
+            assert_eq!(g, i as u32 + 1);
         }
         assert_eq!(
             got[crate::params::VOICING],
@@ -229,9 +229,9 @@ mod tests {
         for i in 0..V4_PARAMS as u32 {
             buf.extend((i + 1).to_le_bytes());
         }
-        let (got, id) = load(&buf).expect("version 4 state rejected");
-        for i in 0..V4_PARAMS {
-            assert_eq!(got[i], i as u32 + 1);
+        let (got, _id) = load(&buf).expect("version 4 state rejected");
+        for (i, &g) in got[..V4_PARAMS].iter().enumerate() {
+            assert_eq!(g, i as u32 + 1);
         }
         assert_eq!(
             got[crate::params::OUT_OF_RANGE],
@@ -251,9 +251,9 @@ mod tests {
         for i in 0..V5_PARAMS as u32 {
             buf.extend((i + 1).to_le_bytes());
         }
-        let (got, id) = load(&buf).expect("version 5 state rejected");
-        for i in 0..V5_PARAMS {
-            assert_eq!(got[i], i as u32 + 1);
+        let (got, _id) = load(&buf).expect("version 5 state rejected");
+        for (i, &g) in got[..V5_PARAMS].iter().enumerate() {
+            assert_eq!(g, i as u32 + 1);
         }
         assert_eq!(
             got[crate::params::ROBBING_DEPTH],
@@ -274,9 +274,9 @@ mod tests {
         for i in 0..V6_PARAMS as u32 {
             buf.extend((i + 1).to_le_bytes());
         }
-        let (got, id) = load(&buf).expect("version 6 state rejected");
-        for i in 0..V6_PARAMS {
-            assert_eq!(got[i], i as u32 + 1);
+        let (got, _id) = load(&buf).expect("version 6 state rejected");
+        for (i, &g) in got[..V6_PARAMS].iter().enumerate() {
+            assert_eq!(g, i as u32 + 1);
         }
         assert_eq!(
             got[crate::params::PERC_CANCEL],
@@ -315,8 +315,8 @@ mod tests {
         }
         let (got, id) = load(&buf).expect("version 7 state rejected");
         assert_eq!(id, None);
-        for i in 0..V7_PARAMS {
-            assert_eq!(got[i], i as u32 + 1);
+        for (i, &g) in got[..V7_PARAMS].iter().enumerate() {
+            assert_eq!(g, i as u32 + 1);
         }
         assert_eq!(got[crate::params::TONEWHEEL_MODEL], 0);
         assert_eq!(load(&buf[..buf.len() - 1]), None);

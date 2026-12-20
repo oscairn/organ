@@ -62,7 +62,7 @@ fn render_sequence(params: &Params) -> Vec<f32> {
 
 #[test]
 fn default_sound_fingerprint() {
-    let mut params = Params::new();
+    let params = Params::new();
     for d in 0..9 {
         params.set(d, 8);
     }
@@ -96,7 +96,7 @@ fn robbing_depth_0_renders_what_the_base_rendered() {
     // (main, before the loudness robbing) rendered. These are main's own
     // recorded values (`default_sound_fingerprint` above, before this
     // change), Windows included.
-    let mut params = Params::new();
+    let params = Params::new();
     for d in 0..9 {
         params.set(d, 8);
     }
@@ -120,7 +120,7 @@ fn drop_0_and_cancel_on_render_what_the_base_rendered() {
     // the drop applies) must be bit for bit what the base (the loudness
     // robbing branch, before these settings) rendered. The macOS/Linux value
     // was recorded on the base; the Windows value is from CI's output.
-    let mut params = Params::new();
+    let params = Params::new();
     for d in 0..9 {
         params.set(d, 8);
     }

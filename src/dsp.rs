@@ -62,7 +62,7 @@ const PHASE_SHIFT: u32 = 32 - TABLE_BITS; // 21
 const OUT_SCALE: f32 = 0.22;
 /// Wheels padded to a whole number of SIMD groups; the pad wheels are silent.
 const NW: usize = 128;
-const _: () = assert!(NW >= ALL_WHEELS && NW % 16 == 0);
+const _: () = assert!(NW >= ALL_WHEELS && NW.is_multiple_of(16));
 /// Wheels per group: four lanes of four, so four independent recursions
 /// hide the multiply latency on an in-order core without spilling registers.
 const GROUP: usize = 16;
@@ -361,14 +361,14 @@ impl Derived {
         // Modes 1-3 are the scanner's vibrato, 4-6 the scanner's chorus, 7 the
         // transistor generator's pitch vibrato. Mode 7 leaves the scanner dry.
         let mode = params.get(VIBRATO).min(7) as usize;
-        let vib_depth = if mode >= 1 && mode <= 3 {
+        let vib_depth = if (1..=3).contains(&mode) {
             VIB_DEPTH[mode - 1]
-        } else if mode >= 4 && mode <= 6 {
+        } else if (4..=6).contains(&mode) {
             VIB_DEPTH[mode - 4]
         } else {
             0.0
         };
-        let chorus_mix = if mode >= 4 && mode <= 6 {
+        let chorus_mix = if (4..=6).contains(&mode) {
             CHORUS_MIX[mode - 4]
         } else {
             0.0
@@ -459,6 +459,12 @@ const SWAP_EMPTY: u8 = 0;
 const SWAP_READY: u8 = 1;
 const SWAP_TAKING: u8 = 2;
 const SWAP_TAKEN: u8 = 3;
+
+impl Default for VoicingSwap {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl VoicingSwap {
     pub fn new() -> Self {
@@ -716,6 +722,12 @@ pub struct Engine {
 
 const RNG_SEED: [u32; 4] = [0x1234_5678, 0x9E37_79B9, 0x7F4A_7C15, 0x2545_F491];
 
+impl Default for Engine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Engine {
     pub fn new() -> Self {
         Engine {
@@ -884,8 +896,8 @@ impl Engine {
             let mut bank_edge = [0u32; MAX_BANKS];
             let mut bank_of = [0usize; FOOTAGES];
             let mut banks = 0usize;
-            for f in 0..FOOTAGES {
-                let width = voicing.combo[v].pulse[f].clamp(0.01, 0.99);
+            for (f, &pulse) in voicing.combo[v].pulse.iter().enumerate() {
+                let width = pulse.clamp(0.01, 0.99);
                 let edge = (width * 4294967296.0) as u32;
                 let mut b = 0;
                 while b < banks && bank_edge[b] != edge {
@@ -898,8 +910,8 @@ impl Engine {
                 bank_of[f] = b;
                 self.combo_level[v][f] = voicing.combo[v].level[f] * voicing.combo[v].output;
             }
-            for b in 0..banks {
-                self.combo_bank[v][b].edge = bank_edge[b];
+            for (b, &e) in bank_edge[..banks].iter().enumerate() {
+                self.combo_bank[v][b].edge = e;
             }
             self.combo_banks[v] = banks;
             self.footage_bank[v] = bank_of;
@@ -1394,8 +1406,8 @@ impl Engine {
         let mode = self.out_of_range;
         for k in 0..KEYS {
             let key = KEY_LOW + k as u8;
-            for d in 0..TAPS {
-                self.tap[k][d] = key_wheel(key, DRAWBAR_OFFSET[d], mode);
+            for (d, &offset) in DRAWBAR_OFFSET.iter().enumerate() {
+                self.tap[k][d] = key_wheel(key, offset, mode);
             }
             self.perc_tap[k] = [
                 key_wheel(key, PERC_SECOND_OFFSET, mode),
@@ -1428,8 +1440,8 @@ impl Engine {
         }
         for k in 0..KEYS {
             let key = KEY_LOW + k as u8;
-            for d in 0..TAPS {
-                let octaves = fold_octaves(key, DRAWBAR_OFFSET[d], mode) as usize;
+            for (d, &offset) in DRAWBAR_OFFSET.iter().enumerate() {
+                let octaves = fold_octaves(key, offset, mode) as usize;
                 self.fold_gain[k][d] = by_octave[octaves.min(MAX_FOLD_OCTAVES)];
             }
         }
@@ -1440,8 +1452,8 @@ impl Engine {
         let n = out.len();
         let mut r = self.rng;
         let mut c = [0.0f32; 4];
-        for l in 0..4 {
-            c[l] = self.click_amp * self.click_pow[l] * (0.3 / 2147483648.0);
+        for (cl, &p) in c.iter_mut().zip(self.click_pow.iter()) {
+            *cl = self.click_amp * p * (0.3 / 2147483648.0);
         }
         let mut burst = [[0.0f32; 4]; MAX_SEG / 4];
         for q in burst[..n.div_ceil(4)].iter_mut() {
@@ -1567,9 +1579,9 @@ impl Engine {
         let decay = self.release_coef.powi(n as i32);
         let mut edge = [0u32; MAX_BANKS];
         let mut mask = 0u128;
-        for b in 0..nb {
+        for (b, e) in edge.iter_mut().enumerate().take(nb) {
             let bank = &self.combo_bank[v][b];
-            edge[b] = bank.edge;
+            *e = bank.edge;
             for &p in &bank.active[..bank.n_active] {
                 mask |= 1u128 << p;
             }
@@ -1641,8 +1653,8 @@ impl Engine {
             if VIB {
                 let ci = self.class_inc[c] as f32;
                 let mut ph = self.class_phase[c];
-                for i in 0..n {
-                    ph = ph.wrapping_add((ci * ratio[i]) as u32);
+                for &r in &ratio[..n] {
+                    ph = ph.wrapping_add((ci * r) as u32);
                 }
                 self.class_phase[c] = ph;
             } else {
@@ -2053,9 +2065,9 @@ impl Engine {
         };
         let level = level * self.key_taper[k];
         let mut x = [0.0f32; TAPS];
-        for d in 0..TAPS {
+        for (d, xd) in x.iter_mut().enumerate() {
             let gd = if d == 8 { g8 } else { self.gain_drawbars[d] };
-            x[d] = gd * level * self.wheel_level[self.tap[k][d]] * self.fold_gain[k][d];
+            *xd = gd * level * self.wheel_level[self.tap[k][d]] * self.fold_gain[k][d];
         }
         (self.tap[k], x)
     }
@@ -2241,7 +2253,7 @@ impl Engine {
                 e[g] = quad(&self.osc_e, w);
                 k[g] = quad(h, w) + quad(r, w) + quad(pc, w);
                 dk[g] = quad(r, w) * step + (quad(pe, w) - quad(pc, w)) * inv_n;
-                lk[g] = quad(&leak, w);
+                lk[g] = quad(leak, w);
             }
             let mut step = |a: &mut [f32; 4]| {
                 circle_step(&mut s, &mut c, &e);
@@ -2347,7 +2359,7 @@ impl Engine {
                 k[g] = h[w] + r[w] + pc[w];
                 dk[g] = r[w] * (decay - 1.0) / n as f32 + (pe[w] - pc[w]) / n as f32;
             }
-            for i in 0..n {
+            for acc_i in acc[..n].iter_mut() {
                 for g in 0..GROUP {
                     let w = b + g;
                     let v = if w < ALL_WHEELS && is_table[w] {
@@ -2382,16 +2394,14 @@ impl Engine {
                     };
                     // Four wheels per lane; the final reduction is the same
                     // (a0 + a1) + (a2 + a3).
-                    acc[i][g & 3] += v * k[g];
+                    acc_i[g & 3] += v * k[g];
                     if RAMP {
                         k[g] += dk[g];
                     }
                 }
             }
-            for g in 0..GROUP {
-                self.osc_s[b + g] = s[g];
-                self.osc_c[b + g] = c[g];
-            }
+            self.osc_s[b..b + GROUP].copy_from_slice(&s);
+            self.osc_c[b..b + GROUP].copy_from_slice(&c);
         }
         for (o, a) in out.iter_mut().zip(acc.iter()) {
             *o = (a[0] + a[1]) + (a[2] + a[3]);
@@ -2515,7 +2525,7 @@ fn band_limit(cycle: &[f32], freq: f64, sample_rate: f64, out: &mut [f32; TABLE_
         }
         // A real signal's k-th harmonic is 2*Re(c_k) cos - 2*Im(c_k) sin,
         // except the Nyquist bin of an even cycle, which is not doubled.
-        let scale = if k == 0 || (n % 2 == 0 && k == n / 2) {
+        let scale = if k == 0 || (n.is_multiple_of(2) && k == n / 2) {
             1.0
         } else {
             2.0
@@ -2676,11 +2686,12 @@ mod tests {
     }
 
     fn click_voicing(bank: &MemoryClickBank) -> Voicing<'_> {
-        let mut v = Voicing::default();
-        v.noise_click = 0.0;
-        v.sample_click = 1.0;
-        v.clicks = Some(bank);
-        v
+        Voicing {
+            noise_click: 0.0,
+            sample_click: 1.0,
+            clicks: Some(bank),
+            ..Default::default()
+        }
     }
 
     /// A clip of 1.0 at the default Volume.
@@ -2766,7 +2777,7 @@ mod tests {
         let v = click_voicing(&b);
         let d = click_diff(&v, |e| {
             for k in 0..17 {
-                e.note_on(KEY_BASE as u8 + k as u8, 1.0, 0);
+                e.note_on(KEY_BASE + k as u8, 1.0, 0);
             }
         });
         assert!(
@@ -2778,11 +2789,13 @@ mod tests {
 
     #[test]
     fn noise_click_off_and_no_clips_has_no_click_at_all() {
-        let mut v = Voicing::default();
-        v.noise_click = 0.0;
+        let v = Voicing {
+            noise_click: 0.0,
+            ..Default::default()
+        };
         let mut e = engine();
         e.activate(48000.0, &v);
-        let mut p = Params::new();
+        let p = Params::new();
         for d in 0..9 {
             p.set(d, 8);
         }
@@ -2908,10 +2921,14 @@ mod tests {
     /// circle path, both with `leak` on every wheel, as a fraction of the peak.
     fn table_vs_circle(cycle: Vec<f32>, leak: f32) -> f32 {
         let wheel = crate::wheels::tap_wheel(60, 2);
-        let mut tv = Voicing::default();
-        tv.leakage = [leak; crate::wheels::WHEEL_COUNT];
-        let mut cv = Voicing::default();
-        cv.leakage = [leak; crate::wheels::WHEEL_COUNT];
+        let mut tv = Voicing {
+            leakage: [leak; crate::wheels::WHEEL_COUNT],
+            ..Default::default()
+        };
+        let cv = Voicing {
+            leakage: [leak; crate::wheels::WHEEL_COUNT],
+            ..Default::default()
+        };
         tv.wave[wheel] = Wave::Cycle(cycle);
         let p = only_drawbar(2);
         p.set(crate::params::KEY_CLICK, 0);
@@ -3010,7 +3027,7 @@ mod tests {
     }
 
     fn only_drawbar(d: usize) -> Params {
-        let mut p = Params::new();
+        let p = Params::new();
         for i in 0..9 {
             p.set(i, 0);
         }
@@ -3057,7 +3074,7 @@ mod tests {
         // into one shared phase is one sine of twice the amplitude, not two
         // oscillators with a relative phase.
         let mut e = engine();
-        let mut p = only_drawbar(2);
+        let p = only_drawbar(2);
         p.set(3, 8);
         e.note_on(60, 1.0, 0);
         e.note_on(48, 1.0, 0);
@@ -3074,7 +3091,7 @@ mod tests {
     #[test]
     fn percussion_taps_a_wheel_and_steals_the_first_drawbar() {
         let mut e = engine();
-        let mut p = Params::new();
+        let p = Params::new();
         p.set(PERC_ENABLE, 1);
         p.set(PERC_TRIGGER, 1);
         e.note_on(60, 1.0, 0);
@@ -3087,7 +3104,7 @@ mod tests {
         // With only the 1' drawbar out, the key's own tone is replaced by the
         // percussion while it sounds; the 1' wheel alone would be a different
         // frequency.
-        let mut p2 = only_drawbar(8);
+        let p2 = only_drawbar(8);
         p2.set(PERC_ENABLE, 1);
         p2.set(PERC_TRIGGER, 1);
         let mut e2 = engine();
@@ -3104,7 +3121,7 @@ mod tests {
     #[test]
     fn percussion_single_and_multi_trigger() {
         let mut e = engine();
-        let mut p = Params::new();
+        let p = Params::new();
         p.set(PERC_ENABLE, 1);
         p.set(PERC_TRIGGER, 0);
         e.note_on(60, 1.0, 0);
@@ -3126,7 +3143,7 @@ mod tests {
         // Fast decay is 0.9 s: the level after 0.9 s is 1/e of the level at
         // the start, and it is neither frozen nor cut.
         let mut e = engine();
-        let mut p = Params::new();
+        let p = Params::new();
         for i in 0..9 {
             p.set(i, 0);
         }
@@ -3207,7 +3224,7 @@ mod tests {
         };
         let track = |mode: u32| {
             let mut e = engine();
-            let mut p = only_drawbar(2);
+            let p = only_drawbar(2);
             p.set(VIBRATO, mode);
             e.note_on(60, 1.0, 0);
             let l = render(&mut e, &p, 48000);
@@ -3278,7 +3295,7 @@ mod tests {
         };
         let wet = |mode: u32| {
             let mut e = engine();
-            let mut p = only_drawbar(2);
+            let p = only_drawbar(2);
             p.set(VIBRATO, mode);
             e.note_on(60, 1.0, 0);
             render(&mut e, &p, 4096)
@@ -3406,7 +3423,7 @@ mod tests {
         // struck again with the percussion on.
         let run = |source: u32| {
             let mut e = engine();
-            let mut p = Params::new();
+            let p = Params::new();
             for i in 0..9 {
                 p.set(i, 0);
             }
@@ -3439,7 +3456,7 @@ mod tests {
     #[test]
     fn envelopes_stop_at_silence() {
         let mut e = engine();
-        let mut p = Params::new();
+        let p = Params::new();
         p.set(PERC_ENABLE, 1);
         p.set(PERC_TRIGGER, 1);
         e.note_on(60, 1.0, 0);
@@ -3448,7 +3465,7 @@ mod tests {
         let rest = render(&mut e, &p, 48000 * 15);
         let last = rest.iter().rposition(|&x| x != 0.0);
         assert!(
-            last.map_or(true, |i| i < rest.len() - 1000),
+            last.is_none_or(|i| i < rest.len() - 1000),
             "denormal tail at {:?}",
             last
         );
@@ -3467,7 +3484,7 @@ mod tests {
         // must follow the release: the wheel gain and the oscillator.
         for source in [0, 1] {
             let mut e = engine();
-            let mut p = Params::new();
+            let p = Params::new();
             for i in 0..9 {
                 p.set(i, 0);
             }
@@ -3498,7 +3515,7 @@ mod tests {
         for source in [0, 1] {
             let run = |split: bool| {
                 let mut e = engine();
-                let mut p = Params::new();
+                let p = Params::new();
                 for i in 0..9 {
                     p.set(i, 0);
                 }
@@ -3542,7 +3559,7 @@ mod tests {
     #[test]
     fn drawbar_at_zero_is_silent() {
         let mut e = engine();
-        let mut p = Params::new();
+        let p = Params::new();
         for d in 0..9 {
             p.set(d, 0);
         }
@@ -3576,7 +3593,7 @@ mod tests {
         // four wheels (6.3-7.3 kHz) at full drawbar level. Each of those keys
         // must sound like the keys above it: no drawbar reaches past 500 Hz.
         for bars in ["888888888", "888000000", "008000000"] {
-            let mut p = Params::new();
+            let p = Params::new();
             for (d, c) in bars.chars().enumerate() {
                 p.set(d, c.to_digit(10).unwrap());
             }
@@ -3718,7 +3735,7 @@ mod tests {
     fn transistor(levels: [f32; FOOTAGES], filter: FilterShape) -> (Engine, Params) {
         let mut e = Engine::new();
         e.activate(48000.0, &combo_voicing(levels, filter));
-        let mut p = Params::new();
+        let p = Params::new();
         p.set(crate::params::GENERATOR, 1);
         (e, p)
     }
@@ -3902,9 +3919,9 @@ mod tests {
         // same key and drawbars sound different under each. Both are prepared
         // at `activate`, so the switch is a parameter read.
         let v = Voicing::default();
-        let mut p = Params::new();
+        let p = Params::new();
         p.set(crate::params::GENERATOR, 1);
-        let mut q = Params::new();
+        let q = Params::new();
         q.set(crate::params::GENERATOR, 1);
         q.set(crate::params::VOICING, 1);
         let mut vox = Engine::new();
@@ -4102,7 +4119,7 @@ mod tests {
         // A second engine, so the first render's state does not carry over.
         let mut e2 = engine();
         e2.note_on(60, 1.0, 0);
-        let mut vib = Params::new();
+        let vib = Params::new();
         for i in 0..9 {
             vib.set(i, 0);
         }
@@ -4114,7 +4131,7 @@ mod tests {
         let (mut t, tp) = transistor([0.0, 1.0, 0.0, 0.0], FilterShape::Bypass);
         t.note_on(60, 1.0, 0);
         let plain = render(&mut t, &tp, 8192);
-        let mut tp7 = Params::new();
+        let tp7 = Params::new();
         tp7.set(crate::params::GENERATOR, 1);
         tp7.set(crate::params::VIBRATO, 7);
         let modulated = render(&mut t, &tp7, 8192);

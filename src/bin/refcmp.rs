@@ -113,7 +113,7 @@ fn main() {
                 w * WIN
             );
         }
-        if std::env::var("REFCMP_BANDS").map_or(false, |v| v == w.to_string()) {
+        if std::env::var("REFCMP_BANDS").is_ok_and(|v| v == w.to_string()) {
             for (i, (p, q)) in bx.iter().zip(&by).enumerate() {
                 println!(
                     "  band {i} ({:.0} Hz): {p:.1} vs {q:.1} dB",

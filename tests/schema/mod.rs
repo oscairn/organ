@@ -41,47 +41,33 @@ pub fn validate(root: &Value, schema: &Value, node: &Value, path: &str, out: &mu
         }
     }
     match obj.get("type").and_then(Value::as_str) {
-        Some("object") => {
-            if !node.is_object() {
-                out.push(format!("{path}: expected an object, got {node}"));
-                return;
-            }
+        Some("object") if !node.is_object() => {
+            out.push(format!("{path}: expected an object, got {node}"));
+            return;
         }
-        Some("null") => {
-            if !node.is_null() {
-                out.push(format!("{path}: expected null, got {node}"));
-                return;
-            }
+        Some("null") if !node.is_null() => {
+            out.push(format!("{path}: expected null, got {node}"));
+            return;
         }
-        Some("array") => {
-            if !node.is_array() {
-                out.push(format!("{path}: expected an array, got {node}"));
-                return;
-            }
+        Some("array") if !node.is_array() => {
+            out.push(format!("{path}: expected an array, got {node}"));
+            return;
         }
-        Some("string") => {
-            if !node.is_string() {
-                out.push(format!("{path}: expected a string, got {node}"));
-                return;
-            }
+        Some("string") if !node.is_string() => {
+            out.push(format!("{path}: expected a string, got {node}"));
+            return;
         }
-        Some("integer") => {
-            if !node.is_i64() && !node.is_u64() {
-                out.push(format!("{path}: expected an integer, got {node}"));
-                return;
-            }
+        Some("integer") if !node.is_i64() && !node.is_u64() => {
+            out.push(format!("{path}: expected an integer, got {node}"));
+            return;
         }
-        Some("boolean") => {
-            if !node.is_boolean() {
-                out.push(format!("{path}: expected a boolean, got {node}"));
-                return;
-            }
+        Some("boolean") if !node.is_boolean() => {
+            out.push(format!("{path}: expected a boolean, got {node}"));
+            return;
         }
-        Some("number") => {
-            if !node.is_number() {
-                out.push(format!("{path}: expected a number, got {node}"));
-                return;
-            }
+        Some("number") if !node.is_number() => {
+            out.push(format!("{path}: expected a number, got {node}"));
+            return;
         }
         _ => {}
     }

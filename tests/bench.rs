@@ -29,8 +29,8 @@ fn low_wheels_on_tables(n: usize) -> oscairn_organ::voicing::Voicing<'static> {
     let cycle: Vec<f32> = (0..256)
         .map(|i| (2.0 * std::f64::consts::PI * i as f64 / 256.0).sin() as f32)
         .collect();
-    for w in 0..n {
-        v.wave[w] = oscairn_organ::voicing::Wave::Cycle(cycle.clone());
+    for wave in &mut v.wave[..n] {
+        *wave = oscairn_organ::voicing::Wave::Cycle(cycle.clone());
     }
     v
 }

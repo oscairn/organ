@@ -135,7 +135,7 @@ fn the_shipped_models_hold_their_cited_numbers() {
     let b3 = load("hammond-b3.json").voicing;
     // The 8' bus column of setBfree's taper (src/tonegen.c:565-577), its dB
     // values (src/tonegen.c:132-137).
-    for k in 0..61 {
+    for (k, &taper) in b3.key_taper[..61].iter().enumerate() {
         let db = if k < 17 {
             -7.0
         } else if k < 22 {
@@ -147,7 +147,7 @@ fn the_shipped_models_hold_their_cited_numbers() {
         } else {
             7.0
         };
-        assert_eq!(b3.key_taper[k], db_to_gain(db), "B-3 taper, key {k}");
+        assert_eq!(taper, db_to_gain(db), "B-3 taper, key {k}");
     }
     assert_eq!(b3.compartment_crosstalk, 0.01);
     assert!(b3.perc_cancel_1ft);
@@ -403,16 +403,16 @@ fn the_vtw_model_uses_the_vk7wheel_levels() {
     let v = load("roland-vtw.json").voicing;
     // The VK7Wheel column of the research's per-wheel table: 0.00 dB for
     // wheels 1-12, -4.15 dB for wheels 13-91.
-    for w in 0..12 {
-        assert_eq!(v.wheel_level[w], 1.0, "wheel {}", w + 1);
+    for (w, &level) in v.wheel_level[..12].iter().enumerate() {
+        assert_eq!(level, 1.0, "wheel {}", w + 1);
     }
     let upper = 10.0f64.powf(-4.15 / 20.0) as f32;
-    for w in 12..91 {
+    for (w, &level) in v.wheel_level[12..91].iter().enumerate() {
         assert!(
-            (v.wheel_level[w] - upper).abs() < 1e-7,
+            (level - upper).abs() < 1e-7,
             "wheel {}: {} against {upper}",
-            w + 1,
-            v.wheel_level[w]
+            w + 13,
+            level
         );
     }
 }

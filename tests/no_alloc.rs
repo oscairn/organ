@@ -33,8 +33,8 @@ fn render_allocates_nothing() {
         off: vec![vec![-0.5; 200]; 128],
     };
     let mut v = Voicing::default();
-    for w in 0..12 {
-        v.wave[w] = Wave::Cycle((0..64).map(|i| if i < 32 { 1.0 } else { -1.0 }).collect());
+    for wave in &mut v.wave[..12] {
+        *wave = Wave::Cycle((0..64).map(|i| if i < 32 { 1.0 } else { -1.0 }).collect());
     }
     v.leakage[20] = 0.1;
     v.sample_click = 1.0;

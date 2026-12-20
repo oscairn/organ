@@ -158,8 +158,8 @@ fn a_wheel_that_changes_between_a_sine_and_a_table_keeps_its_phase() {
     // switch between the two keeps the output continuous: the step is no
     // larger than the signal's own.
     let mut table = Voicing::default();
-    for w in 0..60 {
-        table.wave[w] = Wave::Cycle(
+    for wave in &mut table.wave[..60] {
+        *wave = Wave::Cycle(
             (0..256)
                 .map(|i| (2.0 * std::f32::consts::PI * i as f32 / 256.0).sin())
                 .collect(),

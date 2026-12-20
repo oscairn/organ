@@ -512,12 +512,28 @@ impl VoicingSwap {
         }
     }
 
-    /// Audio thread: when an engine is ready, take its voicing into `engine`.
-    /// One atomic load when there is none.
+    /// Main thread: drop an old voicing the audio thread has already taken,
+    /// leaving a pending (`SWAP_READY`) voicing alone.
+    pub fn reclaim(&self) {
+        if self
+            .state
+            .compare_exchange(SWAP_TAKEN, SWAP_EMPTY, Ordering::Acquire, Ordering::Relaxed)
+            .is_ok()
+        {
+            let old = self.slot.swap(std::ptr::null_mut(), Ordering::Relaxed);
+            if !old.is_null() {
+                drop(unsafe { Box::from_raw(old) });
+            }
+        }
+    }
+
+    /// Audio thread: when an engine is ready, take its voicing into `engine`
+    /// and return `true` so the caller can ask the main thread to reclaim the
+    /// retired engine. One atomic load when there is none.
     #[inline]
-    pub fn take_into(&self, engine: &mut Engine) {
+    pub fn take_into(&self, engine: &mut Engine) -> bool {
         if self.state.load(Ordering::Relaxed) != SWAP_READY {
-            return;
+            return false;
         }
         if self
             .state
@@ -533,7 +549,9 @@ impl VoicingSwap {
             let prepared = unsafe { &mut *self.slot.load(Ordering::Relaxed) };
             engine.take_voicing(prepared);
             self.state.store(SWAP_TAKEN, Ordering::Release);
+            return true;
         }
+        false
     }
 }
 

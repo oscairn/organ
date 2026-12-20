@@ -1,10 +1,15 @@
 # Parameters
 
-The organ (`org.oscairn.organ`) has 25 CLAP parameters. This file lists every
+The organ (`org.oscairn.organ`) has 24 CLAP parameters. This file lists every
 one. The table is checked against the code by `tests/docs.rs`: the ids, names,
 minimums, maximums, defaults, stepped flags and layout pages must match
 `src/params.rs` (`INFO`) and `Layouts/organ.json` and `Layouts/organ-compact.json`.
 The "Unit / value labels" and "What it does" columns are not checked by a test.
+
+The tonewheel voicing model is not a CLAP parameter: it is chosen through the
+host-drawn `item-picker` element (`id: "voicing"`, type
+`org.oscairn.organ.voicing`) via `oscairn.item-choice/draft-1`
+([models.md](models.md#selecting)).
 
 A parameter's id is its index in `INFO` and never moves: host automation and
 saved states point at it. New parameters go at the end.
@@ -20,18 +25,19 @@ saved states point at it. New parameters go at the end.
   700000, Robbing Depth -9 dB is `(-9_000_000i32) as u32`). Every write goes
   through `clamp_raw`, which clamps to the range and rounds a stepped value, so
   a value outside the table cannot reach the engine.
-- The saved state is `ORG1`, a version, one `u32` per parameter and the
-  voicing model's id (`src/state.rs`). The current version is 8. A state from
-  version 1 to 7 has fewer parameters and no model; the parameters it lacks load
-  at their defaults below and it plays the built-in model. A state with any other
-  version, a bad magic or a bad id fails to load. Loading a state keeps its
-  values: the saved model gives the defaults, not the values.
+- The saved state is `ORG1`, a version, one `u32` per parameter (versions 8 and
+  9 reserve a 25th word for the retired Tonewheel Model parameter), the voicing
+  model's id and (from version 9) its SHA-256 (`src/state.rs`). The current
+  version is 9. A state from version 1 to 7 has fewer parameters and no model;
+  the parameters it lacks load at their defaults below and it plays the built-in
+  model. A state with any other version, a bad magic or a bad id or hash fails
+  to load. Loading a state keeps its values: the saved model gives the defaults,
+  not the values.
 - Value text: `value_to_text` and `text_to_value` use the labels in the table for
   the choice parameters (text is matched without regard to case), `70%` for
   Volume, `Off`, `V1`..`V3`, `C1`..`C3` and `Pitch` for Vibrato/Chorus, and
-  `-9.0 dB` for the two dB parameters, and the model's name for Tonewheel Model
-  (its name or its id is matched as text). A drawbar, Percussion and Key Click
-  show the plain number.
+  `-9.0 dB` for the two dB parameters. A drawbar, Percussion and Key Click show
+  the plain number.
 
 ## Layout pages
 
@@ -79,7 +85,6 @@ has. See [models.md](models.md).
 | 21 | Robbing Depth | -12 | 0 | -9 | no | dB, shown as `-9.0 dB` | percussion | Yes (`robbing_depth_db`) | Loudness robbing: the output gain falls as more keys are held. The curve is setBfree's key compression (0 dB at 0-1 keys, -1.16 dB at 2, about -5 dB at 10, then linear to -9 dB at 127); this parameter scales the whole curve by depth / -9, so -9 is the curve as setBfree has it, -12 is a third deeper and 0 is off. Tonewheel only. A state from before this parameter existed loads at -9. |
 | 22 | Percussion 1' Cancel | 0 | 1 | 1 | yes | 0 `Off`, 1 `On` | percussion | Yes (`perc_cancel_1ft`) | With On, the 1' drawbar is silent on every key while Percussion is on, as on a B-3. With Off it sounds. A state from before this parameter existed loads On. |
 | 23 | Percussion Drawbar Drop | -6 | 0 | -3 | no | dB, shown as `-3.0 dB` | percussion | Yes (`perc_normal_drawbar_drop_db`) | How far every drawbar drops while Percussion is on at level `Normal`, in dB. Percussion's own level is untouched; at `Soft` the drawbars are not lowered. 0 is no drop. A state from before this parameter existed loads at -3. |
-| 24 | Tonewheel Model | 0 | 63 | 0 | yes | the model's name; 0 is `Oscairn`, the built-in model | voicing | No | The voicing model the tonewheel generator plays ([models.md](models.md)): an index into the models this instance lists, the built-in one first. The host sees a maximum of the instance's model count less one (63 is the most, `MAX_MODELS`). Choosing one loads it on the main thread and swaps it into the engine while keys sound; Out of Range, Robbing Depth, Percussion 1' Cancel and Percussion Drawbar Drop are set to the model's values and take them as their defaults. The index depends on what is installed, so a saved state stores the model's id, not the index. Shown for the tonewheel generator. |
 
 ## Parameters that have a model field
 
@@ -93,10 +98,10 @@ Four parameters take their default from the loaded voicing model
 | Percussion 1' Cancel (22) | `perc_cancel_1ft` |
 | Percussion Drawbar Drop (23) | `perc_normal_drawbar_drop_db` |
 
-When a model is chosen (Tonewheel Model), these four are set to the model's
-values, their defaults become the model's, and the plugin asks the host to read
-the parameters' info and values again (`CLAP_PARAM_RESCAN_INFO |
-CLAP_PARAM_RESCAN_VALUES`). When a state is loaded, its values stay and only the
+When a model is chosen via the host's picker (`oscairn.item-choice/draft-1`),
+these four are set to the model's values, their defaults become the model's,
+and the plugin asks the host to read the parameters' info and values again
+(`CLAP_PARAM_RESCAN_INFO | CLAP_PARAM_RESCAN_VALUES`). When a state is loaded, its values stay and only the
 defaults move to its model's. The engine reads the parameters, never the model
 fields, so an edited value is what plays. Key Click (17) has no model field for
 its level; the model scales the click with `noise_click`.

@@ -218,7 +218,8 @@
             "image",
             "view",
             "table",
-            "detail"
+            "detail",
+            "item-picker"
           ]
         },
         "label": {
@@ -226,6 +227,38 @@
         },
         "id": {
           "type": "string"
+        },
+        "type": {
+          "type": "string"
+        },
+        "none": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "maxVersion": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "filter": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "field",
+            "param"
+          ],
+          "properties": {
+            "field": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32
+            },
+            "param": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            }
+          }
         },
         "text": {
           "type": "string"

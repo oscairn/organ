@@ -1,7 +1,7 @@
 //! Saved state compatibility tests: every `.state` file under `tests/states/`
 //! must open cleanly through the CLAP plugin and render finite, non-silent audio.
 
-use std::ffi::{c_char, c_void, CStr, CString};
+use std::ffi::{c_char, c_void, CStr};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -23,45 +23,81 @@ use oscairn_organ::params::*;
 const SR: f64 = 48_000.0;
 const BLOCK: usize = 128;
 
+/// `oscairn.assets/draft-5` (oscairn-clap `assets.h`): the members the organ calls.
+#[repr(C)]
+struct OscairnItem {
+    type_: [c_char; 129],
+    id: [c_char; 65],
+    name: [c_char; 257],
+    sha256: [c_char; 65],
+    library: [c_char; 65],
+    path: [c_char; 1024],
+    version: u32,
+}
+
 #[repr(C)]
 struct OscairnHostAssets {
     resolve: *const c_void,
-    library_root: Option<unsafe extern "C" fn(*const c_void, *const c_char, *const c_char, *mut c_char, u32) -> bool>,
+    library_root: *const c_void,
+    create: *const c_void,
+    resolve_sample: *const c_void,
+    item_count: Option<unsafe extern "C" fn(*const clap_host, *const c_char, u32) -> u32>,
+    item_get: Option<unsafe extern "C" fn(*const clap_host, u32, *mut OscairnItem) -> bool>,
 }
 unsafe impl Sync for OscairnHostAssets {}
 
-unsafe extern "C" fn assets_library_root(
-    _host: *const c_void,
-    id: *const c_char,
-    _min_version: *const c_char,
-    out: *mut c_char,
-    cap: u32,
-) -> bool {
-    if id.is_null() || out.is_null() || cap == 0 {
-        return false;
+/// The voicing items of this repository's part folders, as a host lists them:
+/// (id, name, path), in folder order.
+fn repo_items() -> Vec<(String, String, String)> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut out = Vec::new();
+    for part in ["Voicings", "Models/hammond", "Models/roland"] {
+        let mut dirs: Vec<_> = fs::read_dir(root.join(part)).unwrap().map(|e| e.unwrap().path()).collect();
+        dirs.sort();
+        for dir in dirs {
+            let doc = dir.join("voicing.json");
+            let json: serde_json::Value = serde_json::from_str(&fs::read_to_string(&doc).unwrap()).unwrap();
+            let info = &json["info"];
+            out.push((info["id"].as_str().unwrap().to_string(), info["name"].as_str().unwrap().to_string(), doc.to_str().unwrap().to_string()));
+        }
     }
-    let id = unsafe { CStr::from_ptr(id) };
-    if id != c"org.oscairn.organ.voicings" {
-        return false;
+    out
+}
+
+unsafe extern "C" fn assets_item_count(_host: *const clap_host, ty: *const c_char, _max_version: u32) -> u32 {
+    if unsafe { CStr::from_ptr(ty) } != c"org.oscairn.organ.voicing" {
+        return 0;
     }
-    let root = CString::new(env!("CARGO_MANIFEST_DIR")).unwrap();
-    let bytes = root.as_bytes_with_nul();
-    if bytes.len() > cap as usize {
-        return false;
-    }
-    unsafe {
-        std::ptr::copy_nonoverlapping(bytes.as_ptr() as *const c_char, out, bytes.len());
-    }
+    repo_items().len() as u32
+}
+
+unsafe extern "C" fn assets_item_get(_host: *const clap_host, index: u32, out: *mut OscairnItem) -> bool {
+    let Some((id, name, path)) = repo_items().into_iter().nth(index as usize) else { return false };
+    let put = |field: &mut [c_char], text: &str| {
+        for (o, b) in field.iter_mut().zip(text.bytes().chain([0])) {
+            *o = b as c_char;
+        }
+    };
+    let out = unsafe { &mut *out };
+    put(&mut out.id, &id);
+    put(&mut out.name, &name);
+    put(&mut out.path, &path);
+    put(&mut out.sha256, &format!("{:064x}", id.len()));
+    out.version = 1;
     true
 }
 
 static HOST_ASSETS: OscairnHostAssets = OscairnHostAssets {
     resolve: std::ptr::null(),
-    library_root: Some(assets_library_root),
+    library_root: std::ptr::null(),
+    create: std::ptr::null(),
+    resolve_sample: std::ptr::null(),
+    item_count: Some(assets_item_count),
+    item_get: Some(assets_item_get),
 };
 
 unsafe extern "C" fn host_get_extension(_host: *const clap_host, ext_id: *const c_char) -> *const c_void {
-    if !ext_id.is_null() && unsafe { CStr::from_ptr(ext_id) } == c"oscairn.assets/draft-4" {
+    if !ext_id.is_null() && unsafe { CStr::from_ptr(ext_id) } == c"oscairn.assets/draft-5" {
         return &HOST_ASSETS as *const OscairnHostAssets as *const c_void;
     }
     std::ptr::null()
@@ -283,7 +319,16 @@ fn verify_state(path: &Path, host: *const clap_host, expect_roundtrip: bool) {
     let saved = inst.save_state();
     assert!(!saved.is_empty(), "{}: state.save returned empty", path.display());
     if expect_roundtrip {
-        assert_eq!(saved, bytes, "{}: state did not round-trip identically", path.display());
+        // A 0.1.x state is written with the older layout: the new one keeps its
+        // parameters, and what it saves loads and saves again as it is.
+        assert_eq!(saved[..4], bytes[..4], "{}: magic", path.display());
+        // The model parameter is a position in the list, which the id (not the position) decides.
+        let params = |b: &[u8]| (0..PARAM_COUNT).filter(|&i| i != TONEWHEEL_MODEL).map(|i| b[8 + 4 * i..12 + 4 * i].to_vec()).collect::<Vec<_>>();
+        assert_eq!(params(&saved), params(&bytes), "{}: parameters", path.display());
+        let again = Instance::new(host);
+        assert!(again.load_state(&saved), "{}: the saved state does not load", path.display());
+        again.on_main_thread();
+        assert_eq!(again.save_state(), saved, "{}: state did not round-trip identically", path.display());
     }
 
     let mut peak = 0.0f32;

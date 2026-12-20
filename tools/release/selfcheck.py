@@ -9,10 +9,9 @@ required fields, no unknown fields, the constants, enums, patterns and array
 bounds (retranscribed from oscairn/packages schemas/plugin-release.schema.json at
 PR #18 head), the schema's rule that a macOS build is a Mach-O file and not a zip,
 and that every builds/licenseFiles sha256 and size match the actual files in <distdir>.
-With ASSET_PARTS in release.conf it also checks each format 4 assets part (check_asset_parts):
-the manifest's `assets` and `plugins[0].assets` agree with release.conf and the zip files in
-<distdir>, each zip holds clean, safe entries matching its repository folder, every voicing model
-passes voicing-check, and the version is one the plugin accepts.
+With LIBRARY_PARTS in release.conf it also checks each required library part (check_library_parts):
+the manifest's `libraries` agree with release.conf and the zip files in <distdir>, each zip holds
+clean, safe entries matching its repository folder, and every voicing item passes voicing-check.
 
 Known deviation: the schema requires source.tag == "v" + package.version, but every
 plugin repo tags oscairn-vX.Y.Z (upstream v* tags exist in forks), so TAG_PATTERN
@@ -29,7 +28,7 @@ import unicodedata
 import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from release_conf import REPO, asset_parts, conf, sha256
+from release_conf import REPO, library_parts, conf, sha256
 
 ID = r'^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)+$'
 SEMVER = r'^[0-9]+\.[0-9]+\.[0-9]+$'
@@ -42,7 +41,7 @@ OBJECTS = {
          {'format': ('^oscairn\\.plugin-release$', None), 'version': (None, None),
           'package': (None, None), 'plugins': (None, None), 'builds': (None, None),
           'source': (None, None), 'dependencies': (None, None), 'assets': (None, None),
-          'layouts': (None, None),
+          'layouts': (None, None), 'libraries': (None, None),
           'license': (r'^[A-Za-z0-9.+() -]{1,256}$', None),
           'licenseFiles': (None, None),
           'clap': (SEMVER, None), 'oscairnClap': (r'^[0-9a-f]{7,40}$', None)}),
@@ -68,13 +67,13 @@ OBJECTS = {
                       'sha256': (r'^[0-9a-f]{64}$', None)}),
 }
 ARRAY_BOUNDS = {'plugins': (1, 64), 'builds': (1, 8), 'licenseFiles': (1, 64),
-                'assetPart': (0, 64), 'assetRef': (0, 64)}
+                'libraryPart': (0, 64), 'assetRef': (0, 64)}
 # (parent schema name, field) -> element schema name for array fields
 ARRAY_ITEMS = {
     ('', 'plugins'): 'plugins',
     ('', 'builds'): 'builds',
     ('', 'licenseFiles'): 'licenseFiles',
-    ('', 'assets'): 'assetPart',
+    ('', 'libraries'): 'libraryPart',
     ('plugins', 'assets'): 'assetRef',
     ('dependencies', 'assets'): 'assetRef',
 }
@@ -86,8 +85,9 @@ OBJECTS['layouts'] = (['file', 'sha256', 'size'],
                        'size': (None, None)})
 OBJECTS['dependencies'] = ([], {'assets': (None, None)})
 OBJECTS['assetRef'] = (['id', 'version'], {'id': (ID, 128), 'version': (r'^[0-9][A-Za-z0-9.+_-]{0,63}$', None)})
-# RFC 0050 format 4 assets part: a zip of the library's tree shipped as a release file.
-OBJECTS['assetPart'] = (['id', 'version', 'name', 'file', 'sha256', 'size'],
+# RFC 0050 format 4 library part: a zip of the library's tree shipped as a release file. The packages
+# schema has no `libraries` list yet (it has `assets`, `examples` and `init`): this is the proposed one.
+OBJECTS['libraryPart'] = (['id', 'version', 'name', 'file', 'sha256', 'size'],
                         {'id': (ID, 128), 'version': (r'^[0-9][A-Za-z0-9.+_-]{0,63}$', None),
                          'name': (r'^.', 128),
                          'file': (r'^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$', None), 'sha256': (r'^[0-9a-f]{64}$', None),
@@ -190,57 +190,48 @@ def sha256_bytes(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def check_asset_parts(dist, manifest, bad):
-    """Format 4 assets parts against release.conf, the manifest and the repository folders."""
-    parts = asset_parts(conf())
-    rows = manifest.get('assets')
-    plugin_assets = (manifest.get('plugins') or [{}])[0].get('assets', [])
+def check_library_parts(dist, manifest, bad):
+    """Required library parts against release.conf, the manifest and the repository folders."""
+    parts = library_parts(conf())
+    rows = manifest.get('libraries')
     if not parts:
         if rows is not None:
-            bad('assets: the manifest has assets, release.conf has no ASSET_PARTS')
+            bad('libraries: the manifest has libraries, release.conf has no LIBRARY_PARTS')
         return
     if not rows:
-        return bad('assets: release.conf has ASSET_PARTS and the manifest has no assets')
+        return bad('libraries: release.conf has LIBRARY_PARTS and the manifest has no libraries')
     if len(rows) != len(parts):
-        bad(f'assets: manifest lists {len(rows)} part(s), release.conf has {len(parts)}')
-    clap_src = open(os.path.join(REPO, 'src', 'clap.rs'), encoding='utf-8').read()
+        bad(f'libraries: manifest lists {len(rows)} part(s), release.conf has {len(parts)}')
     by_id = {r.get('id'): r for r in rows if isinstance(r, dict)}
     for part in parts:
         row = by_id.get(part['id'])
         if row is None:
-            bad(f"assets: {part['id']} missing from manifest")
+            bad(f"libraries: {part['id']} missing from manifest")
             continue
         for key in ('id', 'version', 'name', 'file'):
             if row.get(key) != part[key]:
-                bad(f"assets[{part['id']}]: {key} is {row.get(key)!r}, release.conf says {part[key]!r}")
-        if {'id': part['id'], 'version': part['version']} not in plugin_assets:
-            bad(f"plugins[0].assets does not name {part['id']} {part['version']}")
+                bad(f"libraries[{part['id']}]: {key} is {row.get(key)!r}, release.conf says {part[key]!r}")
         path = os.path.join(dist, part['file'])
         if not os.path.isfile(path):
-            bad(f"assets[{part['id']}]: {part['file']} not in {dist}")
+            bad(f"libraries[{part['id']}]: {part['file']} not in {dist}")
             continue
         if sha256(path) != row.get('sha256') or os.path.getsize(path) != row.get('size'):
-            bad(f"assets[{part['id']}]: {part['file']}: sha256 or size mismatch")
-        asks = re.search(r'\(c"' + re.escape(part['id']) + r'", c"([0-9.]*)"\)', clap_src)
-        if not asks:
-            bad(f"assets[{part['id']}]: src/clap.rs does not ask for {part['id']}")
-        elif asks.group(1) and dotted(asks.group(1)) > dotted(part['version']):
-            bad(f"assets[{part['id']}]: the plugin asks for {part['id']} {asks.group(1)} or later, this is {part['version']}")
+            bad(f"libraries[{part['id']}]: {part['file']}: sha256 or size mismatch")
         try:
             z = zipfile.ZipFile(path)
         except zipfile.BadZipFile as e:
-            bad(f"assets[{part['id']}]: {part['file']} is not a zip archive: {e}")
+            bad(f"libraries[{part['id']}]: {part['file']} is not a zip archive: {e}")
             continue
         with z:
             names = z.namelist()
             if not names:
-                bad(f"assets[{part['id']}]: {part['file']} is empty")
+                bad(f"libraries[{part['id']}]: {part['file']} is empty")
                 continue
             if len(names) != len(set(names)) or len({n.lower() for n in names}) != len(names):
-                bad(f"assets[{part['id']}]: an entry twice, or two differing only in case")
+                bad(f"libraries[{part['id']}]: an entry twice, or two differing only in case")
             for n in names:
                 if n.startswith('/') or '..' in n.split('/') or '\\' in n or any(seg.startswith('.') for seg in n.split('/')):
-                    bad(f"assets[{part['id']}]: unsafe entry name {n!r}")
+                    bad(f"libraries[{part['id']}]: unsafe entry name {n!r}")
             data = {n: z.read(n) for n in names}
             folder = part['folder']
             repo = {}
@@ -253,20 +244,20 @@ def check_asset_parts(dist, manifest, bad):
                     rel = os.path.relpath(full, REPO).replace(os.sep, '/')
                     repo[rel] = open(full, 'rb').read()
             if data != repo:
-                bad(f"assets[{part['id']}]: archive entries do not match {folder}/ of this commit")
+                bad(f"libraries[{part['id']}]: archive entries do not match {folder}/ of this commit")
             if folder == 'Voicings':
-                if not all(re.fullmatch(r'Voicings/[^/]+\.json', n) for n in data):
-                    bad(f"assets[{part['id']}]: archive holds something other than Voicings/*.json")
+                if not all(re.fullmatch(r'Voicings/[^/]+\.ovoicing/voicing\.json', n) for n in data):
+                    bad(f"libraries[{part['id']}]: archive holds something other than Voicings/<name>.ovoicing/voicing.json")
                 with tempfile.TemporaryDirectory() as temp:
                     files = []
-                    for p, b in sorted(data.items()):
-                        files.append(os.path.join(temp, os.path.basename(p)))
+                    for i, (p, b) in enumerate(sorted(data.items())):
+                        files.append(os.path.join(temp, f'{i}.json'))
                         with open(files[-1], 'wb') as f:
                             f.write(b)
                     check = subprocess.run(['cargo', 'run', '--quiet', '--locked', '--release', '--bin', 'voicing-check', '--'] + files,
                                            cwd=REPO, capture_output=True, text=True)
                     if check.returncode != 0:
-                        bad(f"assets[{part['id']}]: voicing-check refuses a model in the archive: " + check.stderr.strip())
+                        bad(f"libraries[{part['id']}]: voicing-check refuses a voicing in the archive: " + check.stderr.strip())
 
 
 def check_layouts(dist, manifest, bad):
@@ -353,7 +344,7 @@ def main():
     check_object('', manifest, 'manifest', problems.append)
     check_claims(manifest, problems.append)
     check_files(dist, manifest, problems.append)
-    check_asset_parts(dist, manifest, problems.append)
+    check_library_parts(dist, manifest, problems.append)
     check_layouts(dist, manifest, problems.append)
     if problems:
         for p in problems:

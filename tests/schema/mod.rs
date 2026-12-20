@@ -45,6 +45,12 @@ pub fn validate(root: &Value, schema: &Value, node: &Value, path: &str, out: &mu
                 return;
             }
         }
+        Some("null") => {
+            if !node.is_null() {
+                out.push(format!("{path}: expected null, got {node}"));
+                return;
+            }
+        }
         Some("array") => {
             if !node.is_array() {
                 out.push(format!("{path}: expected an array, got {node}"));
@@ -117,6 +123,21 @@ pub fn validate(root: &Value, schema: &Value, node: &Value, path: &str, out: &mu
             }
         }
     }
+    // oneOf: exactly one branch must match. The branches differ at the top
+    // level, so a branch that produces no problem is a match.
+    if let Some(branches) = obj.get("oneOf").and_then(Value::as_array) {
+        let matched = branches
+            .iter()
+            .filter(|branch| {
+                let mut probe = Vec::new();
+                validate(root, branch, node, path, &mut probe);
+                probe.is_empty()
+            })
+            .count();
+        if matched != 1 {
+            out.push(format!("{path}: {matched} oneOf branches match"));
+        }
+    }
     let Some(map) = node.as_object() else { return };
     if let Some(required) = obj.get("required").and_then(Value::as_array) {
         for key in required.iter().filter_map(Value::as_str) {
@@ -136,21 +157,6 @@ pub fn validate(root: &Value, schema: &Value, node: &Value, path: &str, out: &mu
     for (key, sub) in props.into_iter().flatten() {
         if let Some(value) = map.get(key) {
             validate(root, sub, value, &format!("{path}.{key}"), out);
-        }
-    }
-    // oneOf: exactly one branch must match. The branches differ at the top
-    // level, so a branch that produces no problem is a match.
-    if let Some(branches) = obj.get("oneOf").and_then(Value::as_array) {
-        let matched = branches
-            .iter()
-            .filter(|branch| {
-                let mut probe = Vec::new();
-                validate(root, branch, node, path, &mut probe);
-                probe.is_empty()
-            })
-            .count();
-        if matched != 1 {
-            out.push(format!("{path}: {matched} oneOf branches match"));
         }
     }
 }

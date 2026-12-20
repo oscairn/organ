@@ -1,6 +1,6 @@
 //! Check voicing model files the way the organ reads them (docs/models.md).
 //!
-//!     cargo run --release --bin voicing-check -- <file.json>...
+//!     cargo run --release --bin voicing-check -- <voicing.json>...
 //!
 //! Prints each file's id and name, or what is wrong with it; exits non-zero
 //! when any file is refused.
@@ -8,7 +8,7 @@
 fn main() {
     let files: Vec<String> = std::env::args().skip(1).collect();
     if files.is_empty() {
-        eprintln!("usage: voicing-check <file.json>...");
+        eprintln!("usage: voicing-check <voicing.json>...");
         std::process::exit(2);
     }
     let mut refused = false;

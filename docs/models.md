@@ -15,17 +15,22 @@ separate effect and is not covered here; see
 
 ## What a model is
 
-A model is a **data file**, not compiled code: one JSON object of kind
-`org.oscairn.organ/voicing`, format version 1, read by `src/model.rs`.
-`docs/voicing.schema.json` is its schema. The organ ships five, in
-`Voicings/` (below); they are packed as the asset library
-`org.oscairn.organ.voicings` (see [Packaging](#packaging)).
+A model is a **library item**, not compiled code: a folder
+`<Name>.ovoicing` holding one document, `voicing.json`, a JSON object of format
+`org.oscairn.organ.voicing` (which is also the item type's id), version 1,
+read by `src/model.rs`. `docs/voicing.schema.json` is its schema. The organ
+reads only this layout: a flat `.json` file is not a model. The type is
+declared by the required library part `org.oscairn.organ.types`
+(`Types/org.oscairn.organ/voicing.json`), so it is known even when no model
+is installed (oscairn RFC 0052).
 
 The one model in the code is the **built-in** model, `Voicing::default()`,
-id `org.oscairn.organ.default`, name `Default`: what the organ plays with no
-file at all, and the value of every field a file leaves out.
+id `org.oscairn.organ.oscairn`, name `Oscairn`: what the organ plays with no
+model installed, and the value of every field a document leaves out. Its old
+id, `org.oscairn.organ.default`, is an alias: a saved state that names it
+loads the built-in model.
 
-The plugin lists the built-in model and every model file it finds
+The plugin lists the built-in model and every voicing item it finds
 ([Installing](#installing)); the Tonewheel Model parameter chooses one
 ([Selecting](#selecting)).
 
@@ -33,20 +38,25 @@ The plugin lists the built-in model and every model file it finds
 
 ```json
 {
-  "kind": "org.oscairn.organ/voicing",
+  "format": "org.oscairn.organ.voicing",
   "version": 1,
-  "id": "com.example.organ.bright",
-  "name": "Bright"
+  "info": {"id": "com.example.organ.bright", "name": "Bright", "description": "", "tags": [], "color": "", "revision": "", "parent": "", "hash": "", "origin": null}
 }
 ```
 
 That is a whole, valid model: the built-in model under another name. The
 rules, which the reader (`src/model.rs`) and the schema both apply:
 
-- The file is a JSON object of at most 1 MiB (`MAX_FILE_BYTES`).
-- `kind` must be `org.oscairn.organ/voicing` and `version` must be 1; anything
-  else is refused, naming what it found. A file for another plugin's model
-  kind is never read as an organ voicing.
+- The document is a JSON object of at most 1 MiB (`MAX_FILE_BYTES`).
+- `format` must be `org.oscairn.organ.voicing` and `version` must be 1;
+  anything else is refused, naming what it found. A document of another
+  plugin's model type is never read as an organ voicing.
+- `info` is the item's info block, as a Performance's, with every member
+  present (`id`, `name`, `description`, `tags`, `color`, `revision`, `parent`,
+  `hash`, `origin`). A publisher may leave `revision`, `parent` and `hash`
+  empty and `origin` null: the library makes them when it saves or copies the
+  item. Write `"info"` straight after `"version"`, as the library edits it in
+  place.
 - A member the format does not define is refused (`unknown field ...`), as the
   host's own file readers refuse them.
 - Every member is checked for its type, range and length, and an array for
@@ -66,11 +76,9 @@ members or do not refuse the same bad files.
 
 | Member | Type | Required | Range | Meaning |
 | --- | --- | --- | --- | --- |
-| `kind` | const | yes | `"org.oscairn.organ/voicing"` | What the file is. |
+| `format` | const | yes | `"org.oscairn.organ.voicing"` | What the document is. |
 | `version` | const | yes | `1` | The format version. |
-| `id` | string | yes | 1 to 128 characters: letters, digits, `.`, `-`, `_` | The model's identity, reverse-DNS style. Saved states name the model by it, so it must not change once a model is shared. |
-| `name` | string | yes | 1 to 64 characters, no control characters | What the plugin shows for the model. |
-| `notes` | string | no | 1 to 4096 characters | Free text for where the values come from. The engine does not read it. |
+| `info` | object | yes | every member required: `id` (1 to 64 characters: letters, digits, `.`, `-`, `_`), `name` (1 to 256 bytes, no control characters), `description` (at most 4096 bytes), `tags` (at most 32, each 1 to 64 bytes), `color` (`#rrggbb` or empty), `revision`, `parent`, `hash` (text, empty allowed), `origin` (null or an object) | The item's identity and name. Saved states name the model by `info.id`, so it must not change once a model is shared. `name` is what the plugin shows; `description` is free text for where the values come from, which the engine does not read. |
 | `wheel_level` | array | no | 91 numbers, 0 to 4 | `Voicing.wheel_level`, wheels 1 to 91. |
 | `leakage` | array | no | 91 numbers, 0 to 1 | `Voicing.leakage`. |
 | `key_taper` | array | no | 61 numbers, 0 to 4 | `Voicing.key_taper`, keys C2 to C7. |
@@ -146,21 +154,32 @@ footages 16', 8', 4' and 2', in that order.
 
 ## The shipped models
 
-Each file states only what its sources give; everything else is the built-in
-model's. The sources are in each file's `notes`. `src/tonegen.c` and
+`Voicing::default()` is not setBfree's voicing: setBfree sets
+`compartment_crosstalk` 0.01 and a percussion drawbar drop of -4.3631697 dB, the
+built-in model 0 and -3 dB. So setBfree stays an item, and the organ's package
+ships it.
+
+**Maker voicings are published as separate packages**, not as parts of the
+organ's package. The Hammond (B-3, C-3, XK/SK) and Roland (VTW) voicings are
+kept in this repository in the same item layout, under `Models/hammond/` and
+`Models/roland/`, and `tests/models.rs` reads every one of them, so they stay
+valid; the organ's release (`tools/release/release.conf`) does not include them.
+
+Each document states only what its sources give; everything else is the
+built-in model's. The sources are in each document's `info.description`. `src/tonegen.c` and
 `src/tonegen.h` are setBfree's; the Hammond figures come from the Hammond
 XK-2 and XK-5 manuals, and the Roland VTW figures from measurements of the voice.
 `tests/models.rs`
 checks every number below against its source.
 
-| File | Id | Name | Members it sets | Source |
+| Document | Id | Name | Members it sets | Source |
 | --- | --- | --- | --- | --- |
-| (built in) | `org.oscairn.organ.default` | Default | none: every field's default above | Sine wheels, no leakage, a flat taper and a flat level are placeholders (TODO(historical) in `src/voicing.rs`): no sourced values were found. The three parameter defaults are sourced in the field table. |
-| `Voicings/hammond-b3.json` | `org.oscairn.organ.hammond-b3` | Hammond B-3 | `key_taper`: setBfree's 8' bus column, -7 dB below key 17, -3.5 dB below 22, 0 dB below 37, +3.5 dB below 49, +7 dB from 49; `compartment_crosstalk` 0.01; `perc_cancel_1ft` true; `perc_normal_drawbar_drop_db` -3; `robbing_depth_db` -9 | Taper `src/tonegen.c:565-577`, its dB values `:132-137` (setBfree tapers per key and bus; the engine has one gain per key, so the 8' column is used); crosstalk `src/tonegen.c:311`; cancel and drop: Hammond XK-2 manual pp.31-32, which describes the original organs (`robbing-and-perc-cancel.md:34, 39`); robbing: no measurement of a B-3 exists, setBfree's table (`src/tonegen.c:1871-1916`) is the only figure (`robbing-and-perc-cancel.md:15, 21`). |
-| `Voicings/hammond-c3.json` | `org.oscairn.organ.hammond-c3` | Hammond C-3 | the same as the B-3 | No source names a difference the engine can express; Hammond's manuals name them together (`robbing-and-perc-cancel.md:34`). |
-| `Voicings/setbfree.json` | `org.oscairn.organ.setbfree` | setBfree | `perc_cancel_1ft` true, `perc_normal_drawbar_drop_db` 20 log10(0.60512) = -4.3631697, `robbing_depth_db` -9, `compartment_crosstalk` 0.01 | `percTriggerBus` `src/tonegen.c:279`, cancel `:1601-1617`; `percDrawbarNormalGain` `:297`, applied `:3589`; `KEYCOMPRESSION` `src/tonegen.h:223`, table `src/tonegen.c:1871-1916`; crosstalk `:311`. Click, wheel level, leakage, waveform and taper stay built in: setBfree's click is a burst length, not a level. |
-| `Voicings/hammond-xk.json` | `org.oscairn.organ.hammond-xk` | Hammond XK/SK | `perc_cancel_1ft` true, `perc_normal_drawbar_drop_db` -3, `robbing_depth_db` 0 | Cancel `robbing-and-perc-cancel.md:34, 48`; Percussion Drawbar Level -3 dB or 0 dB, so -3 (`:39, 48`); no robbing found (`:25`); Leakage Level defaults to Off (`hammond-dsp-progress.md:808`). |
-| `Voicings/roland-vtw.json` | `org.oscairn.organ.roland-vtw` | Roland VTW | `wheel_level`: the VK7Wheel set, 0.00 dB for wheels 1-12 and -4.15 dB for wheels 13-91; `drawbar_law`: the drawbar law D (0, 3, 6, 12, 21, 38, 63, 89, 127 of 127); `perc_cancel_1ft` false, `perc_normal_drawbar_drop_db` -5.36; `foldback_db_per_octave` -3.0103 | From measurements of the Roland VTW voice: the VK7Wheel set's per-wheel record levels; the drawbar law D (0, 3, 6, 12, 21, 38, 63, 89, 127 of 127), which the file's `drawbar_law` sets; each foldback octave -3 dB, which the file's `foldback_db_per_octave` sets; the 1' bar is never switched, so there is no 1' cancel; with percussion normal the other bars drop by 20 log10(34/63) = -5.36 dB against percussion off at the initial percussion level (the high-wheel end of a per-wheel drop that reaches -7.7 dB at the low wheels). Percussion sounds on the 4' or 2 2/3' wheel, as the engine's. Not expressible in the format, so the built-in values stay for them (the file's `notes` lists them): the per-key-and-bar powers that sum per wheel, the per-wheel fineTune, the three leakage voices, the key click law, the per-wheel drop and the percussion envelope. The Roland wheel waveforms are not available, so the model uses the engine's own wheel waveforms (sine). |
+| (built in) | `org.oscairn.organ.oscairn` | Oscairn | none: every field's default above | Sine wheels, no leakage, a flat taper and a flat level are placeholders (TODO(historical) in `src/voicing.rs`): no sourced values were found. The three parameter defaults are sourced in the field table. |
+| `Models/hammond/Hammond B-3.ovoicing/voicing.json` | `org.oscairn.organ.hammond-b3` | Hammond B-3 | `key_taper`: setBfree's 8' bus column, -7 dB below key 17, -3.5 dB below 22, 0 dB below 37, +3.5 dB below 49, +7 dB from 49; `compartment_crosstalk` 0.01; `perc_cancel_1ft` true; `perc_normal_drawbar_drop_db` -3; `robbing_depth_db` -9 | Taper `src/tonegen.c:565-577`, its dB values `:132-137` (setBfree tapers per key and bus; the engine has one gain per key, so the 8' column is used); crosstalk `src/tonegen.c:311`; cancel and drop: Hammond XK-2 manual pp.31-32, which describes the original organs (`robbing-and-perc-cancel.md:34, 39`); robbing: no measurement of a B-3 exists, setBfree's table (`src/tonegen.c:1871-1916`) is the only figure (`robbing-and-perc-cancel.md:15, 21`). |
+| `Models/hammond/Hammond C-3.ovoicing/voicing.json` | `org.oscairn.organ.hammond-c3` | Hammond C-3 | the same as the B-3 | No source names a difference the engine can express; Hammond's manuals name them together (`robbing-and-perc-cancel.md:34`). |
+| `Voicings/setBfree.ovoicing/voicing.json` | `org.oscairn.organ.setbfree` | setBfree | `perc_cancel_1ft` true, `perc_normal_drawbar_drop_db` 20 log10(0.60512) = -4.3631697, `robbing_depth_db` -9, `compartment_crosstalk` 0.01 | `percTriggerBus` `src/tonegen.c:279`, cancel `:1601-1617`; `percDrawbarNormalGain` `:297`, applied `:3589`; `KEYCOMPRESSION` `src/tonegen.h:223`, table `src/tonegen.c:1871-1916`; crosstalk `:311`. Click, wheel level, leakage, waveform and taper stay built in: setBfree's click is a burst length, not a level. |
+| `Models/hammond/Hammond XK-SK.ovoicing/voicing.json` | `org.oscairn.organ.hammond-xk` | Hammond XK/SK | `perc_cancel_1ft` true, `perc_normal_drawbar_drop_db` -3, `robbing_depth_db` 0 | Cancel `robbing-and-perc-cancel.md:34, 48`; Percussion Drawbar Level -3 dB or 0 dB, so -3 (`:39, 48`); no robbing found (`:25`); Leakage Level defaults to Off (`hammond-dsp-progress.md:808`). |
+| `Models/roland/Roland VTW.ovoicing/voicing.json` | `org.oscairn.organ.roland-vtw` | Roland VTW | `wheel_level`: the VK7Wheel set, 0.00 dB for wheels 1-12 and -4.15 dB for wheels 13-91; `drawbar_law`: the drawbar law D (0, 3, 6, 12, 21, 38, 63, 89, 127 of 127); `perc_cancel_1ft` false, `perc_normal_drawbar_drop_db` -5.36; `foldback_db_per_octave` -3.0103 | From measurements of the Roland VTW voice: the VK7Wheel set's per-wheel record levels; the drawbar law D (0, 3, 6, 12, 21, 38, 63, 89, 127 of 127), which the file's `drawbar_law` sets; each foldback octave -3 dB, which the file's `foldback_db_per_octave` sets; the 1' bar is never switched, so there is no 1' cancel; with percussion normal the other bars drop by 20 log10(34/63) = -5.36 dB against percussion off at the initial percussion level (the high-wheel end of a per-wheel drop that reaches -7.7 dB at the low wheels). Percussion sounds on the 4' or 2 2/3' wheel, as the engine's. Not expressible in the format, so the built-in values stay for them (the document's description lists them): the per-key-and-bar powers that sum per wheel, the per-wheel fineTune, the three leakage voices, the key click law, the per-wheel drop and the percussion envelope. The Roland wheel waveforms are not available, so the model uses the engine's own wheel waveforms (sine). |
 | `ComboVoicing::vox_continental()` | (in every model) | | level 0.35, 1.0, 0.5, 0.25; pulse 0.5, 0.25, 0.5, 0.25; filter `FLUTE`; output 0.275 | In the style of a Vox Continental from public descriptions; a starting point, not a measurement. |
 | `ComboVoicing::farfisa_compact()` | (in every model) | | level 0.8, 1.0, 0.9, 0.7; pulse 0.5 all; filter `STRINGS`; output 0.132 | In the style of a Farfisa Compact from public descriptions; a starting point, not a measurement. |
 
@@ -178,11 +197,9 @@ block with the organ's reader, so it stays valid).
 
 ```json
 {
-  "kind": "org.oscairn.organ/voicing",
+  "format": "org.oscairn.organ.voicing",
   "version": 1,
-  "id": "com.example.organ.worked-example",
-  "name": "Worked example",
-  "notes": "Illustrative values only: quieter top wheels, a trace of leakage, a flat taper, two low wheels on a table.",
+  "info": {"id": "com.example.organ.worked-example", "name": "Worked example", "description": "Illustrative values only: quieter top wheels, a trace of leakage, a flat taper, two low wheels on a table.", "tags": [], "color": "", "revision": "", "parent": "", "hash": "", "origin": null},
   "wheel_level": [
     1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0,
     1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0,
@@ -238,13 +255,14 @@ it per wheel at `activate`.
 
 ## Making your own model
 
-1. Copy a shipped file or the example above and give it your own `id` (a
+1. Make a folder `<Name>.ovoicing` holding a `voicing.json`: copy a shipped
+   document or the example above and give it your own `info.id` (a
    reverse-DNS name you control, such as `com.example.organ.mine`) and
-   `name`. The id is how a saved state finds the model again, so keep it once
-   the model is in use.
+   `info.name`. The id is how a saved state finds the model again, so keep it
+   once the model is in use.
 2. Change the members whose values you have a source for, and say where each
-   comes from in `notes`, as the shipped files do. Leave out what you have no
-   value for: it stays the built-in model's.
+   comes from in `info.description`, as the shipped documents do. Leave out
+   what you have no value for: it stays the built-in model's.
 3. A table is in its native order: `wheel_level`, `leakage` and `wave` by
    wheel 1 to 91 (C1 to F#8), `key_taper` by key C2 to C7. Gains are linear
    multipliers, not dB.
@@ -252,85 +270,72 @@ it per wheel at `activate`.
 ## Validating
 
 ```sh
-cargo run --release --bin voicing-check -- my-organ.json
+cargo run --release --bin voicing-check -- "My Organ.ovoicing/voicing.json"
 ```
 
-prints `my-organ.json: ok, <id> "<name>"`, or `refused:` and what is wrong,
-with the same reader the plugin uses, and exits non-zero when a file is
-refused. Any JSON Schema 2020-12 validator can also check a file against
-`docs/voicing.schema.json`; the reader is the reference (the schema cannot
-say that a wheel is listed once in `wave`).
+prints `<path>: ok, <id> "<name>"`, or `refused:` and what is wrong, with the
+same reader the plugin uses, and exits non-zero when a document is refused.
+Any JSON Schema 2020-12 validator can also check a document against
+`docs/voicing.schema.json`; the reader is the reference (the schema cannot say
+that a wheel is listed once in `wave`).
 
 In this repository `cargo test --locked --release` (what CI runs) also reads
-every file in `Voicings/` with the reader and the schema (`tests/models.rs`)
-and checks the shipped numbers against their sources.
+every item in `Voicings/`, `Models/hammond/` and `Models/roland/` with the
+reader and the schema (`tests/models.rs`) and checks the shipped numbers
+against their sources.
 
 ## Packaging
 
-A model is installed as an [asset library](https://github.com/oscairn/oscairn/blob/main/docs/library-archive.md#asset-packages)
-(RFC 0009): an asset package whose files are the models, under `Voicings/`
-in the library's tree. The organ's own models are the library
-`org.oscairn.organ.voicings`:
+The organ's package has two `library` parts (oscairn RFC 0050 and 0052), both
+required:
 
-```sh
-tools/voicings-package.sh ~/oscairn/publisher.key 1.0.0 org.oscairn.organ.voicings-1.0.0.olib
-```
+| Part id | Version | Holds |
+| --- | --- | --- |
+| `org.oscairn.organ.types` | 1.0.0 | Only `Types/org.oscairn.organ/voicing.json`, the declaration of the item type `org.oscairn.organ.voicing`. |
+| `org.oscairn.organ.voicings` | 2.0.0 | `Voicings/setBfree.ovoicing/`, the one voicing that is not a maker's. (Version 1.0.0 was an asset library of flat files; a published version never changes, so this is a new version.) |
 
-checks every file in `Voicings/` with `voicing-check`, then packs them with
-the host's `oscairn-sign asset-package` (built with Oscairn; on the `PATH`, or
-named by `OSCAIRN_SIGN`) under the plugin's license. Your own models are
-packed the same way, as the library `org.oscairn.organ.user-voicings`, with
-your own name, license and folder:
+Maker voicings (Hammond, Roland) are published as separate packages, later,
+and are not in the organ's package; they are kept in this repository under
+`Models/` so they stay valid. Whether a part may be optional is the part
+roles' (RFC 0050) business and comes later: every part is required for now.
 
-```sh
-LICENSE_ID=CC0-1.0 LICENSE_FILE=my-voicings/LICENSE \
-    tools/voicings-package.sh my.key 1.0.0 my-voicings.olib org.oscairn.organ.user-voicings "My organ voicings" my-voicings/
-```
-
-where `my-voicings/` holds the `.json` files (any other file in it is left
-out). A device holds one version of a library at a time, so all of your own
-models go in that one library.
-
-The release builds the organ's own library too: `tools/release/manifest.py`
-checks every file in `Voicings/*.json` with `voicing-check` and zips the folder
-deterministically as `org.oscairn.organ.voicings-<version>.zip`, a file of the
-plugin's GitHub release. The release manifest lists it under `assets` and names
-it in `plugins[0].assets`, so the packages repository packs it as an `assets`
-part of the organ's format 4 package (oscairn RFC 0050); the release's
-self-check opens the zip and checks it. Its version is in `ASSET_PARTS` in
-`tools/release/release.conf`, not the plugin's: raise it whenever `Voicings/`
-changes.
+`LIBRARY_PARTS` in `tools/release/release.conf` lists the parts;
+`tools/release/manifest.py` checks each document in a part with
+`voicing-check`, zips the part's tree deterministically as
+`<id>-<version>.zip`, lists it under `libraries` in the release manifest. (The packages
+repository's release schema has no `libraries` list yet; it has `assets`,
+`examples` and `init`. This list is the proposed field.) Raise a part's version whenever its
+files change.
 
 ## Installing
 
-The organ looks for model files when an instance starts (`plugin_init`), so a
-model installed while an instance is open shows up in instances made after
-it. It reads every `.json` file in these folders, in this order, in file-name
-order within each:
+The organ lists its models on the main thread, when an instance starts and
+when it loads a state, never in `process`.
 
-- **Under Oscairn** (a host with the `oscairn.assets` extension, draft 2 or
-  later): the `Voicings` folder of the asset library
-  `org.oscairn.organ.voicings` (the organ's own, version 1.0.0 or later) and of
-  `org.oscairn.organ.user-voicings` (yours), each when it is installed. Install
-  a package made with `tools/voicings-package.sh` from the Library (Install...,
-  File), like any asset package.
-- **Under any other CLAP host:** the folder `Oscairn Organ/Voicings` beside the
-  plugin file (in the folder that holds the `.clap`). Copy the `.json` files
-  there.
+- **Under Oscairn** (a host with `oscairn.assets/draft-5`): the installed
+  items of type `org.oscairn.organ.voicing` the host lists
+  (`item_count` and `item_get`), in the host's order, whichever library holds
+  them. An item the host lists with an id the built-in model has is left out.
+- **Under any other CLAP host** (no draft 5): the folders `Voicings` and
+  `Voicings-<Maker>` of `Oscairn Organ` beside the plugin file (in the folder
+  that holds the `.clap`), each holding `<Name>.ovoicing` folders, in name
+  order.
 
-A file the reader refuses, or whose id an earlier file or the built-in model
-already has, is left out, and the reason goes to the host's log (stderr
-without one). At most 64 models are listed, the built-in one included.
+A document the reader refuses, or whose id an earlier one or the built-in
+model has, is left out of a folder listing, and the reason goes to the host's
+log (stderr without one). A host listing is not read until the model is
+chosen; a refused one then leaves the loaded model in place. At most 64
+models are listed, the built-in one included.
 
 ## Selecting
 
 The **Tonewheel Model** parameter (id 24, on the Voicing page while the
-tonewheel generator plays) lists the built-in model, `Default`, then the
+tonewheel generator plays) lists the built-in model, `Oscairn`, then the
 models found. Choosing one:
 
 1. Where the value arrives (`process` on the audio thread, or `flush`) only
    the request is recorded, and the host is asked for a main-thread callback.
-2. On the main thread the file is read and checked again (a file changed into
+2. On the main thread the document is read and checked again (one changed into
    something bad since it was listed is refused, logged, and the parameter goes
    back to the model that is loaded), and an engine is prepared with it at the
    current sample rate.
@@ -351,25 +356,39 @@ models found. Choosing one:
 
 The parameter's value is an index into this instance's list, which depends on
 what is installed; automation of it is only meaningful on the same install.
-Saved states store the model's id instead (below).
+Saved states store the model's id and hash instead (below). The host's own
+picker for the type (RFC 0052, `set_item`) is not built yet; this parameter
+stays until it is.
 
 ## Compatibility of saved states
 
-A state saves the parameters and the loaded model's id. Loading it keeps
+A state saves the parameters and the loaded model's id and SHA-256 (the hash
+the host listed it with; empty when the host listed none). Loading it keeps
 every value it saved, an edited one included: the model gives the defaults,
-not the values. A state naming a model this device does not have plays the
-built-in model with the state's values, and the host's log says which model
-was missing.
+not the values. The model comes from the installed items in this order
+(RFC 0052, "Which item a state gets"):
 
-`ORG1` state versions 1 to 7 load, with every parameter they lack at its
+1. the built-in model, when the state names its id or its old one;
+2. the first item with the saved id and hash;
+3. the first item with the saved hash, whatever its id;
+4. the first item with the saved id: it plays and the host's log says the
+   model has changed since the state was saved;
+5. none: the built-in model plays with the state's values, and the log says
+   the model is not installed (for example, when its maker's package is not
+   installed).
+
+A state with no hash (version 8, saved by 0.1.x) or an item listed with none
+matches by id alone.
+
+`ORG1` state versions 1 to 8 load, with every parameter they lack at its
 default (`src/state.rs`): version 1 lacks Percussion Source (id 16) and
 everything after, version 2 lacks Key Click (17) and after, version 3 lacks
 Generator Type (18) and Voicing (19), version 4 lacks Out of Range (20) and
 after, version 5 lacks Robbing Depth (21) and after, version 6 lacks Percussion
-1' Cancel (22) and after, and version 7 lacks Tonewheel Model (24) and the
-model's id, so it plays the built-in model. Version 8 is the current one. An
-unknown version, a bad magic or a bad id (longer than 128 bytes, or not UTF-8)
-fails to load.
+1' Cancel (22) and after, version 7 lacks Tonewheel Model (24) and the
+model's id, so it plays the built-in model, and version 8 has the id and no
+hash. Version 9 is the current one. An unknown version, a bad magic or a bad
+id or hash (longer than 128 or 64 bytes, or not UTF-8) fails to load.
 
-A model file written before a member existed loads with that member at the
+A document written before a member existed loads with that member at the
 built-in model's value.

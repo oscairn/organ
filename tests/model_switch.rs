@@ -23,7 +23,13 @@ const BEFORE: usize = 94;
 const AFTER: usize = 40;
 
 fn load(name: &str) -> Voicing<'static> {
-    model::read(&Path::new("Voicings").join(name)).unwrap().voicing
+    let (folder, item) = match name {
+        "hammond-b3.json" => ("Models/hammond", "Hammond B-3"),
+        "hammond-c3.json" => ("Models/hammond", "Hammond C-3"),
+        "hammond-xk.json" => ("Models/hammond", "Hammond XK-SK"),
+        _ => ("Voicings", "setBfree"),
+    };
+    model::read(&Path::new(folder).join(format!("{item}.ovoicing/voicing.json"))).unwrap().voicing
 }
 
 fn params() -> Params {

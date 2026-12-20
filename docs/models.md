@@ -156,8 +156,8 @@ footages 16', 8', 4' and 2', in that order.
 
 `Voicing::default()` is not setBfree's voicing: setBfree sets
 `compartment_crosstalk` 0.01 and a percussion drawbar drop of -4.3631697 dB, the
-built-in model 0 and -3 dB. So setBfree stays an item, and the organ's package
-ships it.
+built-in model 0 and -3 dB. So setBfree stays an item. It is not in the release yet
+(see [Packaging](#packaging)).
 
 **Maker voicings are published as separate packages**, not as parts of the
 organ's package. The Hammond (B-3, C-3, XK/SK) and Roland (VTW) voicings are

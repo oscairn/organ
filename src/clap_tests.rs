@@ -24,12 +24,22 @@ impl Ev {
 }
 
 fn header(ty: u16, size: usize, time: u32) -> clap_event_header {
-    clap_event_header { size: size as u32, time, space_id: CLAP_CORE_EVENT_SPACE_ID, type_: ty, flags: 0 }
+    clap_event_header {
+        size: size as u32,
+        time,
+        space_id: CLAP_CORE_EVENT_SPACE_ID,
+        type_: ty,
+        flags: 0,
+    }
 }
 
 fn on(key: i16, time: u32) -> Ev {
     Ev::Note(clap_event_note {
-        header: header(CLAP_EVENT_NOTE_ON, std::mem::size_of::<clap_event_note>(), time),
+        header: header(
+            CLAP_EVENT_NOTE_ON,
+            std::mem::size_of::<clap_event_note>(),
+            time,
+        ),
         note_id: -1,
         port_index: 0,
         channel: 0,
@@ -50,7 +60,11 @@ fn off(key: i16, time: u32) -> Ev {
 
 fn param(id: usize, value: f64) -> Ev {
     Ev::Param(clap_event_param_value {
-        header: header(CLAP_EVENT_PARAM_VALUE, std::mem::size_of::<clap_event_param_value>(), 0),
+        header: header(
+            CLAP_EVENT_PARAM_VALUE,
+            std::mem::size_of::<clap_event_param_value>(),
+            0,
+        ),
         param_id: id as clap_id,
         cookie: std::ptr::null_mut(),
         note_id: -1,
@@ -69,7 +83,10 @@ unsafe extern "C" fn in_get(list: *const clap_input_events, i: u32) -> *const cl
     (&*((*list).ctx as *const Vec<Ev>))[i as usize].header()
 }
 
-unsafe extern "C" fn out_push(_list: *const clap_output_events, _e: *const clap_event_header) -> bool {
+unsafe extern "C" fn out_push(
+    _list: *const clap_output_events,
+    _e: *const clap_event_header,
+) -> bool {
     true
 }
 
@@ -112,8 +129,15 @@ impl Host {
             latency: 0,
             constant_mask: 0,
         };
-        let ins = clap_input_events { ctx: &mut events as *mut Vec<Ev> as *mut c_void, size: Some(in_size), get: Some(in_get) };
-        let outs = clap_output_events { ctx: std::ptr::null_mut(), try_push: Some(out_push) };
+        let ins = clap_input_events {
+            ctx: &mut events as *mut Vec<Ev> as *mut c_void,
+            size: Some(in_size),
+            get: Some(in_get),
+        };
+        let outs = clap_output_events {
+            ctx: std::ptr::null_mut(),
+            try_push: Some(out_push),
+        };
         let proc = clap_process {
             steady_time: -1,
             frames_count: frames as u32,
@@ -142,8 +166,15 @@ impl Host {
     /// Set parameters through `flush`, as a host does while it is not processing.
     fn flush(&mut self, events: Vec<Ev>) {
         let mut events = events;
-        let ins = clap_input_events { ctx: &mut events as *mut Vec<Ev> as *mut c_void, size: Some(in_size), get: Some(in_get) };
-        let outs = clap_output_events { ctx: std::ptr::null_mut(), try_push: Some(out_push) };
+        let ins = clap_input_events {
+            ctx: &mut events as *mut Vec<Ev> as *mut c_void,
+            size: Some(in_size),
+            get: Some(in_get),
+        };
+        let outs = clap_output_events {
+            ctx: std::ptr::null_mut(),
+            try_push: Some(out_push),
+        };
         unsafe { params_flush(self.p, &ins, &outs) };
     }
 }
@@ -156,7 +187,10 @@ impl Drop for Host {
 
 /// Drawbar settings as host events, from a registration string like "888000000".
 fn drawbars(reg: &str) -> Vec<Ev> {
-    reg.bytes().enumerate().map(|(i, b)| param(DRAWBAR_BASE + i, (b - b'0') as f64)).collect()
+    reg.bytes()
+        .enumerate()
+        .map(|(i, b)| param(DRAWBAR_BASE + i, (b - b'0') as f64))
+        .collect()
 }
 
 /// Amplitude of the component at `hz` in `x` (Goertzel, normalized).
@@ -228,7 +262,10 @@ fn h3() -> f64 {
 fn percussion_on_adds_the_second_harmonic_and_off_does_not() {
     let off_ = perc_take(&[(PERC_ENABLE, 0.0)], false);
     let on_ = perc_take(&[(PERC_ENABLE, 1.0)], false);
-    let (a, b) = (tone(win(&off_, 0.0, 0.2), h2()), tone(win(&on_, 0.0, 0.2), h2()));
+    let (a, b) = (
+        tone(win(&off_, 0.0, 0.2), h2()),
+        tone(win(&on_, 0.0, 0.2), h2()),
+    );
     assert!(a < 1e-3, "4' present with the percussion off: {a}");
     assert!(b > 0.01, "percussion on adds no 4': {b}");
 }
@@ -257,7 +294,10 @@ fn percussion_decay_slow_rings_longer_than_fast() {
 fn percussion_level_normal_is_louder_than_soft() {
     let soft = perc_take(&[(PERC_ENABLE, 1.0), (PERC_LEVEL, 0.0)], false);
     let normal = perc_take(&[(PERC_ENABLE, 1.0), (PERC_LEVEL, 1.0)], false);
-    let (s, n) = (tone(win(&soft, 0.0, 0.1), h2()), tone(win(&normal, 0.0, 0.1), h2()));
+    let (s, n) = (
+        tone(win(&soft, 0.0, 0.1), h2()),
+        tone(win(&normal, 0.0, 0.1), h2()),
+    );
     assert!(n > 1.5 * s, "normal {n} not louder than soft {s}");
 }
 
@@ -265,9 +305,18 @@ fn percussion_level_normal_is_louder_than_soft() {
 fn single_trigger_sounds_no_percussion_on_a_legato_note_and_multi_does() {
     let single = perc_take(&[(PERC_ENABLE, 1.0), (PERC_TRIGGER, 0.0)], true);
     let multi = perc_take(&[(PERC_ENABLE, 1.0), (PERC_TRIGGER, 1.0)], true);
-    let (s, m) = (tone(win(&single, 0.0, 0.2), h2()), tone(win(&multi, 0.0, 0.2), h2()));
-    assert!(s < 1e-3, "single trigger: a legato note sounded percussion: {s}");
-    assert!(m > 0.01, "multi trigger: a legato note sounded no percussion: {m}");
+    let (s, m) = (
+        tone(win(&single, 0.0, 0.2), h2()),
+        tone(win(&multi, 0.0, 0.2), h2()),
+    );
+    assert!(
+        s < 1e-3,
+        "single trigger: a legato note sounded percussion: {s}"
+    );
+    assert!(
+        m > 0.01,
+        "multi trigger: a legato note sounded no percussion: {m}"
+    );
     // An isolated note sounds it under either trigger.
     let iso = perc_take(&[(PERC_ENABLE, 1.0), (PERC_TRIGGER, 0.0)], false);
     assert!(tone(win(&iso, 0.0, 0.2), h2()) > 0.01);
@@ -288,8 +337,14 @@ fn percussion_on_cuts_the_1_foot_drawbar_on_every_key() {
     };
     let (off_, on_) = (take(0.0), take(1.0));
     let one_foot = crate::wheels::tap_freq(60, 8);
-    let (a, b) = (tone(win(&off_, 0.1, 0.5), one_foot), tone(win(&on_, 0.1, 0.5), one_foot));
-    assert!(b < a / 100.0, "1' sounds with the percussion on: {b} vs {a} with it off");
+    let (a, b) = (
+        tone(win(&off_, 0.1, 0.5), one_foot),
+        tone(win(&on_, 0.1, 0.5), one_foot),
+    );
+    assert!(
+        b < a / 100.0,
+        "1' sounds with the percussion on: {b} vs {a} with it off"
+    );
 }
 
 #[test]
@@ -343,8 +398,14 @@ fn output_levels_are_calibrated() {
     // loudness robbing (oscairn/organ#2) is on by default at -9 dB, so the
     // 10-note chord's peak is lower than the -1.7 dBFS it was before: the
     // curve is -4.9998 dB at 10 keys (src/tonegen.c:1885-1914).
-    assert!(full10_peak < -2.0 && full10_peak > -4.5, "10-note full chord: {full10_peak:.1} dBFS peak");
-    assert!(one_rms > -35.0, "single 888000000 note too quiet: {one_rms:.1} dBFS RMS");
+    assert!(
+        full10_peak < -2.0 && full10_peak > -4.5,
+        "10-note full chord: {full10_peak:.1} dBFS peak"
+    );
+    assert!(
+        one_rms > -35.0,
+        "single 888000000 note too quiet: {one_rms:.1} dBFS RMS"
+    );
 }
 
 #[test]
@@ -361,9 +422,16 @@ fn key_click_follows_its_level_and_sits_under_the_tone_by_default() {
     let default = INFO[KEY_CLICK].default as f64;
     let (cd, tone_peak) = click(default);
     let (cmax, _) = click(INFO[KEY_CLICK].max);
-    eprintln!("click peak at default {default}: {:.1} dB under the tone's peak; at max {:.1} dB", db(tone_peak / cd), db(tone_peak / cmax));
+    eprintln!(
+        "click peak at default {default}: {:.1} dB under the tone's peak; at max {:.1} dB",
+        db(tone_peak / cd),
+        db(tone_peak / cmax)
+    );
     assert!(cd > 0.0 && cmax > 2.0 * cd);
-    assert!(db(tone_peak / cd) > 12.0, "default click not well under the tone");
+    assert!(
+        db(tone_peak / cd) > 12.0,
+        "default click not well under the tone"
+    );
 }
 
 #[test]
@@ -378,14 +446,29 @@ fn out_of_range_folds_a_key_below_the_manual_or_extends_it() {
         h.run(0.1, evs);
         h.run(1.0, vec![on(24, 0)])
     };
-    let (f24, f36) = (crate::wheels::tap_freq(24, 2), crate::wheels::tap_freq(36, 2));
+    let (f24, f36) = (
+        crate::wheels::tap_freq(24, 2),
+        crate::wheels::tap_freq(36, 2),
+    );
     for sr in [44100.0, 48000.0, 96000.0] {
         let extended = take(0.0, sr);
         let folded = take(1.0, sr);
-        let (e24, e36) = (tone_at(win_at(&extended, 0.2, 0.9, sr), f24, sr), tone_at(win_at(&extended, 0.2, 0.9, sr), f36, sr));
-        let (o24, o36) = (tone_at(win_at(&folded, 0.2, 0.9, sr), f24, sr), tone_at(win_at(&folded, 0.2, 0.9, sr), f36, sr));
-        assert!(e24 > 10.0 * e36, "{sr} Hz Extend: MIDI 24 at {e24} does not sound its own pitch over {e36}");
-        assert!(o36 > 10.0 * o24, "{sr} Hz Fold: MIDI 24 at {o36} does not sound MIDI 36's pitch over {o24}");
+        let (e24, e36) = (
+            tone_at(win_at(&extended, 0.2, 0.9, sr), f24, sr),
+            tone_at(win_at(&extended, 0.2, 0.9, sr), f36, sr),
+        );
+        let (o24, o36) = (
+            tone_at(win_at(&folded, 0.2, 0.9, sr), f24, sr),
+            tone_at(win_at(&folded, 0.2, 0.9, sr), f36, sr),
+        );
+        assert!(
+            e24 > 10.0 * e36,
+            "{sr} Hz Extend: MIDI 24 at {e24} does not sound its own pitch over {e36}"
+        );
+        assert!(
+            o36 > 10.0 * o24,
+            "{sr} Hz Fold: MIDI 24 at {o36} does not sound MIDI 36's pitch over {o24}"
+        );
     }
 }
 
@@ -401,11 +484,18 @@ fn a_key_held_through_an_out_of_range_change_still_ends() {
     let during = h.run(0.1, evs);
     // The key is still sounding after the change: the tap table is rebuilt,
     // not the engine.
-    assert!(peak(win(&during, 0.05, 0.1)) > 1e-4, "the change cut the held key");
+    assert!(
+        peak(win(&during, 0.05, 0.1)) > 1e-4,
+        "the change cut the held key"
+    );
     h.run(0.1, vec![off(24, 0)]);
     let tail = h.run(2.0, Vec::new());
     let quiet = win(&tail, 1.5, 2.0);
-    assert!(quiet.iter().all(|&v| v == 0.0), "a held key did not end after the change: peak {}", peak(quiet));
+    assert!(
+        quiet.iter().all(|&v| v == 0.0),
+        "a held key did not end after the change: peak {}",
+        peak(quiet)
+    );
 }
 
 #[test]
@@ -423,14 +513,27 @@ fn the_robbing_depth_parameter_reports_its_range_and_default_through_the_clap() 
     assert_eq!(info.min_value, -12.0);
     assert_eq!(info.max_value, 0.0);
     assert_eq!(info.default_value, -9.0);
-    assert_eq!(info.flags & CLAP_PARAM_IS_STEPPED, 0, "Robbing Depth is continuous");
+    assert_eq!(
+        info.flags & CLAP_PARAM_IS_STEPPED,
+        0,
+        "Robbing Depth is continuous"
+    );
     let mut value = 0.0f64;
     assert!(unsafe { params_get_value(p, id, &mut value) });
     assert_eq!(value, -9.0, "the stored default is not -9 dB");
     let mut buf = [0 as c_char; 32];
-    for (v, text) in [(-12.0, "-12.0 dB"), (-9.0, "-9.0 dB"), (-4.5, "-4.5 dB"), (0.0, "0.0 dB")] {
+    for (v, text) in [
+        (-12.0, "-12.0 dB"),
+        (-9.0, "-9.0 dB"),
+        (-4.5, "-4.5 dB"),
+        (0.0, "0.0 dB"),
+    ] {
         assert!(unsafe { params_value_to_text(p, id, v, buf.as_mut_ptr(), buf.len() as u32) });
-        assert_eq!(unsafe { CStr::from_ptr(buf.as_ptr()) }.to_str().unwrap(), text, "value text at {v} dB");
+        assert_eq!(
+            unsafe { CStr::from_ptr(buf.as_ptr()) }.to_str().unwrap(),
+            text,
+            "value text at {v} dB"
+        );
     }
     // A host value through `text_to_value` and a param event reaches the
     // engine: -4.5 dB is half the default depth, so a ten-note chord is about
@@ -453,7 +556,10 @@ fn the_robbing_depth_parameter_reports_its_range_and_default_through_the_clap() 
         db(peak(win(&x, 0.5, 1.0)))
     };
     let (off, half) = (level(0.0), level(-4.5));
-    assert!(off - half > 2.0 && off - half < 3.0, "depth 0: {off} dB, -4.5 dB: {half} dB");
+    assert!(
+        off - half > 2.0 && off - half < 3.0,
+        "depth 0: {off} dB, -4.5 dB: {half} dB"
+    );
     // The value the host reads back is the stored default.
     let mut back = 0.0f64;
     assert!(unsafe { params_get_value(p, id, &mut back) });
@@ -485,8 +591,14 @@ fn cancel_off_lets_the_1_foot_drawbar_sound_with_the_percussion_on() {
     for sr in [44100.0, 96000.0] {
         let off_ = cancel_take(0.0, sr);
         let on_ = cancel_take(1.0, sr);
-        let (a, b) = (tone_at(win_at(&off_, 0.1, 0.5, sr), one_foot, sr), tone_at(win_at(&on_, 0.1, 0.5, sr), one_foot, sr));
-        assert!(a > 100.0 * b, "{sr} Hz: 1' with Cancel Off {a} not over Cancel On {b}");
+        let (a, b) = (
+            tone_at(win_at(&off_, 0.1, 0.5, sr), one_foot, sr),
+            tone_at(win_at(&on_, 0.1, 0.5, sr), one_foot, sr),
+        );
+        assert!(
+            a > 100.0 * b,
+            "{sr} Hz: 1' with Cancel Off {a} not over Cancel On {b}"
+        );
         assert!(b < 1e-3, "{sr} Hz: 1' sounds with Cancel On: {b}");
     }
 }
@@ -509,13 +621,22 @@ fn the_drawbar_drop_lowers_the_drawbars_at_normal_and_not_at_soft_or_with_the_pe
     let level = |x: &[f32]| tone(win(x, 0.5, 1.4), f8);
     let normal0 = level(&take(1.0, 1.0, 0.0));
     let normal3 = level(&take(1.0, 1.0, -3.0));
-    assert!((db(normal0 / normal3) - 3.0).abs() < 0.1, "Normal: 0 dB {normal0}, -3 dB {normal3}");
+    assert!(
+        (db(normal0 / normal3) - 3.0).abs() < 0.1,
+        "Normal: 0 dB {normal0}, -3 dB {normal3}"
+    );
     let soft0 = level(&take(0.0, 1.0, 0.0));
     let soft3 = level(&take(0.0, 1.0, -3.0));
-    assert!(db(soft0 / soft3).abs() < 0.1, "Soft: 0 dB {soft0}, -3 dB {soft3}");
+    assert!(
+        db(soft0 / soft3).abs() < 0.1,
+        "Soft: 0 dB {soft0}, -3 dB {soft3}"
+    );
     let off0 = level(&take(1.0, 0.0, 0.0));
     let off3 = level(&take(1.0, 0.0, -3.0));
-    assert!(db(off0 / off3).abs() < 0.1, "Percussion off: 0 dB {off0}, -3 dB {off3}");
+    assert!(
+        db(off0 / off3).abs() < 0.1,
+        "Percussion off: 0 dB {off0}, -3 dB {off3}"
+    );
 }
 
 #[test]
@@ -533,13 +654,23 @@ fn the_drawbar_drop_leaves_the_percussion_level_alone() {
         h.run(0.1, evs);
         h.run(1.0, vec![on(60, 0)])
     };
-    assert_eq!(take("000000000", 0.0), take("000000000", -6.0), "the drop changed the percussion's own level");
+    assert_eq!(
+        take("000000000", 0.0),
+        take("000000000", -6.0),
+        "the drop changed the percussion's own level"
+    );
     let (a, b) = (take("008000000", 0.0), take("008000000", -6.0));
     let (f8, f4) = (crate::wheels::tap_freq(60, 2), h2());
     let (a8, b8) = (tone(win(&a, 0.5, 1.0), f8), tone(win(&b, 0.5, 1.0), f8));
     let (a4, b4) = (tone(win(&a, 0.0, 0.1), f4), tone(win(&b, 0.0, 0.1), f4));
-    assert!((db(a8 / b8) - 6.0).abs() < 0.1, "the 8' went {a8} -> {b8}, not 6 dB down");
-    assert!(db(a4 / b4).abs() < 0.1, "the percussion's 4' went {a4} -> {b4} with the drop");
+    assert!(
+        (db(a8 / b8) - 6.0).abs() < 0.1,
+        "the 8' went {a8} -> {b8}, not 6 dB down"
+    );
+    assert!(
+        db(a4 / b4).abs() < 0.1,
+        "the percussion's 4' went {a4} -> {b4} with the drop"
+    );
 }
 
 #[test]
@@ -559,14 +690,27 @@ fn the_drop_moved_while_a_key_is_held_changes_that_key_without_cutting_it() {
     let after = h.run(0.5, Vec::new());
     let f8 = crate::wheels::tap_freq(60, 2);
     // The window is clear of the change's own step (the first 0.2 s after it).
-    let (a, b) = (tone(win(&before, 0.2, 0.4), f8), tone(win(&after, 0.2, 0.4), f8));
-    assert!((db(a / b) - 6.0).abs() < 0.1, "the held key went {a} -> {b}, not 6 dB down");
-    assert!(peak(win(&during, 0.1, 0.2)) > 1e-4, "the change cut the held key");
+    let (a, b) = (
+        tone(win(&before, 0.2, 0.4), f8),
+        tone(win(&after, 0.2, 0.4), f8),
+    );
+    assert!(
+        (db(a / b) - 6.0).abs() < 0.1,
+        "the held key went {a} -> {b}, not 6 dB down"
+    );
+    assert!(
+        peak(win(&during, 0.1, 0.2)) > 1e-4,
+        "the change cut the held key"
+    );
     // The release path with the drop active: the key still ends.
     h.run(0.1, vec![off(60, 0)]);
     let tail = h.run(2.0, Vec::new());
     let quiet = win(&tail, 1.5, 2.0);
-    assert!(quiet.iter().all(|&v| v == 0.0), "the held key did not end after the drop: peak {}", peak(quiet));
+    assert!(
+        quiet.iter().all(|&v| v == 0.0),
+        "the held key did not end after the drop: peak {}",
+        peak(quiet)
+    );
 }
 
 #[test]
@@ -585,10 +729,18 @@ fn the_percussion_settings_report_their_range_and_default_through_the_clap() {
     assert_eq!(info.min_value, 0.0);
     assert_eq!(info.max_value, 1.0);
     assert_eq!(info.default_value, 1.0);
-    assert_ne!(info.flags & CLAP_PARAM_IS_STEPPED, 0, "the cancel is a switch");
+    assert_ne!(
+        info.flags & CLAP_PARAM_IS_STEPPED,
+        0,
+        "the cancel is a switch"
+    );
     for (v, text) in [(0.0, "Off"), (1.0, "On")] {
         assert!(unsafe { params_value_to_text(p, id, v, buf.as_mut_ptr(), buf.len() as u32) });
-        assert_eq!(unsafe { CStr::from_ptr(buf.as_ptr()) }.to_str().unwrap(), text, "cancel text at {v}");
+        assert_eq!(
+            unsafe { CStr::from_ptr(buf.as_ptr()) }.to_str().unwrap(),
+            text,
+            "cancel text at {v}"
+        );
     }
     for (text, value) in [("Off", 0.0), ("off", 0.0), ("ON", 1.0), ("On", 1.0)] {
         let text = std::ffi::CString::new(text).unwrap();
@@ -604,13 +756,26 @@ fn the_percussion_settings_report_their_range_and_default_through_the_clap() {
     assert_eq!(info.min_value, -6.0);
     assert_eq!(info.max_value, 0.0);
     assert_eq!(info.default_value, -3.0);
-    assert_eq!(info.flags & CLAP_PARAM_IS_STEPPED, 0, "the drop is continuous");
+    assert_eq!(
+        info.flags & CLAP_PARAM_IS_STEPPED,
+        0,
+        "the drop is continuous"
+    );
     let mut value = 0.0f64;
     assert!(unsafe { params_get_value(p, id, &mut value) });
     assert_eq!(value, -3.0, "the stored default is not -3 dB");
-    for (v, text) in [(-6.0, "-6.0 dB"), (-3.0, "-3.0 dB"), (-1.5, "-1.5 dB"), (0.0, "0.0 dB")] {
+    for (v, text) in [
+        (-6.0, "-6.0 dB"),
+        (-3.0, "-3.0 dB"),
+        (-1.5, "-1.5 dB"),
+        (0.0, "0.0 dB"),
+    ] {
         assert!(unsafe { params_value_to_text(p, id, v, buf.as_mut_ptr(), buf.len() as u32) });
-        assert_eq!(unsafe { CStr::from_ptr(buf.as_ptr()) }.to_str().unwrap(), text, "drop text at {v} dB");
+        assert_eq!(
+            unsafe { CStr::from_ptr(buf.as_ptr()) }.to_str().unwrap(),
+            text,
+            "drop text at {v} dB"
+        );
     }
     let text = std::ffi::CString::new("-3").unwrap();
     let mut out = 0.0f64;
@@ -639,19 +804,41 @@ unsafe fn recorder<'a>(host: *const clap_host) -> &'a mut Recorder {
 unsafe extern "C" fn rec_rescan(host: *const clap_host, flags: clap_param_rescan_flags) {
     recorder(host).rescans.push(flags);
 }
-unsafe extern "C" fn rec_clear(_host: *const clap_host, _id: clap_id, _flags: clap_param_clear_flags) {}
+unsafe extern "C" fn rec_clear(
+    _host: *const clap_host,
+    _id: clap_id,
+    _flags: clap_param_clear_flags,
+) {
+}
 unsafe extern "C" fn rec_flush(_host: *const clap_host) {}
-unsafe extern "C" fn rec_log(host: *const clap_host, _severity: clap_log_severity, msg: *const c_char) {
-    recorder(host).logs.push(CStr::from_ptr(msg).to_string_lossy().into_owned());
+unsafe extern "C" fn rec_log(
+    host: *const clap_host,
+    _severity: clap_log_severity,
+    msg: *const c_char,
+) {
+    recorder(host)
+        .logs
+        .push(CStr::from_ptr(msg).to_string_lossy().into_owned());
 }
 unsafe extern "C" fn rec_callback(host: *const clap_host) {
     recorder(host).callbacks += 1;
 }
-static REC_PARAMS: clap_host_params = clap_host_params { rescan: Some(rec_rescan), clear: Some(rec_clear), request_flush: Some(rec_flush) };
+static REC_PARAMS: clap_host_params = clap_host_params {
+    rescan: Some(rec_rescan),
+    clear: Some(rec_clear),
+    request_flush: Some(rec_flush),
+};
 static REC_LOG: clap_host_log = clap_host_log { log: Some(rec_log) };
-unsafe extern "C" fn rec_item_count(host: *const clap_host, ty: *const c_char, max_version: u32) -> u32 {
+unsafe extern "C" fn rec_item_count(
+    host: *const clap_host,
+    ty: *const c_char,
+    max_version: u32,
+) -> u32 {
     let rec = recorder(host);
-    rec.counts.push((CStr::from_ptr(ty).to_string_lossy().into_owned(), max_version));
+    rec.counts.push((
+        CStr::from_ptr(ty).to_string_lossy().into_owned(),
+        max_version,
+    ));
     rec.threads.push(std::thread::current().id());
     rec.items.as_ref().map_or(0, |i| i.len() as u32)
 }
@@ -660,8 +847,18 @@ fn put(field: &mut [c_char], text: &str) {
         *o = b as c_char;
     }
 }
-unsafe extern "C" fn rec_item_get(host: *const clap_host, index: u32, out: *mut OscairnItem) -> bool {
-    let Some([id, name, sha256, path]) = recorder(host).items.as_ref().and_then(|i| i.get(index as usize)) else { return false };
+unsafe extern "C" fn rec_item_get(
+    host: *const clap_host,
+    index: u32,
+    out: *mut OscairnItem,
+) -> bool {
+    let Some([id, name, sha256, path]) = recorder(host)
+        .items
+        .as_ref()
+        .and_then(|i| i.get(index as usize))
+    else {
+        return false;
+    };
     let out = &mut *out;
     put(&mut out.type_, model::FORMAT);
     put(&mut out.id, id);
@@ -684,7 +881,11 @@ static REC_ASSETS: SyncAssets = SyncAssets(OscairnHostAssets {
 unsafe extern "C" fn rec_extension(host: *const clap_host, id: *const c_char) -> *const c_void {
     let id = CStr::from_ptr(id);
     if id == OSCAIRN_EXT_ASSETS {
-        if recorder(host).items.is_some() { &REC_ASSETS.0 as *const OscairnHostAssets as *const c_void } else { std::ptr::null() }
+        if recorder(host).items.is_some() {
+            &REC_ASSETS.0 as *const OscairnHostAssets as *const c_void
+        } else {
+            std::ptr::null()
+        }
     } else if id == CLAP_EXT_PARAMS {
         &REC_PARAMS as *const clap_host_params as *const c_void
     } else if id == CLAP_EXT_LOG {
@@ -716,7 +917,12 @@ const PARTS: [&str; 3] = ["Voicings", "Models/hammond", "Models/roland"];
 /// A plugin with `host`, listing the models in `folders`.
 fn with_models(host: &clap_host, folders: &[&str]) -> Host {
     let h = Host::with(host, SR);
-    Instance::from_raw(h.p).list_models(&folders.iter().map(std::path::PathBuf::from).collect::<Vec<_>>());
+    Instance::from_raw(h.p).list_models(
+        &folders
+            .iter()
+            .map(std::path::PathBuf::from)
+            .collect::<Vec<_>>(),
+    );
     h
 }
 
@@ -736,7 +942,10 @@ fn default_of(h: &Host, id: usize) -> f64 {
 fn model_index(h: &Host, name: &str) -> f64 {
     let name = std::ffi::CString::new(name).unwrap();
     let mut v = -1.0;
-    assert!(unsafe { params_text_to_value(h.p, TONEWHEEL_MODEL as clap_id, name.as_ptr(), &mut v) }, "{name:?} is not listed");
+    assert!(
+        unsafe { params_text_to_value(h.p, TONEWHEEL_MODEL as clap_id, name.as_ptr(), &mut v) },
+        "{name:?} is not listed"
+    );
     v
 }
 
@@ -752,28 +961,66 @@ fn a_model_load_sets_its_parameter_defaults_and_asks_for_a_rescan() {
     let mut rec = Recorder::default();
     let host = recording_host(&mut rec);
     let mut h = with_models(&host, &PARTS);
-    let names: Vec<&str> = Instance::from_raw(h.p).models.iter().map(|m| m.name.as_str()).collect();
-    assert_eq!(names, ["Oscairn", "setBfree", "Hammond B-3", "Hammond C-3", "Hammond XK/SK", "Roland VTW"]);
+    let names: Vec<&str> = Instance::from_raw(h.p)
+        .models
+        .iter()
+        .map(|m| m.name.as_str())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "Oscairn",
+            "setBfree",
+            "Hammond B-3",
+            "Hammond C-3",
+            "Hammond XK/SK",
+            "Roland VTW"
+        ]
+    );
     let mut info = std::mem::MaybeUninit::<clap_param_info>::uninit();
     assert!(unsafe { params_get_info(h.p, TONEWHEEL_MODEL as u32, info.as_mut_ptr()) });
-    assert_eq!(unsafe { info.assume_init() }.max_value, 5.0, "the host sees the instance's model count");
+    assert_eq!(
+        unsafe { info.assume_init() }.max_value,
+        5.0,
+        "the host sees the instance's model count"
+    );
     assert_eq!(value(&h, PERC_DROP), -3.0);
 
     let setbfree = model_index(&h, "setBfree");
     h.block(BLOCK, vec![param(TONEWHEEL_MODEL, setbfree)]);
-    assert_eq!(rec.callbacks, 1, "the audio thread asks for the main thread");
-    assert_eq!(value(&h, PERC_DROP), -3.0, "the model loads on the main thread, not in process");
+    assert_eq!(
+        rec.callbacks, 1,
+        "the audio thread asks for the main thread"
+    );
+    assert_eq!(
+        value(&h, PERC_DROP),
+        -3.0,
+        "the model loads on the main thread, not in process"
+    );
     unsafe { plugin_on_main_thread(h.p) };
     let drop = (20.0 * 0.60512f64.log10()) as f32 as f64;
-    assert!((value(&h, PERC_DROP) - drop).abs() < 1e-6, "the drop is {}", value(&h, PERC_DROP));
+    assert!(
+        (value(&h, PERC_DROP) - drop).abs() < 1e-6,
+        "the drop is {}",
+        value(&h, PERC_DROP)
+    );
     assert!((default_of(&h, PERC_DROP) - drop).abs() < 1e-6);
-    assert_eq!((value(&h, ROBBING_DEPTH), default_of(&h, ROBBING_DEPTH)), (-9.0, -9.0));
-    assert_eq!(rec.rescans, [CLAP_PARAM_RESCAN_INFO | CLAP_PARAM_RESCAN_VALUES]);
+    assert_eq!(
+        (value(&h, ROBBING_DEPTH), default_of(&h, ROBBING_DEPTH)),
+        (-9.0, -9.0)
+    );
+    assert_eq!(
+        rec.rescans,
+        [CLAP_PARAM_RESCAN_INFO | CLAP_PARAM_RESCAN_VALUES]
+    );
 
     // The Hammond XK/SK has no robbing.
     let i = model_index(&h, "Hammond XK/SK");
     choose(&mut h, i);
-    assert_eq!((value(&h, ROBBING_DEPTH), default_of(&h, ROBBING_DEPTH)), (0.0, 0.0));
+    assert_eq!(
+        (value(&h, ROBBING_DEPTH), default_of(&h, ROBBING_DEPTH)),
+        (0.0, 0.0)
+    );
     assert_eq!(value(&h, PERC_DROP), -3.0);
     assert_eq!(rec.rescans.len(), 2);
     assert_eq!(value(&h, TONEWHEEL_MODEL), model_index(&h, "Hammond XK/SK"));
@@ -794,7 +1041,10 @@ fn a_chosen_model_reaches_the_sound() {
     let b3 = rms(win(&h.run(0.5, Vec::new()), 0.2, 0.5));
     let change = db(b3 / built_in);
     // -7 dB of taper; the compartment crosstalk takes 0.09 dB more.
-    assert!((change + 7.09).abs() < 0.1, "the B-3 changed key 36 by {change} dB");
+    assert!(
+        (change + 7.09).abs() < 0.1,
+        "the B-3 changed key 36 by {change} dB"
+    );
 }
 
 /// The state the plugin saves.
@@ -805,7 +1055,10 @@ fn save_state(h: &Host) -> Vec<u8> {
         n as i64
     }
     let mut out = Vec::new();
-    let stream = clap_ostream { ctx: &mut out as *mut Vec<u8> as *mut c_void, write: Some(write) };
+    let stream = clap_ostream {
+        ctx: &mut out as *mut Vec<u8> as *mut c_void,
+        write: Some(write),
+    };
     assert!(unsafe { state_save(h.p, &stream) });
     out
 }
@@ -820,7 +1073,10 @@ fn load_state(h: &Host, bytes: &[u8]) -> bool {
         k as i64
     }
     let mut src = bytes;
-    let stream = clap_istream { ctx: &mut src as *mut &[u8] as *mut c_void, read: Some(read) };
+    let stream = clap_istream {
+        ctx: &mut src as *mut &[u8] as *mut c_void,
+        read: Some(read),
+    };
     unsafe { state_load(h.p, &stream) }
 }
 
@@ -839,11 +1095,17 @@ fn a_saved_edit_survives_a_reload_and_the_model_comes_back() {
     let h2 = with_models(&host2, &PARTS);
     assert!(load_state(&h2, &saved));
     // The edited values, not the model's defaults; the model's defaults as defaults.
-    assert_eq!((value(&h2, PERC_DROP), value(&h2, PERC_CANCEL)), (-1.0, 0.0));
+    assert_eq!(
+        (value(&h2, PERC_DROP), value(&h2, PERC_CANCEL)),
+        (-1.0, 0.0)
+    );
     assert!((default_of(&h2, PERC_DROP) + 4.36317).abs() < 1e-5);
     assert_eq!(default_of(&h2, PERC_CANCEL), 1.0);
     assert_eq!(value(&h2, TONEWHEEL_MODEL), model_index(&h2, "setBfree"));
-    assert_eq!(rec2.rescans, [CLAP_PARAM_RESCAN_INFO | CLAP_PARAM_RESCAN_VALUES]);
+    assert_eq!(
+        rec2.rescans,
+        [CLAP_PARAM_RESCAN_INFO | CLAP_PARAM_RESCAN_VALUES]
+    );
 
     // A state naming a model this device lacks plays the built-in model,
     // keeps its values and says so.
@@ -855,13 +1117,22 @@ fn a_saved_edit_survives_a_reload_and_the_model_comes_back() {
     assert!(load_state(&h2, &missing));
     assert_eq!(value(&h2, TONEWHEEL_MODEL), 0.0);
     assert_eq!(value(&h2, PERC_DROP), -1.0);
-    assert!(rec2.logs.iter().any(|l| l.contains("com.example.organ.missing")), "{:?}", rec2.logs);
+    assert!(
+        rec2.logs
+            .iter()
+            .any(|l| l.contains("com.example.organ.missing")),
+        "{:?}",
+        rec2.logs
+    );
 }
 
 /// A minimal voicing document with the id `x` and `extra` members.
 fn item_text(extra: &str) -> String {
     let info = r#"{"id":"x","name":"X","description":"","tags":[],"color":"","revision":"","parent":"","hash":"","origin":null}"#;
-    format!(r#"{{"format":"org.oscairn.organ.voicing","version":1,"info":{info}{}{extra}}}"#, if extra.is_empty() { "" } else { "," })
+    format!(
+        r#"{{"format":"org.oscairn.organ.voicing","version":1,"info":{info}{}{extra}}}"#,
+        if extra.is_empty() { "" } else { "," }
+    )
 }
 
 #[test]
@@ -873,7 +1144,10 @@ fn a_bad_model_file_is_refused() {
         std::fs::write(dir.join(format!("{name}.ovoicing/voicing.json")), text).unwrap();
     };
     let good = dir.join("a-good.ovoicing/voicing.json");
-    item("a-good", &std::fs::read_to_string("Models/hammond/Hammond B-3.ovoicing/voicing.json").unwrap());
+    item(
+        "a-good",
+        &std::fs::read_to_string("Models/hammond/Hammond B-3.ovoicing/voicing.json").unwrap(),
+    );
     item("b-range", &item_text(r#""robbing_depth_db": -20"#));
     item("c-broken", "{");
     // A flat file in the folder is not an item.
@@ -882,11 +1156,31 @@ fn a_bad_model_file_is_refused() {
     let mut rec = Recorder::default();
     let host = recording_host(&mut rec);
     let mut h = with_models(&host, &[dir.to_str().unwrap()]);
-    let names: Vec<&str> = Instance::from_raw(h.p).models.iter().map(|m| m.name.as_str()).collect();
+    let names: Vec<&str> = Instance::from_raw(h.p)
+        .models
+        .iter()
+        .map(|m| m.name.as_str())
+        .collect();
     assert_eq!(names, ["Oscairn", "Hammond B-3"]);
-    assert!(rec.logs.iter().all(|l| !l.contains("d-flat")), "{:?}", rec.logs);
-    assert!(rec.logs.iter().any(|l| l.contains("b-range.ovoicing") && l.contains("-12 to 0")), "{:?}", rec.logs);
-    assert!(rec.logs.iter().any(|l| l.contains("c-broken.ovoicing") && l.contains("not valid JSON")), "{:?}", rec.logs);
+    assert!(
+        rec.logs.iter().all(|l| !l.contains("d-flat")),
+        "{:?}",
+        rec.logs
+    );
+    assert!(
+        rec.logs
+            .iter()
+            .any(|l| l.contains("b-range.ovoicing") && l.contains("-12 to 0")),
+        "{:?}",
+        rec.logs
+    );
+    assert!(
+        rec.logs
+            .iter()
+            .any(|l| l.contains("c-broken.ovoicing") && l.contains("not valid JSON")),
+        "{:?}",
+        rec.logs
+    );
 
     // A file that goes bad after it was listed is refused when chosen: the
     // loaded model and every value stay.
@@ -894,13 +1188,20 @@ fn a_bad_model_file_is_refused() {
     choose(&mut h, 1.0);
     assert_eq!(value(&h, TONEWHEEL_MODEL), 0.0);
     assert_eq!(value(&h, PERC_DROP), -3.0);
-    assert!(rec.logs.last().unwrap().contains("refused"), "{:?}", rec.logs);
+    assert!(
+        rec.logs.last().unwrap().contains("refused"),
+        "{:?}",
+        rec.logs
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// The document path of a shipped item.
 fn shipped(part: &str, name: &str) -> String {
-    format!("{}/{part}/{name}.ovoicing/voicing.json", env!("CARGO_MANIFEST_DIR"))
+    format!(
+        "{}/{part}/{name}.ovoicing/voicing.json",
+        env!("CARGO_MANIFEST_DIR")
+    )
 }
 
 /// A host with draft 5 listing `items` (id, name, sha256, path).
@@ -927,10 +1228,21 @@ fn a_draft_5_host_lists_the_voicing_items_on_the_main_thread() {
     );
     let me = std::thread::current().id();
     let mut h = Host::with(&*host, SR);
-    let names = |h: &Host| Instance::from_raw(h.p).models.iter().map(|m| (m.name.clone(), m.sha256.clone())).collect::<Vec<_>>();
-    let want = [("Oscairn", ""), ("Hammond B-3", "aa"), ("Roland VTW", "cc")].map(|(n, s)| (n.to_string(), s.to_string()));
+    let names = |h: &Host| {
+        Instance::from_raw(h.p)
+            .models
+            .iter()
+            .map(|m| (m.name.clone(), m.sha256.clone()))
+            .collect::<Vec<_>>()
+    };
+    let want = [("Oscairn", ""), ("Hammond B-3", "aa"), ("Roland VTW", "cc")]
+        .map(|(n, s)| (n.to_string(), s.to_string()));
     assert_eq!(names(&h), want);
-    assert_eq!(rec.counts, [(model::FORMAT.to_string(), 1)], "the type and the highest document version this organ reads");
+    assert_eq!(
+        rec.counts,
+        [(model::FORMAT.to_string(), 1)],
+        "the type and the highest document version this organ reads"
+    );
     assert_eq!(rec.threads, [me], "listed on the main thread, at init");
     // process() never lists.
     h.block(BLOCK, vec![param(TONEWHEEL_MODEL, 1.0)]);
@@ -938,10 +1250,24 @@ fn a_draft_5_host_lists_the_voicing_items_on_the_main_thread() {
     // A listed item is chosen and read from the path the host gave.
     choose(&mut h, 2.0);
     assert_eq!(value(&h, TONEWHEEL_MODEL), 2.0);
-    assert_eq!(value(&h, PERC_CANCEL), 0.0, "the VTW never cancels the 1' drawbar");
+    assert_eq!(
+        value(&h, PERC_CANCEL),
+        0.0,
+        "the VTW never cancels the 1' drawbar"
+    );
     // The state names the id and the host's hash.
     let saved = save_state(&h);
-    assert!(saved.ends_with(&[b"org.oscairn.organ.roland-vtw".as_slice(), &2u32.to_le_bytes(), b"cc"].concat()), "{saved:?}");
+    assert!(
+        saved.ends_with(
+            &[
+                b"org.oscairn.organ.roland-vtw".as_slice(),
+                &2u32.to_le_bytes(),
+                b"cc"
+            ]
+            .concat()
+        ),
+        "{saved:?}"
+    );
 }
 
 #[test]
@@ -958,14 +1284,24 @@ fn a_host_without_draft_5_lists_the_built_in_model_and_the_folders_beside_the_pl
 fn a_state_gets_the_exact_item_then_the_same_id_then_the_built_in_model() {
     let b3 = shipped("Models/hammond", "Hammond B-3");
     let mut rec = Recorder::default();
-    let host = draft5_host(&mut rec, &[["org.oscairn.organ.hammond-b3", "Hammond B-3", "h1", &b3]]);
+    let host = draft5_host(
+        &mut rec,
+        &[["org.oscairn.organ.hammond-b3", "Hammond B-3", "h1", &b3]],
+    );
     let mut h = Host::with(&*host, SR);
     choose(&mut h, 1.0);
     h.block(BLOCK, vec![param(PERC_DROP, -1.0)]);
     let saved = save_state(&h);
     let saved_with = |id: &str, sha: &str| {
         let params = &saved[..8 + 4 * PARAM_COUNT];
-        [params, &(id.len() as u32).to_le_bytes(), id.as_bytes(), &(sha.len() as u32).to_le_bytes(), sha.as_bytes()].concat()
+        [
+            params,
+            &(id.len() as u32).to_le_bytes(),
+            id.as_bytes(),
+            &(sha.len() as u32).to_le_bytes(),
+            sha.as_bytes(),
+        ]
+        .concat()
     };
     assert_eq!(saved, saved_with("org.oscairn.organ.hammond-b3", "h1"));
 
@@ -976,10 +1312,19 @@ fn a_state_gets_the_exact_item_then_the_same_id_then_the_built_in_model() {
     assert!(rec.logs.is_empty(), "{:?}", rec.logs);
 
     // The hash changed since the save: the installed item with the id plays, and says so.
-    assert!(load_state(&h, &saved_with("org.oscairn.organ.hammond-b3", "old")));
+    assert!(load_state(
+        &h,
+        &saved_with("org.oscairn.organ.hammond-b3", "old")
+    ));
     assert_eq!(value(&h, TONEWHEEL_MODEL), 1.0);
     assert_eq!(value(&h, PERC_DROP), -1.0, "the state's values stay");
-    assert!(rec.logs.iter().any(|l| l.contains("Hammond B-3") && l.contains("has changed")), "{:?}", rec.logs);
+    assert!(
+        rec.logs
+            .iter()
+            .any(|l| l.contains("Hammond B-3") && l.contains("has changed")),
+        "{:?}",
+        rec.logs
+    );
 
     // A state from 0.1.x names the id and no hash: the item, nothing reported.
     rec.logs.clear();
@@ -998,7 +1343,13 @@ fn a_state_gets_the_exact_item_then_the_same_id_then_the_built_in_model() {
     assert!(load_state(&h2, &saved));
     assert_eq!(value(&h2, TONEWHEEL_MODEL), 0.0);
     assert_eq!(value(&h2, PERC_DROP), -1.0);
-    assert!(rec2.logs.iter().any(|l| l.contains("org.oscairn.organ.hammond-b3") && l.contains("not installed")), "{:?}", rec2.logs);
+    assert!(
+        rec2.logs
+            .iter()
+            .any(|l| l.contains("org.oscairn.organ.hammond-b3") && l.contains("not installed")),
+        "{:?}",
+        rec2.logs
+    );
 
     // Both names of the built-in model load it, quietly.
     rec2.logs.clear();

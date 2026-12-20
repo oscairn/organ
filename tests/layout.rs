@@ -29,12 +29,26 @@ fn check_layout(name: &str, schema: &Value) -> Vec<String> {
 
     // The parameter ids the file names.
     let mut named = std::collections::BTreeSet::new();
-    let pages = node.get("pages").and_then(Value::as_array).cloned().unwrap_or_default();
+    let pages = node
+        .get("pages")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
     for (p, page) in pages.iter().enumerate() {
-        let elements = page.get("elements").and_then(Value::as_array).cloned().unwrap_or_default();
+        let elements = page
+            .get("elements")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
         for (e, element) in elements.iter().enumerate() {
             let path = format!("{name} page {p} element {e}");
-            for reference in [element.get("parameter"), element.get("visible").and_then(|v| v.get("parameter"))].into_iter().flatten() {
+            for reference in [
+                element.get("parameter"),
+                element.get("visible").and_then(|v| v.get("parameter")),
+            ]
+            .into_iter()
+            .flatten()
+            {
                 match reference.get("id").and_then(Value::as_u64) {
                     Some(id) => {
                         named.insert(id);
@@ -42,7 +56,9 @@ fn check_layout(name: &str, schema: &Value) -> Vec<String> {
                             out.push(format!("{path}: parameter {id} is not in INFO"));
                         }
                     }
-                    None => out.push(format!("{path}: parameter reference has no id: {reference}")),
+                    None => out.push(format!(
+                        "{path}: parameter reference has no id: {reference}"
+                    )),
                 }
             }
         }
@@ -50,7 +66,10 @@ fn check_layout(name: &str, schema: &Value) -> Vec<String> {
     // Every parameter in INFO appears on some page.
     for (i, info) in INFO.iter().enumerate() {
         if !named.contains(&(i as u64)) {
-            out.push(format!("{name}: parameter {i} ({}) is on no page", info.name));
+            out.push(format!(
+                "{name}: parameter {i} ({}) is on no page",
+                info.name
+            ));
         }
     }
     out
@@ -58,8 +77,10 @@ fn check_layout(name: &str, schema: &Value) -> Vec<String> {
 
 #[test]
 fn layouts_validate_against_the_schema_and_name_every_parameter() {
-    let schema: Value = serde_json::from_str(&std::fs::read_to_string(SCHEMA).expect("tests/layout-file.schema.json missing"))
-        .expect("host schema is not JSON");
+    let schema: Value = serde_json::from_str(
+        &std::fs::read_to_string(SCHEMA).expect("tests/layout-file.schema.json missing"),
+    )
+    .expect("host schema is not JSON");
     let mut out = Vec::new();
     for name in LAYOUTS {
         out.extend(check_layout(name, &schema));

@@ -13,15 +13,17 @@ const SR: f64 = 48000.0;
 
 fn incs() -> [u32; NW] {
     let mut inc = [0u32; NW];
-    for w in 0..WHEEL_COUNT {
-        inc[w] = ((wheel_freq(w) / SR) * 4294967296.0) as u32;
+    for (w, x) in inc[..WHEEL_COUNT].iter_mut().enumerate() {
+        *x = ((wheel_freq(w) / SR) * 4294967296.0) as u32;
     }
     inc
 }
 
 fn table(bits: u32) -> Vec<f32> {
     let n = 1usize << bits;
-    (0..=n).map(|i| (2.0 * PI * i as f64 / n as f64).sin() as f32).collect()
+    (0..=n)
+        .map(|i| (2.0 * PI * i as f64 / n as f64).sin() as f32)
+        .collect()
 }
 
 /// The reference: the exact sine of the 32-bit phase accumulator.
@@ -46,7 +48,13 @@ struct Table {
 
 impl Table {
     fn new(bits: u32, quad: bool) -> Self {
-        Table { t: table(bits), shift: 32 - bits, phase: [0; NW], inc: incs(), quad }
+        Table {
+            t: table(bits),
+            shift: 32 - bits,
+            phase: [0; NW],
+            inc: incs(),
+            quad,
+        }
     }
     #[inline(always)]
     fn val(&self, p: u32) -> f32 {
@@ -64,13 +72,15 @@ impl Table {
 
 impl Osc for Table {
     fn block(&mut self, gain: &[f32; NW], out: &mut [f32; N]) {
-        for s in 0..N {
+        for o in out.iter_mut() {
             let mut acc = 0.0;
+            #[allow(clippy::needless_range_loop)]
+            // the body calls self.val, which borrows all of self
             for w in 0..NW {
                 self.phase[w] = self.phase[w].wrapping_add(self.inc[w]);
                 acc += self.val(self.phase[w]) * gain[w];
             }
-            out[s] = acc;
+            *o = acc;
         }
     }
     fn one(&mut self, w: usize) -> f32 {
@@ -92,9 +102,14 @@ struct Circle {
 impl Circle {
     fn new(renorm: bool) -> Self {
         let inc = incs();
-        let mut o = Circle { s: [0.0; NW], c: [0.0; NW], e: [0.0; NW], renorm };
-        for w in 0..NW {
-            let om = 2.0 * PI * inc[w] as f64 / 4294967296.0;
+        let mut o = Circle {
+            s: [0.0; NW],
+            c: [0.0; NW],
+            e: [0.0; NW],
+            renorm,
+        };
+        for (w, &inc_w) in inc.iter().enumerate() {
+            let om = 2.0 * PI * inc_w as f64 / 4294967296.0;
             let e = 2.0 * (om / 2.0).sin();
             o.e[w] = e as f32;
             // s0 = sin 0 = 0, s1 = sin om: c0 = (s1 - s0) / e + e * s0.
@@ -145,7 +160,8 @@ impl Osc for Circle {
                     }
                 }
                 for l in 0..4 {
-                    a[l] += (k[0][l] * s[0][l] + k[1][l] * s[1][l]) + (k[2][l] * s[2][l] + k[3][l] * s[3][l]);
+                    a[l] += (k[0][l] * s[0][l] + k[1][l] * s[1][l])
+                        + (k[2][l] * s[2][l] + k[3][l] * s[3][l]);
                 }
             }
             for g in 0..G {
@@ -182,11 +198,11 @@ fn circle_error(renorm: bool, secs: f64) -> (f64, f64) {
     }
     let inc = incs();
     let (mut amp, mut cents) = (0.0f64, 0.0f64);
-    for w in 0..WHEEL_COUNT {
+    for (w, &inc_w) in inc[..WHEEL_COUNT].iter().enumerate() {
         let (s, c, e) = (o.s[w] as f64, o.c[w] as f64, o.e[w] as f64);
         let a = ((s * s + c * c - e * s * c) / (1.0 - e * e / 4.0)).sqrt();
         amp = amp.max((a - 1.0).abs());
-        let om = 2.0 * PI * inc[w] as f64 / 4294967296.0;
+        let om = 2.0 * PI * inc_w as f64 / 4294967296.0;
         let om_f32 = 2.0 * (e / 2.0).asin();
         cents = cents.max((1200.0 * (om_f32 / om).log2()).abs());
     }
@@ -200,6 +216,8 @@ struct Poly {
 }
 
 #[inline(always)]
+// The study's minimax coefficients: 3.141_592 is the fit, not pi, so it stays.
+#[allow(clippy::approx_constant)]
 fn poly_sin(p: u32) -> f32 {
     // x in [-1, 1) is the phase in half turns; fold to [-1/2, 1/2] and use
     // sin(pi x) with sin(pi (1 - x)) = sin(pi x).
@@ -208,7 +226,7 @@ fn poly_sin(p: u32) -> f32 {
     let y = (0.5 - (ax - 0.5).abs()).copysign(x);
     let y2 = y * y;
     // Minimax-style coefficients for sin(pi y), |y| <= 1/2.
-    y * (3.141_592_0 + y2 * (-5.167_708 + y2 * (2.549_761_4 + y2 * -0.586_666_4)))
+    y * (3.141_592 + y2 * (-5.167_708 + y2 * (2.549_761_4 + y2 * -0.586_666_4)))
 }
 
 impl Osc for Poly {
@@ -229,8 +247,8 @@ impl Osc for Poly {
                     a[l] += k[l] * poly_sin(p[l]);
                 }
             }
-            for l in 0..4 {
-                self.phase[g * 4 + l] = p[l];
+            for (l, &pl) in p.iter().enumerate() {
+                self.phase[g * 4 + l] = pl;
             }
         }
         for (o, a) in out.iter_mut().zip(acc.iter()) {
@@ -274,8 +292,8 @@ fn error(mk: &dyn Fn() -> Box<dyn Osc>, secs: f64, blockwise: bool) -> f64 {
         while i < n {
             if blockwise {
                 o.block(&gain, &mut out);
-                for s in 0..N {
-                    worst = worst.max((out[s] as f64 - exact(inc[w], i + s as u64)).abs());
+                for (s, &x) in out.iter().enumerate() {
+                    worst = worst.max((x as f64 - exact(inc[w], i + s as u64)).abs());
                 }
                 i += N as u64;
             } else {
@@ -288,15 +306,26 @@ fn error(mk: &dyn Fn() -> Box<dyn Osc>, secs: f64, blockwise: bool) -> f64 {
 }
 
 #[test]
+// The study's table of variants is clearer written out than as a type alias.
+#[allow(clippy::type_complexity)]
 fn osc_study() {
     let kinds: [(&str, &dyn Fn() -> Box<dyn Osc>); 4] = [
-        ("table 2048 + interp + quad read (today)", &|| Box::new(Table::new(11, true))),
+        ("table 2048 + interp + quad read (today)", &|| {
+            Box::new(Table::new(11, true))
+        }),
         ("table 2048 + interp", &|| Box::new(Table::new(11, false))),
         ("table 256 + interp", &|| Box::new(Table::new(8, false))),
-        ("phase + 7th-order polynomial", &|| Box::new(Poly { phase: [0; NW], inc: incs() })),
+        ("phase + 7th-order polynomial", &|| {
+            Box::new(Poly {
+                phase: [0; NW],
+                inc: incs(),
+            })
+        }),
     ];
     // OSC_LONG=<seconds> runs the circle's drift test longer.
-    let long = std::env::var("OSC_LONG").map(|v| v.parse().unwrap()).unwrap_or(10.0);
+    let long = std::env::var("OSC_LONG")
+        .map(|v| v.parse().unwrap())
+        .unwrap_or(10.0);
     for (name, mk) in kinds {
         let us = cost(&mut *mk());
         let err = error(mk, 10.0, true);

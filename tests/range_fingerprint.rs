@@ -63,11 +63,22 @@ fn render_manual(voicing: &Voicing) -> u64 {
 /// Windows renders differently in the last bits (its runtime's sin fills the
 /// tables, see `tests/fingerprint.rs`), so it has its own value, recorded
 /// from CI's output.
-const WANT: u64 = if cfg!(target_os = "windows") { 5816974732581308045 } else { 9676458179771009785 };
+const WANT: u64 = if cfg!(target_os = "windows") {
+    5816974732581308045
+} else {
+    9676458179771009785
+};
 
 #[test]
 fn the_manual_renders_as_before() {
     for mode in [OutOfRange::Extend, OutOfRange::Fold] {
-        assert_eq!(render_manual(&Voicing { out_of_range: mode, ..Voicing::default() }), WANT, "{mode:?}");
+        assert_eq!(
+            render_manual(&Voicing {
+                out_of_range: mode,
+                ..Voicing::default()
+            }),
+            WANT,
+            "{mode:?}"
+        );
     }
 }

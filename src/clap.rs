@@ -37,10 +37,11 @@ use crate::voicing::Voicing;
 pub const PLUGIN_ID: &CStr = c"org.oscairn.organ";
 pub const PLUGIN_NAME: &CStr = c"Oscairn Organ";
 // The descriptor's version is the crate's (tools/release/version.py reads it there).
-const VERSION: &CStr = match CStr::from_bytes_with_nul(concat!(env!("CARGO_PKG_VERSION"), "\0").as_bytes()) {
-    Ok(v) => v,
-    Err(_) => panic!("crate version"),
-};
+const VERSION: &CStr =
+    match CStr::from_bytes_with_nul(concat!(env!("CARGO_PKG_VERSION"), "\0").as_bytes()) {
+        Ok(v) => v,
+        Err(_) => panic!("crate version"),
+    };
 
 static DESCRIPTOR: clap_plugin_descriptor = clap_plugin_descriptor {
     clap_version: CLAP_VERSION,
@@ -176,17 +177,20 @@ impl Instance {
     /// key struck more than once gets one NOTE_END per note-on, oldest first.
     fn for_each_note_end(&mut self, mut f: impl FnMut(clap_event_note)) {
         let ended = self.engine.take_ended();
-        for i in 0..ended.len() {
-            let (time, k) = ended[i];
+        for &(time, k) in ended.iter() {
             // The engine reports the key index; the pending note-ons are
             // indexed by MIDI key.
             let key = k + crate::dsp::KEY_LOW;
             // A note-on after the silence in the same block started a new
             // sound: it stays pending until that one ends.
             let count = self.note_pending_count[key as usize] as usize;
-            let before = self.note_pending[key as usize][..count].iter().filter(|a| a.3 <= time).count();
+            let before = self.note_pending[key as usize][..count]
+                .iter()
+                .filter(|a| a.3 <= time)
+                .count();
             for _ in 0..before {
-                let addr = Self::pending_pop(&mut self.note_pending, &mut self.note_pending_count, key);
+                let addr =
+                    Self::pending_pop(&mut self.note_pending, &mut self.note_pending_count, key);
                 f(Self::note_end(addr, time, key));
             }
         }
@@ -274,7 +278,10 @@ impl Instance {
     /// The host changed the Tonewheel Model parameter (audio or main thread):
     /// the main thread loads the model (`plugin_on_main_thread`).
     fn ask_for_model(&self, value: f64) {
-        self.want_model.store(crate::params::clamp_raw(TONEWHEEL_MODEL, value), Ordering::Relaxed);
+        self.want_model.store(
+            crate::params::clamp_raw(TONEWHEEL_MODEL, value),
+            Ordering::Relaxed,
+        );
         if let Some(callback) = unsafe { self.host.as_ref() }.and_then(|h| h.request_callback) {
             unsafe { callback(self.host) };
         }
@@ -298,7 +305,9 @@ impl Instance {
     /// Main thread: list the host's voicing items again; false (the models
     /// are left as they were) when the host has no draft 5.
     fn refresh_host_items(&mut self) -> bool {
-        let Some(items) = host_items(self.host) else { return false };
+        let Some(items) = host_items(self.host) else {
+            return false;
+        };
         self.models = std::iter::once(Listed::built_in()).chain(items).collect();
         true
     }
@@ -308,7 +317,10 @@ impl Instance {
         let mut refused = Vec::new();
         self.models = model::list(folders, &mut refused);
         for reason in refused {
-            self.log(CLAP_LOG_WARNING, &format!("voicing model refused: {reason}"));
+            self.log(
+                CLAP_LOG_WARNING,
+                &format!("voicing model refused: {reason}"),
+            );
         }
     }
 
@@ -323,8 +335,20 @@ impl Instance {
         let read = match self.models.get(index) {
             None => Err(format!("there is no voicing model {index}")),
             Some(Listed { path: None, .. }) => Ok(Model::built_in()),
-            Some(Listed { path: Some(path), id, .. }) => model::read(path).and_then(|m| {
-                if &m.id == id { Ok(m) } else { Err(format!("{}: its id changed to {} since it was listed", path.display(), m.id)) }
+            Some(Listed {
+                path: Some(path),
+                id,
+                ..
+            }) => model::read(path).and_then(|m| {
+                if &m.id == id {
+                    Ok(m)
+                } else {
+                    Err(format!(
+                        "{}: its id changed to {} since it was listed",
+                        path.display(),
+                        m.id
+                    ))
+                }
             }),
         };
         let m = match read {
@@ -376,8 +400,14 @@ unsafe extern "C" fn entry_init(path: *const c_char) -> bool {
 /// A NUL-terminated field of an `oscairn_item_t` as text; `None` when it is
 /// not UTF-8 or has no NUL.
 fn item_text(field: &[c_char]) -> Option<String> {
-    let bytes: Vec<u8> = field.iter().take_while(|&&c| c != 0).map(|&c| c as u8).collect();
-    (bytes.len() < field.len()).then(|| String::from_utf8(bytes).ok()).flatten()
+    let bytes: Vec<u8> = field
+        .iter()
+        .take_while(|&&c| c != 0)
+        .map(|&c| c as _)
+        .collect();
+    (bytes.len() < field.len())
+        .then(|| String::from_utf8(bytes).ok())
+        .flatten()
 }
 
 /// Main thread: the installed voicing items the host lists (oscairn.assets
@@ -390,7 +420,8 @@ fn host_items(host: *const clap_host) -> Option<Vec<Listed>> {
     let assets = unsafe { assets.as_ref() }?;
     let (item_count, item_get) = (assets.item_count?, assets.item_get?);
     let ty = std::ffi::CString::new(model::FORMAT).ok()?;
-    let count = unsafe { item_count(host, ty.as_ptr(), model::VERSION as u32) }.min(OSCAIRN_ITEMS_MAX);
+    let count =
+        unsafe { item_count(host, ty.as_ptr(), model::VERSION as u32) }.min(OSCAIRN_ITEMS_MAX);
     let mut out = Vec::new();
     for index in 0..count {
         if out.len() + 1 == MAX_MODELS {
@@ -403,15 +434,26 @@ fn host_items(host: *const clap_host) -> Option<Vec<Listed>> {
         }
         // The host's listing is data: an entry with an unreadable id, name or
         // path, or that takes the built-in model's id, is left out.
-        let (Some(id), Some(name), Some(path), Some(sha256)) =
-            (item_text(&item.id), item_text(&item.name), item_text(&item.path), item_text(&item.sha256))
-        else {
+        let (Some(id), Some(name), Some(path), Some(sha256)) = (
+            item_text(&item.id),
+            item_text(&item.name),
+            item_text(&item.path),
+            item_text(&item.sha256),
+        ) else {
             continue;
         };
-        if id.is_empty() || model::BUILT_IN_ID == id || model::BUILT_IN_ALIASES.contains(&id.as_str()) {
+        if id.is_empty()
+            || model::BUILT_IN_ID == id
+            || model::BUILT_IN_ALIASES.contains(&id.as_str())
+        {
             continue;
         }
-        out.push(Listed { id, name, sha256, path: Some(PathBuf::from(path)) });
+        out.push(Listed {
+            id,
+            name,
+            sha256,
+            path: Some(PathBuf::from(path)),
+        });
     }
     Some(out)
 }
@@ -420,12 +462,22 @@ fn host_items(host: *const clap_host) -> Option<Vec<Listed>> {
 /// (docs/models.md, "Installing"): `Voicings` and each `Voicings-<Maker>`
 /// beside the plugin file, under `Oscairn Organ`, in name order.
 fn model_folders() -> Vec<PathBuf> {
-    let Some(root) = PLUGIN_PATH.get().and_then(|p| p.parent()).map(|d| d.join("Oscairn Organ")) else { return Vec::new() };
+    let Some(root) = PLUGIN_PATH
+        .get()
+        .and_then(|p| p.parent())
+        .map(|d| d.join("Oscairn Organ"))
+    else {
+        return Vec::new();
+    };
     let mut folders: Vec<PathBuf> = std::fs::read_dir(&root)
         .into_iter()
         .flatten()
         .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n == "Voicings" || n.starts_with("Voicings-")))
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n == "Voicings" || n.starts_with("Voicings-"))
+        })
         .collect();
     folders.sort();
     folders
@@ -477,8 +529,8 @@ unsafe extern "C" fn factory_create(
     // The host's values are the starting point: the first block must not
     // report every default as a change.
     let mut last_flushed = [0u32; PARAM_COUNT];
-    for i in 0..PARAM_COUNT {
-        last_flushed[i] = params.get(i);
+    for (i, slot) in last_flushed.iter_mut().enumerate() {
+        *slot = params.get(i);
     }
     let instance = Box::new(Instance {
         api: clap_plugin {
@@ -521,7 +573,8 @@ unsafe extern "C" fn factory_create(
 unsafe extern "C" fn plugin_init(p: *const clap_plugin) -> bool {
     let inst = Instance::from_raw(p);
     if let Some(get) = unsafe { inst.host.as_ref() }.and_then(|h| h.get_extension) {
-        inst.host_params_ext = unsafe { get(inst.host, CLAP_EXT_PARAMS.as_ptr()) } as *const clap_host_params;
+        inst.host_params_ext =
+            unsafe { get(inst.host, CLAP_EXT_PARAMS.as_ptr()) } as *const clap_host_params;
         inst.host_log = unsafe { get(inst.host, CLAP_EXT_LOG.as_ptr()) } as *const clap_host_log;
     }
     inst.refresh_models();
@@ -574,7 +627,10 @@ unsafe extern "C" fn plugin_on_main_thread(p: *const clap_plugin) {
     }
 }
 
-unsafe extern "C" fn plugin_process(p: *const clap_plugin, process: *const clap_process) -> clap_process_status {
+unsafe extern "C" fn plugin_process(
+    p: *const clap_plugin,
+    process: *const clap_process,
+) -> clap_process_status {
     let inst = Instance::from_raw(p);
     if !inst.processing {
         return CLAP_PROCESS_SLEEP;
@@ -598,7 +654,12 @@ unsafe extern "C" fn plugin_process(p: *const clap_plugin, process: *const clap_
             if ty == CLAP_EVENT_NOTE_ON {
                 let e = unsafe { &*(header as *const clap_event_note) };
                 if (0..128).contains(&e.key) {
-                    inst.note_on(e.key as u8, e.velocity, time, (e.note_id, e.port_index, e.channel));
+                    inst.note_on(
+                        e.key as u8,
+                        e.velocity,
+                        time,
+                        (e.note_id, e.port_index, e.channel),
+                    );
                 }
             } else if ty == CLAP_EVENT_NOTE_OFF || ty == CLAP_EVENT_NOTE_CHOKE {
                 let e = unsafe { &*(header as *const clap_event_note) };
@@ -699,7 +760,10 @@ fn set_param(inst: &mut Instance, id: clap_id, value: f64) {
     }
 }
 
-unsafe extern "C" fn plugin_get_extension(p: *const clap_plugin, id: *const c_char) -> *const c_void {
+unsafe extern "C" fn plugin_get_extension(
+    p: *const clap_plugin,
+    id: *const c_char,
+) -> *const c_void {
     if id.is_null() {
         return std::ptr::null();
     }
@@ -750,7 +814,11 @@ unsafe extern "C" fn params_get_info(
     let info = &INFO[index as usize];
     let inst = Instance::from_raw(p);
     // The loaded model's defaults, and the model count for its own parameter.
-    let max = if index as usize == TONEWHEEL_MODEL { (inst.models.len() - 1) as f64 } else { info.max };
+    let max = if index as usize == TONEWHEEL_MODEL {
+        (inst.models.len() - 1) as f64
+    } else {
+        info.max
+    };
     let default = inst.defaults[index as usize];
     unsafe {
         (*out).id = info.id;
@@ -762,8 +830,8 @@ unsafe extern "C" fn params_get_info(
         (*out).cookie = std::ptr::null_mut();
         let name = info.name.as_bytes();
         let n = name.len().min(CLAP_NAME_SIZE - 1);
-        for i in 0..n {
-            (*out).name[i] = name[i] as c_char;
+        for (i, &b) in name[..n].iter().enumerate() {
+            (*out).name[i] = b as c_char;
         }
         (*out).name[n] = 0;
         for i in 0..CLAP_PATH_SIZE {
@@ -776,11 +844,7 @@ unsafe extern "C" fn params_get_info(
     true
 }
 
-unsafe extern "C" fn params_get_value(
-    p: *const clap_plugin,
-    id: clap_id,
-    out: *mut f64,
-) -> bool {
+unsafe extern "C" fn params_get_value(p: *const clap_plugin, id: clap_id, out: *mut f64) -> bool {
     if out.is_null() || id as usize >= PARAM_COUNT {
         return false;
     }
@@ -823,7 +887,10 @@ unsafe extern "C" fn params_value_to_text(
         if p.is_null() {
             return false;
         }
-        match Instance::from_raw(p).models.get(value.round().max(0.0) as usize) {
+        match Instance::from_raw(p)
+            .models
+            .get(value.round().max(0.0) as usize)
+        {
             Some(m) => m.name.clone(),
             None => return false,
         }
@@ -832,7 +899,8 @@ unsafe extern "C" fn params_value_to_text(
     } else if let Some(names) = choice_names(id) {
         names[(value.round() as usize).min(1)].to_string()
     } else if id == crate::params::VIBRATO as u32 {
-        ["Off", "V1", "V2", "V3", "C1", "C2", "C3", "Pitch"][(value.round() as usize).min(7)].to_string()
+        ["Off", "V1", "V2", "V3", "C1", "C2", "C3", "Pitch"][(value.round() as usize).min(7)]
+            .to_string()
     } else if (id as usize) < PARAM_COUNT && !crate::params::INFO[id as usize].stepped {
         // The continuous parameters past Volume are levels in dB.
         format!("{value:.1} dB")
@@ -842,8 +910,8 @@ unsafe extern "C" fn params_value_to_text(
     let bytes = text.as_bytes();
     let n = bytes.len().min(cap as usize - 1);
     unsafe {
-        for i in 0..n {
-            *out.add(i) = bytes[i] as c_char;
+        for (i, &b) in bytes[..n].iter().enumerate() {
+            *out.add(i) = b as c_char;
         }
         *out.add(n) = 0;
     }
@@ -867,17 +935,26 @@ unsafe extern "C" fn params_text_to_value(
         if p.is_null() {
             return false;
         }
-        match Instance::from_raw(p).models.iter().position(|m| m.name.eq_ignore_ascii_case(text) || m.id == text) {
+        match Instance::from_raw(p)
+            .models
+            .iter()
+            .position(|m| m.name.eq_ignore_ascii_case(text) || m.id == text)
+        {
             Some(i) => i as f64,
             None => return false,
         }
     } else if id == crate::params::VOLUME as u32 {
         // "70%", "70", "0.7" are all accepted; a bare number is a fraction.
         let Some(rest) = text.strip_suffix('%') else {
-            return text.parse::<f64>().map(|v| v.clamp(0.0, 1.0)).ok().map(|v| {
-                unsafe { *out = v };
-                true
-            }).unwrap_or(false);
+            return text
+                .parse::<f64>()
+                .map(|v| v.clamp(0.0, 1.0))
+                .ok()
+                .map(|v| {
+                    unsafe { *out = v };
+                    true
+                })
+                .unwrap_or(false);
         };
         match rest.trim().parse::<f64>() {
             Ok(p) => p.clamp(0.0, 100.0) / 100.0,
@@ -898,7 +975,11 @@ unsafe extern "C" fn params_text_to_value(
             None => return false,
         }
     } else {
-        match text.strip_suffix("dB").map_or(text, str::trim).parse::<f64>() {
+        match text
+            .strip_suffix("dB")
+            .map_or(text, str::trim)
+            .parse::<f64>()
+        {
             Ok(v) => v,
             Err(_) => return false,
         }
@@ -966,8 +1047,8 @@ unsafe extern "C" fn state_save(p: *const clap_plugin, stream: *const clap_ostre
     }
     let inst = Instance::from_raw(p);
     let mut raw = [0u32; PARAM_COUNT];
-    for i in 0..PARAM_COUNT {
-        raw[i] = inst.params.get(i);
+    for (i, r) in raw.iter_mut().enumerate() {
+        *r = inst.params.get(i);
     }
     let model = &inst.models[inst.model];
     let buf = state::save(&raw, &model.id, &model.sha256);
@@ -988,7 +1069,13 @@ unsafe extern "C" fn state_load(p: *const clap_plugin, stream: *const clap_istre
     // An older state is shorter; a stream may also return less than asked.
     let mut len = 0usize;
     while len < buf.len() {
-        let got = unsafe { read(stream, buf[len..].as_mut_ptr() as *mut c_void, (buf.len() - len) as u64) };
+        let got = unsafe {
+            read(
+                stream,
+                buf[len..].as_mut_ptr() as *mut c_void,
+                (buf.len() - len) as u64,
+            )
+        };
         if got <= 0 {
             break;
         }
@@ -1064,8 +1151,8 @@ unsafe extern "C" fn audio_ports_get(
             in_place_pair: CLAP_INVALID_ID,
         };
         let name = b"Main";
-        for i in 0..name.len() {
-            (*out).name[i] = name[i] as c_char;
+        for (i, &b) in name.iter().enumerate() {
+            (*out).name[i] = b as c_char;
         }
     }
     true
@@ -1101,8 +1188,8 @@ unsafe extern "C" fn note_ports_get(
             name: [0; CLAP_NAME_SIZE],
         };
         let name = b"Notes";
-        for i in 0..name.len() {
-            (*out).name[i] = name[i] as c_char;
+        for (i, &b) in name.iter().enumerate() {
+            (*out).name[i] = b as c_char;
         }
     }
     true
@@ -1158,7 +1245,10 @@ mod tests {
         inst.note_on(10, 1.0, 4, (78, 0, 5)); // below the manual: it plays
         assert_eq!(inst.note_pending_count[10], 1);
         let e = Instance::note_end((77, 0, 5), 9, 60);
-        assert_eq!((e.note_id, e.port_index, e.channel, e.key, e.header.time), (77, 0, 5, 60, 9));
+        assert_eq!(
+            (e.note_id, e.port_index, e.channel, e.key, e.header.time),
+            (77, 0, 5, 60, 9)
+        );
         unsafe { plugin_destroy(p) };
     }
 
@@ -1170,7 +1260,10 @@ mod tests {
         // The first block reported every default, because `last_flushed`
         // started at 0.
         for i in 0..PARAM_COUNT {
-            assert!(inst.take_param_change(i).is_none(), "parameter {i} reported before the host set it");
+            assert!(
+                inst.take_param_change(i).is_none(),
+                "parameter {i} reported before the host set it"
+            );
         }
         // A host value is not echoed back: the engine applies it during the
         // render, and the value is recorded as reported afterwards.
@@ -1179,7 +1272,10 @@ mod tests {
         let mut r = [0.0f32; 64];
         inst.engine.render(&inst.params, &mut l, &mut r);
         inst.sync_host_params();
-        assert!(inst.take_param_change(crate::params::VOLUME).is_none(), "host value echoed");
+        assert!(
+            inst.take_param_change(crate::params::VOLUME).is_none(),
+            "host value echoed"
+        );
         // A value the plugin changed itself is reported once.
         inst.params.set(0, 3);
         assert_eq!(inst.take_param_change(0), Some(3.0));
@@ -1239,7 +1335,8 @@ mod tests {
         let host = std::ptr::null();
         let p = unsafe { factory_create(&FACTORY, host, PLUGIN_ID.as_ptr()) };
         let inst = Instance::from_raw(p);
-        inst.engine.activate(48000.0, &crate::voicing::Voicing::default());
+        inst.engine
+            .activate(48000.0, &crate::voicing::Voicing::default());
         inst.note_on(60, 1.0, 0, (11, 0, 0));
         inst.engine.note_off(60, 0);
         let mut ends = Vec::new();
@@ -1273,7 +1370,15 @@ mod tests {
             assert!(unsafe { params_text_to_value(std::ptr::null(), id, text.as_ptr(), &mut out) });
             assert_eq!(out, value);
             let mut buf = [0 as c_char; 32];
-            assert!(unsafe { params_value_to_text(std::ptr::null(), id, value, buf.as_mut_ptr(), buf.len() as u32) });
+            assert!(unsafe {
+                params_value_to_text(
+                    std::ptr::null(),
+                    id,
+                    value,
+                    buf.as_mut_ptr(),
+                    buf.len() as u32,
+                )
+            });
             let got = unsafe { CStr::from_ptr(buf.as_ptr()) }.to_str().unwrap();
             assert_eq!(got, text.to_str().unwrap());
         }
@@ -1288,7 +1393,15 @@ mod tests {
             assert!(unsafe { params_text_to_value(std::ptr::null(), id, text.as_ptr(), &mut out) });
             assert_eq!(out, value);
             let mut buf = [0 as c_char; 32];
-            assert!(unsafe { params_value_to_text(std::ptr::null(), id, value, buf.as_mut_ptr(), buf.len() as u32) });
+            assert!(unsafe {
+                params_value_to_text(
+                    std::ptr::null(),
+                    id,
+                    value,
+                    buf.as_mut_ptr(),
+                    buf.len() as u32,
+                )
+            });
             let got = unsafe { CStr::from_ptr(buf.as_ptr()) }.to_str().unwrap();
             assert_eq!(got, text.to_str().unwrap());
         }
@@ -1296,7 +1409,18 @@ mod tests {
         // indexed it at id - 10, which wrapped: a panic across the C boundary.
         let mut buf = [0 as c_char; 32];
         let on = crate::params::PERC_ENABLE as clap_id;
-        assert!(unsafe { params_value_to_text(std::ptr::null(), on, 1.0, buf.as_mut_ptr(), buf.len() as u32) });
-        assert_eq!(unsafe { CStr::from_ptr(buf.as_ptr()) }.to_str().unwrap(), "1");
+        assert!(unsafe {
+            params_value_to_text(
+                std::ptr::null(),
+                on,
+                1.0,
+                buf.as_mut_ptr(),
+                buf.len() as u32,
+            )
+        });
+        assert_eq!(
+            unsafe { CStr::from_ptr(buf.as_ptr()) }.to_str().unwrap(),
+            "1"
+        );
     }
 }

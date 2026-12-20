@@ -42,8 +42,9 @@ use std::sync::atomic::Ordering;
 use crate::params::{Params, KEY_CLICK, PERC_ENABLE, PERC_LEVEL, PERC_TRIGGER, VIBRATO};
 use crate::voicing::{Voicing, Wave, FOOTAGES};
 use crate::wheels::{
-    fold_octaves, fold_pitch, key_wheel, source_wheel, wheel_freq, OutOfRange, ALL_WHEELS, DRAWBAR_OFFSET, KEY_BASE,
-    KEY_COUNT, PERC_SECOND_OFFSET, PERC_THIRD_OFFSET, WHEEL_COUNT, WHEEL_PAIR,
+    fold_octaves, fold_pitch, key_wheel, source_wheel, wheel_freq, OutOfRange, ALL_WHEELS,
+    DRAWBAR_OFFSET, KEY_BASE, KEY_COUNT, PERC_SECOND_OFFSET, PERC_THIRD_OFFSET, WHEEL_COUNT,
+    WHEEL_PAIR,
 };
 
 /// Every MIDI note is a key: the manual's sixty-one and the keys outside it
@@ -56,12 +57,12 @@ const TAPS: usize = 9;
 const TABLE_BITS: u32 = 11;
 const TABLE_SIZE: usize = 1 << TABLE_BITS; // 2048
 const PHASE_SHIFT: u32 = 32 - TABLE_BITS; // 21
-// Calibrated (oscairn/organ#1): at the default Volume a 10-note chord with
-// every drawbar out peaks just under full scale.
+                                          // Calibrated (oscairn/organ#1): at the default Volume a 10-note chord with
+                                          // every drawbar out peaks just under full scale.
 const OUT_SCALE: f32 = 0.22;
 /// Wheels padded to a whole number of SIMD groups; the pad wheels are silent.
 const NW: usize = 128;
-const _: () = assert!(NW >= ALL_WHEELS && NW % 16 == 0);
+const _: () = assert!(NW >= ALL_WHEELS && NW.is_multiple_of(16));
 /// Wheels per group: four lanes of four, so four independent recursions
 /// hide the multiply latency on an in-order core without spilling registers.
 const GROUP: usize = 16;
@@ -156,14 +157,21 @@ impl ComboBank {
     fn pool(&mut self, pitch: usize, x: f32, on: bool, held: bool) {
         let was_active = self.held_refs[pitch] != 0 || self.rel_refs[pitch] != 0;
         {
-            let (refs, gain) =
-                if held { (&mut self.held_refs, &mut self.gain_held) } else { (&mut self.rel_refs, &mut self.gain_rel) };
+            let (refs, gain) = if held {
+                (&mut self.held_refs, &mut self.gain_held)
+            } else {
+                (&mut self.rel_refs, &mut self.gain_rel)
+            };
             if on {
                 refs[pitch] += 1;
                 gain[pitch] += x;
             } else {
                 refs[pitch] -= 1;
-                gain[pitch] = if refs[pitch] == 0 { 0.0 } else { gain[pitch] - x };
+                gain[pitch] = if refs[pitch] == 0 {
+                    0.0
+                } else {
+                    gain[pitch] - x
+                };
             }
         }
         let now_active = self.held_refs[pitch] != 0 || self.rel_refs[pitch] != 0;
@@ -271,8 +279,9 @@ const MAX_ENDED: usize = 32;
 /// (`MAXKEYS`, 128) the last value holds. The count is every held key
 /// (src/tonegen.c:3093).
 pub(crate) fn robbing_curve_db(keys: usize) -> f32 {
-    const TABLE: [f32; 11] =
-        [0.0, 0.0, -1.1598, -2.0291, -2.4987, -2.9952, -3.5218, -4.0823, -4.6815, -4.9975, -4.9998];
+    const TABLE: [f32; 11] = [
+        0.0, 0.0, -1.1598, -2.0291, -2.4987, -2.9952, -3.5218, -4.0823, -4.6815, -4.9975, -4.9998,
+    ];
     const MAXKEYS: usize = 128;
     const U: f32 = -5.0;
     const V: f32 = -9.0;
@@ -340,7 +349,10 @@ impl Derived {
         // drawbars alone. At 0 dB the factor is exactly 1.0, so the taps are
         // bit for bit what they were.
         if params.get(PERC_ENABLE) != 0 && params.get(crate::params::PERC_LEVEL) != 0 {
-            let drop_db = crate::params::raw_value(crate::params::PERC_DROP, params.get(crate::params::PERC_DROP)) as f32;
+            let drop_db = crate::params::raw_value(
+                crate::params::PERC_DROP,
+                params.get(crate::params::PERC_DROP),
+            ) as f32;
             let drop = db_to_gain(drop_db);
             for slot in gain.iter_mut() {
                 *slot *= drop;
@@ -349,14 +361,18 @@ impl Derived {
         // Modes 1-3 are the scanner's vibrato, 4-6 the scanner's chorus, 7 the
         // transistor generator's pitch vibrato. Mode 7 leaves the scanner dry.
         let mode = params.get(VIBRATO).min(7) as usize;
-        let vib_depth = if mode >= 1 && mode <= 3 {
+        let vib_depth = if (1..=3).contains(&mode) {
             VIB_DEPTH[mode - 1]
-        } else if mode >= 4 && mode <= 6 {
+        } else if (4..=6).contains(&mode) {
             VIB_DEPTH[mode - 4]
         } else {
             0.0
         };
-        let chorus_mix = if mode >= 4 && mode <= 6 { CHORUS_MIX[mode - 4] } else { 0.0 };
+        let chorus_mix = if (4..=6).contains(&mode) {
+            CHORUS_MIX[mode - 4]
+        } else {
+            0.0
+        };
         let mut footage = [0.0f32; FOOTAGES];
         for f in 0..FOOTAGES {
             footage[f] = drawbars[FOOTAGE_DRAWBAR[f]] as f32 / 8.0;
@@ -381,7 +397,10 @@ impl Derived {
             },
             pitch_vib: mode == 7,
             footage,
-            robbing_depth_db: crate::params::raw_value(crate::params::ROBBING_DEPTH, params.get(crate::params::ROBBING_DEPTH)) as f32,
+            robbing_depth_db: crate::params::raw_value(
+                crate::params::ROBBING_DEPTH,
+                params.get(crate::params::ROBBING_DEPTH),
+            ) as f32,
         }
     }
 }
@@ -406,7 +425,6 @@ enum Event {
     Sustain { on: bool },
 }
 
-
 #[derive(Clone, Copy)]
 struct Timed {
     time: u32,
@@ -423,7 +441,6 @@ struct ClickVoice {
     age: u32,
     gain: f32,
 }
-
 
 /// Hands a prepared engine (`Engine::take_voicing`'s `other`) from the main
 /// thread to the audio thread with atomics only: no lock and no allocation on
@@ -442,6 +459,12 @@ const SWAP_EMPTY: u8 = 0;
 const SWAP_READY: u8 = 1;
 const SWAP_TAKING: u8 = 2;
 const SWAP_TAKEN: u8 = 3;
+
+impl Default for VoicingSwap {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl VoicingSwap {
     pub fn new() -> Self {
@@ -465,7 +488,16 @@ impl VoicingSwap {
         loop {
             match self.state.load(Ordering::Acquire) {
                 SWAP_READY => {
-                    if self.state.compare_exchange(SWAP_READY, SWAP_EMPTY, Ordering::Acquire, Ordering::Acquire).is_ok() {
+                    if self
+                        .state
+                        .compare_exchange(
+                            SWAP_READY,
+                            SWAP_EMPTY,
+                            Ordering::Acquire,
+                            Ordering::Acquire,
+                        )
+                        .is_ok()
+                    {
                         break;
                     }
                 }
@@ -487,7 +519,16 @@ impl VoicingSwap {
         if self.state.load(Ordering::Relaxed) != SWAP_READY {
             return;
         }
-        if self.state.compare_exchange(SWAP_READY, SWAP_TAKING, Ordering::Acquire, Ordering::Relaxed).is_ok() {
+        if self
+            .state
+            .compare_exchange(
+                SWAP_READY,
+                SWAP_TAKING,
+                Ordering::Acquire,
+                Ordering::Relaxed,
+            )
+            .is_ok()
+        {
             // The main thread does not touch the slot while it is taking.
             let prepared = unsafe { &mut *self.slot.load(Ordering::Relaxed) };
             engine.take_voicing(prepared);
@@ -681,6 +722,12 @@ pub struct Engine {
 
 const RNG_SEED: [u32; 4] = [0x1234_5678, 0x9E37_79B9, 0x7F4A_7C15, 0x2545_F491];
 
+impl Default for Engine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Engine {
     pub fn new() -> Self {
         Engine {
@@ -738,7 +785,10 @@ impl Engine {
             perc_c0: [[0.0; 2]; KEYS],
             perc_inc: [[0; 2]; KEYS],
             perc_tap: [[0; 2]; KEYS],
-            events: [Timed { time: 0, ev: Event::NoteOff { key: 0 } }; MAX_EVENTS],
+            events: [Timed {
+                time: 0,
+                ev: Event::NoteOff { key: 0 },
+            }; MAX_EVENTS],
             event_count: 0,
             event_head: 0,
             ended: [(0, 0); MAX_ENDED],
@@ -761,7 +811,13 @@ impl Engine {
             sample_click: 0.0,
             click_data: Vec::new(),
             click_clip: [[None; 2]; KEYS],
-            click_voice: [ClickVoice { start: 0, len: 0, pos: 0, age: 0, gain: 0.0 }; CLICK_VOICES],
+            click_voice: [ClickVoice {
+                start: 0,
+                len: 0,
+                pos: 0,
+                age: 0,
+                gain: 0.0,
+            }; CLICK_VOICES],
             click_age: 0,
             sampled_active: false,
             sample_rate: 48000.0,
@@ -805,8 +861,8 @@ impl Engine {
         // Loudness robbing (key compression): the curve is setBfree's shape
         // (src/tonegen.c:1885-1914), unscaled; the parameter is the only
         // depth (0 = off, -9 dB is the curve as setBfree has it).
-        for k in 0..=KEYS {
-            self.robbing_curve[k] = robbing_curve_db(k);
+        for (k, slot) in self.robbing_curve.iter_mut().enumerate() {
+            *slot = robbing_curve_db(k);
         }
         self.robbing_depth_db = f32::NAN;
         self.robbing_held = 0;
@@ -821,8 +877,8 @@ impl Engine {
             any_table |= self.is_table[w];
         }
         self.any_table = any_table;
-        for i in 0..=TABLE_SIZE {
-            self.table[i] = (2.0 * std::f64::consts::PI * i as f64 / TABLE_SIZE as f64).sin() as f32;
+        for (i, t) in self.table.iter_mut().enumerate() {
+            *t = (2.0 * std::f64::consts::PI * i as f64 / TABLE_SIZE as f64).sin() as f32;
         }
         for w in 0..ALL_WHEELS {
             self.wheel_inc[w] = ((wheel_freq(w) / sample_rate) * 4294967296.0) as u32;
@@ -839,8 +895,8 @@ impl Engine {
             let mut bank_edge = [0u32; MAX_BANKS];
             let mut bank_of = [0usize; FOOTAGES];
             let mut banks = 0usize;
-            for f in 0..FOOTAGES {
-                let width = voicing.combo[v].pulse[f].clamp(0.01, 0.99);
+            for (f, &pulse) in voicing.combo[v].pulse.iter().enumerate() {
+                let width = pulse.clamp(0.01, 0.99);
                 let edge = (width * 4294967296.0) as u32;
                 let mut b = 0;
                 while b < banks && bank_edge[b] != edge {
@@ -853,8 +909,8 @@ impl Engine {
                 bank_of[f] = b;
                 self.combo_level[v][f] = voicing.combo[v].level[f] * voicing.combo[v].output;
             }
-            for b in 0..banks {
-                self.combo_bank[v][b].edge = bank_edge[b];
+            for (b, &e) in bank_edge[..banks].iter().enumerate() {
+                self.combo_bank[v][b].edge = e;
             }
             self.combo_banks[v] = banks;
             self.footage_bank[v] = bank_of;
@@ -867,9 +923,9 @@ impl Engine {
         self.combo_vib = 0.006;
         // One counter per pitch class at its lowest pitch (MIDI 24-35); each
         // higher octave reads it shifted left, so the octaves cannot drift.
-        for c in 0..12 {
+        for (c, inc) in self.class_inc.iter_mut().enumerate() {
             let hz = 440.0 * 2f64.powf(((PITCH_LOW + c) as f64 - 69.0) / 12.0);
-            self.class_inc[c] = ((hz / sample_rate) * 4294967296.0) as u32;
+            *inc = ((hz / sample_rate) * 4294967296.0) as u32;
         }
         self.lfo_inc = ((SCANNER_HZ / sample_rate) * 4294967296.0) as u32;
         // Per-sample exponential decay factors.
@@ -890,19 +946,30 @@ impl Engine {
     fn resample_clicks(&mut self, voicing: &Voicing) {
         self.click_data.clear();
         self.click_clip = [[None; 2]; KEYS];
-        self.click_voice = [ClickVoice { start: 0, len: 0, pos: 0, age: 0, gain: 0.0 }; CLICK_VOICES];
+        self.click_voice = [ClickVoice {
+            start: 0,
+            len: 0,
+            pos: 0,
+            age: 0,
+            gain: 0.0,
+        }; CLICK_VOICES];
         self.click_age = 0;
         self.sampled_active = false;
         let Some(bank) = voicing.clicks else { return };
         let ratio = bank.sample_rate() / self.sample_rate;
         for k in 0..KEYS {
             for kind in 0..2 {
-                let clip = if kind == 0 { bank.key_on(KEY_LOW + k as u8) } else { bank.key_off(KEY_LOW + k as u8) };
+                let clip = if kind == 0 {
+                    bank.key_on(KEY_LOW + k as u8)
+                } else {
+                    bank.key_off(KEY_LOW + k as u8)
+                };
                 let Some(clip) = clip else { continue };
                 if clip.is_empty() {
                     continue;
                 }
-                let out_len = (clip.len() as f64 * self.sample_rate / bank.sample_rate()).round() as usize;
+                let out_len =
+                    (clip.len() as f64 * self.sample_rate / bank.sample_rate()).round() as usize;
                 let start = self.click_data.len() as u32;
                 for i in 0..out_len {
                     let src = i as f64 * ratio;
@@ -923,7 +990,9 @@ impl Engine {
         if self.sample_click == 0.0 || gain == 0.0 {
             return;
         }
-        let Some((start, len)) = self.click_clip[k][kind] else { return };
+        let Some((start, len)) = self.click_clip[k][kind] else {
+            return;
+        };
         let mut oldest = 0;
         for i in 1..CLICK_VOICES {
             if self.click_voice[i].age < self.click_voice[oldest].age {
@@ -931,7 +1000,13 @@ impl Engine {
             }
         }
         self.click_age = self.click_age.wrapping_add(1);
-        self.click_voice[oldest] = ClickVoice { start, len, pos: 0, age: self.click_age, gain };
+        self.click_voice[oldest] = ClickVoice {
+            start,
+            len,
+            pos: 0,
+            age: self.click_age,
+            gain,
+        };
         self.sampled_active = true;
     }
 
@@ -1068,9 +1143,9 @@ impl Engine {
         self.sounding = 0;
         self.release.fill(0.0);
         self.class_phase.fill(0);
-        for v in 0..2 {
-            for b in 0..MAX_BANKS {
-                self.combo_bank[v][b].clear();
+        for bank_row in self.combo_bank.iter_mut() {
+            for bank in bank_row.iter_mut() {
+                bank.clear();
             }
         }
         self.combo_fz.fill(0.0);
@@ -1079,13 +1154,22 @@ impl Engine {
         self.generator = Generator::Tonewheel;
         self.gains_dirty = true;
         self.click_amp = 0.0;
-        self.click_voice = [ClickVoice { start: 0, len: 0, pos: 0, age: 0, gain: 0.0 }; CLICK_VOICES];
+        self.click_voice = [ClickVoice {
+            start: 0,
+            len: 0,
+            pos: 0,
+            age: 0,
+            gain: 0.0,
+        }; CLICK_VOICES];
         self.click_age = 0;
         self.sampled_active = false;
         self.perc.fill(0.0);
         self.perc_s.fill(0.0);
         self.perc_c.fill(0.0);
-        self.events.fill(Timed { time: 0, ev: Event::NoteOff { key: 0 } });
+        self.events.fill(Timed {
+            time: 0,
+            ev: Event::NoteOff { key: 0 },
+        });
         self.event_count = 0;
         self.event_head = 0;
         self.ended_count = 0;
@@ -1119,17 +1203,26 @@ impl Engine {
 
     /// Queue a note-on at `time` samples into the next block.
     pub fn note_on(&mut self, key: u8, velocity: f64, time: u32) {
-        self.push(Timed { time, ev: Event::NoteOn { key, velocity } });
+        self.push(Timed {
+            time,
+            ev: Event::NoteOn { key, velocity },
+        });
     }
 
     /// Queue a note-off at `time` samples into the next block.
     pub fn note_off(&mut self, key: u8, time: u32) {
-        self.push(Timed { time, ev: Event::NoteOff { key } });
+        self.push(Timed {
+            time,
+            ev: Event::NoteOff { key },
+        });
     }
 
     /// Queue a parameter change at `time` samples into the next block.
     pub fn param(&mut self, id: u32, value: f64, time: u32) {
-        self.push(Timed { time, ev: Event::Param { id, value } });
+        self.push(Timed {
+            time,
+            ev: Event::Param { id, value },
+        });
     }
 
     /// The sustain pedal (MIDI CC64) at `time` samples into the next block.
@@ -1137,7 +1230,10 @@ impl Engine {
     /// release starts when the pedal is lifted. It is an event like any other,
     /// so a note released earlier in the same block is not held by it.
     pub fn sustain(&mut self, on: bool, time: u32) {
-        self.push(Timed { time, ev: Event::Sustain { on } });
+        self.push(Timed {
+            time,
+            ev: Event::Sustain { on },
+        });
     }
 
     fn push(&mut self, t: Timed) {
@@ -1168,7 +1264,9 @@ impl Engine {
     fn apply(&mut self, t: Timed, params: &Params) -> bool {
         match t.ev {
             Event::NoteOn { key, velocity } => {
-                let Some(k) = Self::key_index(key) else { return false };
+                let Some(k) = Self::key_index(key) else {
+                    return false;
+                };
                 let was_empty = self.held == 0;
                 let was_held = self.held & (1 << k) != 0;
                 self.held |= 1 << k;
@@ -1184,10 +1282,15 @@ impl Engine {
                 let perc_on = tonewheel && params.get(PERC_ENABLE) != 0;
                 let trigger_single = params.get(PERC_TRIGGER) == 0;
                 if perc_on && (!trigger_single || was_empty) {
-                    let level = if params.get(PERC_LEVEL) == 0 { PERC_SOFT } else { PERC_NORMAL };
+                    let level = if params.get(PERC_LEVEL) == 0 {
+                        PERC_SOFT
+                    } else {
+                        PERC_NORMAL
+                    };
                     self.perc[k] = level * velocity as f32;
                     self.perc_s[k] = 0.0;
-                    self.perc_c[k] = self.perc_c0[k][(params.get(crate::params::PERC_HARMONIC) != 0) as usize];
+                    self.perc_c[k] =
+                        self.perc_c0[k][(params.get(crate::params::PERC_HARMONIC) != 0) as usize];
                 }
                 if was_held {
                     // A re-press may start percussion and change the 1' tap.
@@ -1199,11 +1302,17 @@ impl Engine {
                 self.release[k] = 1.0;
             }
             Event::NoteOff { key } => {
-                let Some(k) = Self::key_index(key) else { return false };
+                let Some(k) = Self::key_index(key) else {
+                    return false;
+                };
                 if self.held & (1 << k) != 0 {
                     // Key-off click: the key's mechanical noise as it opens.
                     // The transistor generator has none.
-                    let click = if self.generator == Generator::Tonewheel { click_gain(params) } else { 0.0 };
+                    let click = if self.generator == Generator::Tonewheel {
+                        click_gain(params)
+                    } else {
+                        0.0
+                    };
                     if self.release[k] > 0.0 && click > 0.0 {
                         self.add_click(click);
                         self.start_sampled(k, 1, click);
@@ -1296,10 +1405,13 @@ impl Engine {
         let mode = self.out_of_range;
         for k in 0..KEYS {
             let key = KEY_LOW + k as u8;
-            for d in 0..TAPS {
-                self.tap[k][d] = key_wheel(key, DRAWBAR_OFFSET[d], mode);
+            for (d, &offset) in DRAWBAR_OFFSET.iter().enumerate() {
+                self.tap[k][d] = key_wheel(key, offset, mode);
             }
-            self.perc_tap[k] = [key_wheel(key, PERC_SECOND_OFFSET, mode), key_wheel(key, PERC_THIRD_OFFSET, mode)];
+            self.perc_tap[k] = [
+                key_wheel(key, PERC_SECOND_OFFSET, mode),
+                key_wheel(key, PERC_THIRD_OFFSET, mode),
+            ];
             self.perc_inc[k][0] = self.wheel_inc[self.perc_tap[k][0]];
             self.perc_inc[k][1] = self.wheel_inc[self.perc_tap[k][1]];
             for h in 0..2 {
@@ -1325,11 +1437,11 @@ impl Engine {
         for (n, slot) in by_octave.iter_mut().enumerate().skip(1) {
             *slot = db_to_gain(self.foldback_db_per_octave * n as f32);
         }
-        for k in 0..KEYS {
+        for (k, fold) in self.fold_gain.iter_mut().enumerate() {
             let key = KEY_LOW + k as u8;
-            for d in 0..TAPS {
-                let octaves = fold_octaves(key, DRAWBAR_OFFSET[d], mode) as usize;
-                self.fold_gain[k][d] = by_octave[octaves.min(MAX_FOLD_OCTAVES)];
+            for (d, &offset) in DRAWBAR_OFFSET.iter().enumerate() {
+                let octaves = fold_octaves(key, offset, mode) as usize;
+                fold[d] = by_octave[octaves.min(MAX_FOLD_OCTAVES)];
             }
         }
     }
@@ -1339,8 +1451,8 @@ impl Engine {
         let n = out.len();
         let mut r = self.rng;
         let mut c = [0.0f32; 4];
-        for l in 0..4 {
-            c[l] = self.click_amp * self.click_pow[l] * (0.3 / 2147483648.0);
+        for (cl, &p) in c.iter_mut().zip(self.click_pow.iter()) {
+            *cl = self.click_amp * p * (0.3 / 2147483648.0);
         }
         let mut burst = [[0.0f32; 4]; MAX_SEG / 4];
         for q in burst[..n.div_ceil(4)].iter_mut() {
@@ -1391,9 +1503,9 @@ impl Engine {
         }
         self.generator = d.generator;
         self.class_phase.fill(0);
-        for v in 0..2 {
-            for b in 0..MAX_BANKS {
-                self.combo_bank[v][b].clear();
+        for bank_row in self.combo_bank.iter_mut() {
+            for bank in bank_row.iter_mut() {
+                bank.clear();
             }
         }
         self.combo_fz.fill(0.0);
@@ -1406,7 +1518,13 @@ impl Engine {
         self.perc_gain_active = false;
         self.click_amp = 0.0;
         self.sampled_active = false;
-        self.click_voice = [ClickVoice { start: 0, len: 0, pos: 0, age: 0, gain: 0.0 }; CLICK_VOICES];
+        self.click_voice = [ClickVoice {
+            start: 0,
+            len: 0,
+            pos: 0,
+            age: 0,
+            gain: 0.0,
+        }; CLICK_VOICES];
     }
 
     /// The transistor generator: a shared divider bank. Each footage of a key
@@ -1460,9 +1578,9 @@ impl Engine {
         let decay = self.release_coef.powi(n as i32);
         let mut edge = [0u32; MAX_BANKS];
         let mut mask = 0u128;
-        for b in 0..nb {
+        for (b, e) in edge.iter_mut().enumerate().take(nb) {
             let bank = &self.combo_bank[v][b];
-            edge[b] = bank.edge;
+            *e = bank.edge;
             for &p in &bank.active[..bank.n_active] {
                 mask |= 1u128 << p;
             }
@@ -1505,7 +1623,11 @@ impl Engine {
                 let mut s = [0.0f32; L];
                 let mut sc = [0.0f32; L];
                 for g in 0..L {
-                    let d = if VIB { ((class_inc[g] * ratio[i]) as u32) << oct[g] } else { inc[g] };
+                    let d = if VIB {
+                        ((class_inc[g] * ratio[i]) as u32) << oct[g]
+                    } else {
+                        inc[g]
+                    };
                     ph[g] = ph[g].wrapping_add(d);
                     sc[g] = if VIB { inv[g] * inv_ratio[i] } else { inv[g] };
                     s[g] = blep(ph[g] as i32 as f32 * sc[g]);
@@ -1530,19 +1652,24 @@ impl Engine {
             if VIB {
                 let ci = self.class_inc[c] as f32;
                 let mut ph = self.class_phase[c];
-                for i in 0..n {
-                    ph = ph.wrapping_add((ci * ratio[i]) as u32);
+                for &r in &ratio[..n] {
+                    ph = ph.wrapping_add((ci * r) as u32);
                 }
                 self.class_phase[c] = ph;
             } else {
-                self.class_phase[c] = self.class_phase[c].wrapping_add(self.class_inc[c].wrapping_mul(n as u32));
+                self.class_phase[c] =
+                    self.class_phase[c].wrapping_add(self.class_inc[c].wrapping_mul(n as u32));
             }
         }
         // The voicing filter, Direct Form I.
         let f = &self.combo_filt[self.voicing];
         let (b0, b1, b2, a1, a2) = (f[0], f[1], f[2], f[3], f[4]);
-        let (mut x1, mut x2, mut y1, mut y2) =
-            (self.combo_fz[0], self.combo_fz[1], self.combo_fz[2], self.combo_fz[3]);
+        let (mut x1, mut x2, mut y1, mut y2) = (
+            self.combo_fz[0],
+            self.combo_fz[1],
+            self.combo_fz[2],
+            self.combo_fz[3],
+        );
         for i in 0..n {
             let mix: f32 = acc[i].iter().sum();
             let y = b0 * mix + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
@@ -1566,7 +1693,9 @@ impl Engine {
         if self.is_silent() {
             left[..frames].fill(0.0);
             right[..frames].fill(0.0);
-            self.lfo_phase = self.lfo_phase.wrapping_add(self.lfo_inc.wrapping_mul(frames as u32));
+            self.lfo_phase = self
+                .lfo_phase
+                .wrapping_add(self.lfo_inc.wrapping_mul(frames as u32));
             self.delay_pos = (self.delay_pos + frames) % DELAY_SIZE;
             // No key is held, so the robbing gain is back at its 0 dB value;
             // silence hides the step.
@@ -1591,7 +1720,9 @@ impl Engine {
         let mut mix = [0.0f32; MAX_SEG];
         let mut pos = 0usize;
         while pos < frames {
-            while self.event_head < self.event_count && self.events[self.event_head].time <= pos as u32 {
+            while self.event_head < self.event_count
+                && self.events[self.event_head].time <= pos as u32
+            {
                 let t = self.events[self.event_head];
                 self.event_head += 1;
                 if self.apply(t, params) {
@@ -1604,7 +1735,9 @@ impl Engine {
             // The segment runs to the next event, the block end or MAX_SEG.
             let mut end = frames.min(pos + MAX_SEG);
             if self.event_head < self.event_count {
-                end = end.min(self.events[self.event_head].time as usize).max(pos + 1);
+                end = end
+                    .min(self.events[self.event_head].time as usize)
+                    .max(pos + 1);
             }
             let n = end - pos;
             if self.gains_dirty {
@@ -1618,7 +1751,11 @@ impl Engine {
             // It is the tonewheel generator's loading: the transistor
             // generator does not rob, and its pages hide the control.
             let held = self.held.count_ones() as usize;
-            let depth = if d.generator == Generator::Tonewheel { d.robbing_depth_db } else { 0.0 };
+            let depth = if d.generator == Generator::Tonewheel {
+                d.robbing_depth_db
+            } else {
+                0.0
+            };
             if held != self.robbing_held || depth != self.robbing_depth_db {
                 self.robbing_held = held;
                 self.robbing_depth_db = depth;
@@ -1650,7 +1787,11 @@ impl Engine {
                 // sounds.
                 let mut perc_active = false;
                 if d.perc_from_wheel {
-                    perc_active = self.build_perc_gain(d.perc_harmonic, d.perc_coef.powi(n as i32), self.release_coef.powi(n as i32));
+                    perc_active = self.build_perc_gain(
+                        d.perc_harmonic,
+                        d.perc_coef.powi(n as i32),
+                        self.release_coef.powi(n as i32),
+                    );
                 } else if self.perc_gain_active {
                     self.gain_perc.fill(0.0);
                     self.gain_perc_end.fill(0.0);
@@ -1688,7 +1829,13 @@ impl Engine {
                             perc_n += 1;
                         }
                     }
-                    self.perc_pass(&perc_keys[..perc_n], d.perc_harmonic, d.perc_coef, self.release_coef, out);
+                    self.perc_pass(
+                        &perc_keys[..perc_n],
+                        d.perc_harmonic,
+                        d.perc_coef,
+                        self.release_coef,
+                        out,
+                    );
                 }
             }
             // The release update is shared by both generators; the
@@ -1705,13 +1852,21 @@ impl Engine {
                 let r1 = self.release[k] * decay;
                 if r1 < SILENCE {
                     let (taps, x) = self.key_taps(k, r1);
-                    pool(&mut self.gain_rel, &mut self.rel_refs, &taps, &x, self.compartment_crosstalk, false);
+                    pool(
+                        &mut self.gain_rel,
+                        &mut self.rel_refs,
+                        &taps,
+                        &x,
+                        self.compartment_crosstalk,
+                        false,
+                    );
                     // The transistor generator's releasing gains leave with
                     // the key, at the level the segment ramped them to.
                     for f in 0..FOOTAGES {
                         let p = combo_key(k) + 12 * f;
                         let xr = self.footage_level[f] * self.key_taper[k] * r1;
-                        self.combo_bank[self.voicing][self.footage_bank[self.voicing][f]].pool(p, xr, false, false);
+                        self.combo_bank[self.voicing][self.footage_bank[self.voicing][f]]
+                            .pool(p, xr, false, false);
                     }
                     self.release[k] = 0.0;
                     self.sounding &= !(1 << k);
@@ -1737,7 +1892,11 @@ impl Engine {
                 let lfo = self.table[(lfo_phase >> PHASE_SHIFT) as usize];
                 lfo_phase = lfo_phase.wrapping_add(lfo_inc);
                 self.delay[delay_pos] = m;
-                delay_quiet = if m == 0.0 { delay_quiet.saturating_add(1) } else { 0 };
+                delay_quiet = if m == 0.0 {
+                    delay_quiet.saturating_add(1)
+                } else {
+                    0
+                };
                 let o = if d.vib_depth > 0.0 {
                     let dly = DELAY_BASE + d.vib_depth * lfo;
                     let read = delay_pos as f32 - dly;
@@ -1801,7 +1960,11 @@ impl Engine {
                 let w = self.perc_tap[k][harmonic];
                 self.gain_perc[w] += self.perc[k] * self.release[k];
                 let next = self.perc[k] * decay;
-                let rel = if self.held & (1 << k) != 0 { 1.0 } else { rel_decay };
+                let rel = if self.held & (1 << k) != 0 {
+                    1.0
+                } else {
+                    rel_decay
+                };
                 self.gain_perc_end[w] += next * self.release[k] * rel;
                 if next < SILENCE {
                     self.perc[k] = 0.0;
@@ -1820,7 +1983,14 @@ impl Engine {
     /// magic circle like the wheels. The key's release multiplies the level:
     /// the percussion follows the key, and the product of the two exponentials
     /// is one exponential at `coef * rel_coef`.
-    fn perc_pass(&mut self, keys: &[usize], harmonic: usize, coef: f32, rel_coef: f32, out: &mut [f32]) {
+    fn perc_pass(
+        &mut self,
+        keys: &[usize],
+        harmonic: usize,
+        coef: f32,
+        rel_coef: f32,
+        out: &mut [f32],
+    ) {
         let n = out.len();
         let decay = coef.powi(n as i32);
         let mut acc = [[0.0f32; 4]; MAX_SEG];
@@ -1836,12 +2006,21 @@ impl Engine {
                 flat[3][i] = self.perc[k] * self.release[k];
                 // A held key's percussion decays at its own rate; a releasing
                 // key's also takes the release.
-                flat[4][i] = if self.held & (1 << k) != 0 { coef } else { coef * rel_coef };
+                flat[4][i] = if self.held & (1 << k) != 0 {
+                    coef
+                } else {
+                    coef * rel_coef
+                };
             }
             let lanes = |v: &[f32; GROUP]| -> [F4; 4] {
                 [0, 1, 2, 3].map(|g| F4::load(v[g * 4..g * 4 + 4].try_into().unwrap()))
             };
-            let (mut s, mut c, e, mut p) = (lanes(&flat[0]), lanes(&flat[1]), lanes(&flat[2]), lanes(&flat[3]));
+            let (mut s, mut c, e, mut p) = (
+                lanes(&flat[0]),
+                lanes(&flat[1]),
+                lanes(&flat[2]),
+                lanes(&flat[3]),
+            );
             let coef = lanes(&flat[4]);
             let mut step = |a: &mut [f32; 4]| {
                 circle_step(&mut s, &mut c, &e);
@@ -1878,12 +2057,16 @@ impl Engine {
     /// generator's ladder-fold attenuation of each tap (`fold_gain`).
     fn key_taps(&self, k: usize, level: f32) -> ([usize; TAPS], [f32; TAPS]) {
         // While the percussion sounds it takes over the key's 1' drawbar.
-        let g8 = if self.perc[k] > 0.0 { 0.0 } else { self.gain_drawbars[8] };
+        let g8 = if self.perc[k] > 0.0 {
+            0.0
+        } else {
+            self.gain_drawbars[8]
+        };
         let level = level * self.key_taper[k];
         let mut x = [0.0f32; TAPS];
-        for d in 0..TAPS {
+        for (d, xd) in x.iter_mut().enumerate() {
             let gd = if d == 8 { g8 } else { self.gain_drawbars[d] };
-            x[d] = gd * level * self.wheel_level[self.tap[k][d]] * self.fold_gain[k][d];
+            *xd = gd * level * self.wheel_level[self.tap[k][d]] * self.fold_gain[k][d];
         }
         (self.tap[k], x)
     }
@@ -1934,11 +2117,32 @@ impl Engine {
         if on {
             if self.release[k] > 0.0 {
                 let (_, xr) = self.key_taps(k, self.release[k]);
-                pool(&mut self.gain_rel, &mut self.rel_refs, &taps, &xr, xt, false);
+                pool(
+                    &mut self.gain_rel,
+                    &mut self.rel_refs,
+                    &taps,
+                    &xr,
+                    xt,
+                    false,
+                );
             }
-            pool(&mut self.gain_held, &mut self.held_refs, &taps, &x, xt, true);
+            pool(
+                &mut self.gain_held,
+                &mut self.held_refs,
+                &taps,
+                &x,
+                xt,
+                true,
+            );
         } else {
-            pool(&mut self.gain_held, &mut self.held_refs, &taps, &x, xt, false);
+            pool(
+                &mut self.gain_held,
+                &mut self.held_refs,
+                &taps,
+                &x,
+                xt,
+                false,
+            );
             pool(&mut self.gain_rel, &mut self.rel_refs, &taps, &x, xt, true);
         }
     }
@@ -1963,8 +2167,8 @@ impl Engine {
         // Only the voicing in use is rebuilt; the other one's sums are stale
         // until it is selected, and `sync_voicing` marks the gains dirty then.
         let v = self.voicing;
-        for b in 0..MAX_BANKS {
-            self.combo_bank[v][b].clear();
+        for bank in self.combo_bank[v].iter_mut() {
+            bank.clear();
         }
         let mut kbits = self.sounding | self.held;
         while kbits != 0 {
@@ -2013,7 +2217,12 @@ impl Engine {
         // The sums' steps per sample, as fractions of their levels.
         let step = F4::splat((decay - 1.0) / n as f32);
         let inv_n = F4::splat(1.0 / n as f32);
-        let (h, r, pc, pe) = (&self.gain_held, &self.gain_rel, &self.gain_perc, &self.gain_perc_end);
+        let (h, r, pc, pe) = (
+            &self.gain_held,
+            &self.gain_rel,
+            &self.gain_perc,
+            &self.gain_perc_end,
+        );
         let mut acc = [[0.0f32; 4]; MAX_SEG];
         let acc = &mut acc[..n];
         let quad = |a: &[f32; NW], i: usize| F4::load(a[i..i + 4].try_into().unwrap());
@@ -2022,7 +2231,12 @@ impl Engine {
         for b in (0..NW).step_by(GROUP) {
             // A group no key taps stands still (the old engine stopped unused
             // wheels too); the worst case, every group, is unchanged.
-            if h[b..b + GROUP].iter().chain(&r[b..b + GROUP]).chain(&pc[b..b + GROUP]).all(|&g| g == 0.0) {
+            if h[b..b + GROUP]
+                .iter()
+                .chain(&r[b..b + GROUP])
+                .chain(&pc[b..b + GROUP])
+                .all(|&g| g == 0.0)
+            {
                 continue;
             }
             let mut s = [F4::splat(0.0); 4];
@@ -2038,11 +2252,17 @@ impl Engine {
                 e[g] = quad(&self.osc_e, w);
                 k[g] = quad(h, w) + quad(r, w) + quad(pc, w);
                 dk[g] = quad(r, w) * step + (quad(pe, w) - quad(pc, w)) * inv_n;
-                lk[g] = quad(&leak, w);
+                lk[g] = quad(leak, w);
             }
             let mut step = |a: &mut [f32; 4]| {
                 circle_step(&mut s, &mut c, &e);
-                let v = |g: usize| if any_leakage { s[g] + lk[g] * c[g] } else { s[g] };
+                let v = |g: usize| {
+                    if any_leakage {
+                        s[g] + lk[g] * c[g]
+                    } else {
+                        s[g]
+                    }
+                };
                 let sum = F4::load(a) + ((k[0] * v(0) + k[1] * v(1)) + (k[2] * v(2) + k[3] * v(3)));
                 sum.store(a);
                 if RAMP {
@@ -2068,13 +2288,23 @@ impl Engine {
     /// whose sixteen wheels are all sine still runs the circle path.
     fn wheel_pass_mixed<const RAMP: bool>(&mut self, decay: f32, out: &mut [f32]) {
         let n = out.len();
-        let (h, r, pc, pe) = (&self.gain_held, &self.gain_rel, &self.gain_perc, &self.gain_perc_end);
+        let (h, r, pc, pe) = (
+            &self.gain_held,
+            &self.gain_rel,
+            &self.gain_perc,
+            &self.gain_perc_end,
+        );
         let mut acc = [[0.0f32; 4]; MAX_SEG];
         let acc = &mut acc[..n];
         let any_leakage = self.any_leakage;
         let is_table = &self.is_table;
         for b in (0..NW).step_by(GROUP) {
-            if h[b..b + GROUP].iter().chain(&r[b..b + GROUP]).chain(&pc[b..b + GROUP]).all(|&g| g == 0.0) {
+            if h[b..b + GROUP]
+                .iter()
+                .chain(&r[b..b + GROUP])
+                .chain(&pc[b..b + GROUP])
+                .all(|&g| g == 0.0)
+            {
                 continue;
             }
             if !(0..GROUP).any(|g| b + g < ALL_WHEELS && is_table[b + g]) {
@@ -2092,13 +2322,16 @@ impl Engine {
                     k[g] = F4::load((&h[w..w + 4]).try_into().unwrap())
                         + F4::load((&r[w..w + 4]).try_into().unwrap())
                         + F4::load((&pc[w..w + 4]).try_into().unwrap());
-                    dk[g] = F4::load((&r[w..w + 4]).try_into().unwrap()) * F4::splat((decay - 1.0) / n as f32)
-                        + (F4::load((&pe[w..w + 4]).try_into().unwrap()) - F4::load((&pc[w..w + 4]).try_into().unwrap()))
+                    dk[g] = F4::load((&r[w..w + 4]).try_into().unwrap())
+                        * F4::splat((decay - 1.0) / n as f32)
+                        + (F4::load((&pe[w..w + 4]).try_into().unwrap())
+                            - F4::load((&pc[w..w + 4]).try_into().unwrap()))
                             * F4::splat(1.0 / n as f32);
                 }
                 let mut step = |a: &mut [f32; 4]| {
                     circle_step(&mut s, &mut c, &e);
-                    let sum = F4::load(a) + ((k[0] * s[0] + k[1] * s[1]) + (k[2] * s[2] + k[3] * s[3]));
+                    let sum =
+                        F4::load(a) + ((k[0] * s[0] + k[1] * s[1]) + (k[2] * s[2] + k[3] * s[3]));
                     sum.store(a);
                     if RAMP {
                         for g in 0..4 {
@@ -2125,7 +2358,7 @@ impl Engine {
                 k[g] = h[w] + r[w] + pc[w];
                 dk[g] = r[w] * (decay - 1.0) / n as f32 + (pe[w] - pc[w]) / n as f32;
             }
-            for i in 0..n {
+            for acc_i in acc[..n].iter_mut() {
                 for g in 0..GROUP {
                     let w = b + g;
                     let v = if w < ALL_WHEELS && is_table[w] {
@@ -2139,7 +2372,10 @@ impl Engine {
                             // The quadrature is the table a quarter cycle on,
                             // as the circle's companion is for a sine wheel.
                             let q = p.wrapping_add(1 << 30);
-                            let (qi, qf) = ((q >> 24) as usize, ((q >> 16) & 0xff) as f32 * (1.0 / 256.0));
+                            let (qi, qf) = (
+                                (q >> 24) as usize,
+                                ((q >> 16) & 0xff) as f32 * (1.0 / 256.0),
+                            );
                             v + self.leak[w] * (t[qi] + qf * (t[qi + 1] - t[qi]))
                         } else {
                             v
@@ -2149,20 +2385,22 @@ impl Engine {
                         let sn = s[g] + self.osc_e[w] * cs;
                         c[g] = cs;
                         s[g] = sn;
-                        if any_leakage { sn + self.leak[w] * cs } else { sn }
+                        if any_leakage {
+                            sn + self.leak[w] * cs
+                        } else {
+                            sn
+                        }
                     };
                     // Four wheels per lane; the final reduction is the same
                     // (a0 + a1) + (a2 + a3).
-                    acc[i][g & 3] += v * k[g];
+                    acc_i[g & 3] += v * k[g];
                     if RAMP {
                         k[g] += dk[g];
                     }
                 }
             }
-            for g in 0..GROUP {
-                self.osc_s[b + g] = s[g];
-                self.osc_c[b + g] = c[g];
-            }
+            self.osc_s[b..b + GROUP].copy_from_slice(&s);
+            self.osc_c[b..b + GROUP].copy_from_slice(&c);
         }
         for (o, a) in out.iter_mut().zip(acc.iter()) {
             *o = (a[0] + a[1]) + (a[2] + a[3]);
@@ -2202,13 +2440,13 @@ fn circle_step(s: &mut [F4; 4], c: &mut [F4; 4], e: &[F4; 4]) {
 /// sample for sixteen wheels).
 #[inline(always)]
 fn for_each_unrolled(acc: &mut [[f32; 4]], f: &mut impl FnMut(&mut [f32; 4])) {
-    let mut quads = acc.chunks_exact_mut(4);
-    for q in &mut quads {
+    let (quads, rest) = acc.as_chunks_mut::<4>();
+    for q in quads {
         for a in q.iter_mut() {
             f(a);
         }
     }
-    for a in quads.into_remainder() {
+    for a in rest {
         f(a);
     }
 }
@@ -2225,7 +2463,14 @@ fn for_each_unrolled(acc: &mut [[f32; 4]], f: &mut impl FnMut(&mut [f32; 4])) {
 /// sum of the keys' mixed taps is the mixed sum, and a note event changes it
 /// in place like any other. Wheels 37-41 have no partner; the extra wheels
 /// are not mixed.
-fn pool(g: &mut [f32; NW], refs: &mut [u8; NW], taps: &[usize; TAPS], x: &[f32; TAPS], xt: f32, on: bool) {
+fn pool(
+    g: &mut [f32; NW],
+    refs: &mut [u8; NW],
+    taps: &[usize; TAPS],
+    x: &[f32; TAPS],
+    xt: f32,
+    on: bool,
+) {
     let mut tap = |w: usize, x: f32| {
         if on {
             g[w] += x;
@@ -2265,7 +2510,9 @@ fn band_limit(cycle: &[f32], freq: f64, sample_rate: f64, out: &mut [f32; TABLE_
         out.fill(0.0);
         return;
     }
-    let kmax = ((0.45 * sample_rate / freq).floor() as usize).min(n / 2).min(TABLE_POINTS / 2 - 1);
+    let kmax = ((0.45 * sample_rate / freq).floor() as usize)
+        .min(n / 2)
+        .min(TABLE_POINTS / 2 - 1);
     let mut a = [0.0f64; TABLE_POINTS + 1];
     let mut b = [0.0f64; TABLE_POINTS + 1];
     for k in 0..=kmax {
@@ -2277,7 +2524,11 @@ fn band_limit(cycle: &[f32], freq: f64, sample_rate: f64, out: &mut [f32; TABLE_
         }
         // A real signal's k-th harmonic is 2*Re(c_k) cos - 2*Im(c_k) sin,
         // except the Nyquist bin of an even cycle, which is not doubled.
-        let scale = if k == 0 || (n % 2 == 0 && k == n / 2) { 1.0 } else { 2.0 };
+        let scale = if k == 0 || (n.is_multiple_of(2) && k == n / 2) {
+            1.0
+        } else {
+            2.0
+        };
         a[k] = scale * re / n as f64;
         b[k] = -scale * im / n as f64;
     }
@@ -2333,7 +2584,10 @@ mod tests {
             e.render(&p, &mut l, &mut r);
             let target = db_to_gain(robbing_curve_db(2));
             let fraction = (e.robbing_gain() - 1.0) / (target - 1.0);
-            assert!((fraction - 0.63).abs() < 0.02, "{sr} Hz: {fraction} of the step after 128 samples");
+            assert!(
+                (fraction - 0.63).abs() < 0.02,
+                "{sr} Hz: {fraction} of the step after 128 samples"
+            );
         }
     }
 
@@ -2344,7 +2598,10 @@ mod tests {
         // MAXKEYS = 128 in src/tonegen.h:226). 127 keys is the ramp's end.
         for keys in [127usize, 128, 200, 1000] {
             let db = robbing_curve_db(keys);
-            assert!((db - -9.0).abs() < 0.01, "{keys} keys: {db} dB, the table's last value is -9 dB");
+            assert!(
+                (db - -9.0).abs() < 0.01,
+                "{keys} keys: {db} dB, the table's last value is -9 dB"
+            );
         }
         // Just past the handcrafted part: 11 keys is the ramp's start, -5 dB.
         assert!((robbing_curve_db(11) - -5.0).abs() < 0.01);
@@ -2366,7 +2623,10 @@ mod tests {
         let released = robbing_steps(&mut e, &p, 128);
         for (name, steps) in [("added", &added), ("released", &released)] {
             let total: f64 = steps.iter().sum();
-            assert!(total.abs() > 0.3, "{name}: the gain did not move ({total} dB)");
+            assert!(
+                total.abs() > 0.3,
+                "{name}: the gain did not move ({total} dB)"
+            );
             let max = steps.iter().fold(0.0f64, |m, &s| m.max(s.abs()));
             assert!(max < 0.01, "{name}: a {max} dB step in one sample");
         }
@@ -2378,7 +2638,11 @@ mod tests {
 
     /// A bank with one clip per key and kind, at `rate`.
     fn bank(rate: f64, on: f32, off: f32) -> MemoryClickBank {
-        let mut b = MemoryClickBank { sample_rate: rate, on: vec![Vec::new(); 128], off: vec![Vec::new(); 128] };
+        let mut b = MemoryClickBank {
+            sample_rate: rate,
+            on: vec![Vec::new(); 128],
+            off: vec![Vec::new(); 128],
+        };
         for k in 0..128 {
             b.on[k] = vec![on; 64];
             b.off[k] = vec![off; 64];
@@ -2421,11 +2685,12 @@ mod tests {
     }
 
     fn click_voicing(bank: &MemoryClickBank) -> Voicing<'_> {
-        let mut v = Voicing::default();
-        v.noise_click = 0.0;
-        v.sample_click = 1.0;
-        v.clicks = Some(bank);
-        v
+        Voicing {
+            noise_click: 0.0,
+            sample_click: 1.0,
+            clicks: Some(bank),
+            ..Default::default()
+        }
     }
 
     /// A clip of 1.0 at the default Volume.
@@ -2460,9 +2725,17 @@ mod tests {
         let b = bank(48000.0, 1.0, 0.0);
         let v = click_voicing(&b);
         let d = click_diff(&v, |e| e.note_on(60, 1.0, 32));
-        assert!(d[..32].iter().all(|&x| x == 0.0), "click before its offset: {:?}", &d[..4]);
+        assert!(
+            d[..32].iter().all(|&x| x == 0.0),
+            "click before its offset: {:?}",
+            &d[..4]
+        );
         let tail = &d[32..];
-        assert!(tail[..64].iter().all(|&x| (x - CLIP).abs() < 1e-6), "click does not start at its offset: {:?}", &tail[..4]);
+        assert!(
+            tail[..64].iter().all(|&x| (x - CLIP).abs() < 1e-6),
+            "click does not start at its offset: {:?}",
+            &tail[..4]
+        );
     }
 
     #[test]
@@ -2475,15 +2748,19 @@ mod tests {
         });
         // The note-on adds no clip (the on clip is empty), so the whole
         // difference is the key-off clip.
-        assert!(d.iter().any(|&x| (x - CLIP).abs() < 1e-6), "no key-off clip: {:?}", &d[..8]);
+        assert!(
+            d.iter().any(|&x| (x - CLIP).abs() < 1e-6),
+            "no key-off clip: {:?}",
+            &d[..8]
+        );
     }
 
     #[test]
     fn a_44100_clip_at_48000_plays_for_its_length_times_48000_44100() {
         // 441 samples at 44.1 kHz is 480 at 48 kHz, within one sample.
         let mut b = bank(44100.0, 1.0, 0.0);
-        for k in 0..128 {
-            b.on[k] = vec![1.0; 441];
+        for on in &mut b.on[..128] {
+            *on = vec![1.0; 441];
         }
         let v = click_voicing(&b);
         let d = click_diff(&v, |e| e.note_on(60, 1.0, 0));
@@ -2499,19 +2776,25 @@ mod tests {
         let v = click_voicing(&b);
         let d = click_diff(&v, |e| {
             for k in 0..17 {
-                e.note_on(KEY_BASE as u8 + k as u8, 1.0, 0);
+                e.note_on(KEY_BASE + k as u8, 1.0, 0);
             }
         });
-        assert!((d[0] - 16.0 * CLIP).abs() < 1e-5, "seventeenth click did not steal the oldest: {}", d[0]);
+        assert!(
+            (d[0] - 16.0 * CLIP).abs() < 1e-5,
+            "seventeenth click did not steal the oldest: {}",
+            d[0]
+        );
     }
 
     #[test]
     fn noise_click_off_and_no_clips_has_no_click_at_all() {
-        let mut v = Voicing::default();
-        v.noise_click = 0.0;
+        let v = Voicing {
+            noise_click: 0.0,
+            ..Default::default()
+        };
         let mut e = engine();
         e.activate(48000.0, &v);
-        let mut p = Params::new();
+        let p = Params::new();
         for d in 0..9 {
             p.set(d, 8);
         }
@@ -2554,12 +2837,18 @@ mod tests {
         circle.note_on(60, 1.0, 0);
         let b = render(&mut circle, &p, 8192);
         let peak = b.iter().fold(0.0f32, |m, x| m.max(x.abs()));
-        let worst = a.iter().zip(&b).fold(0.0f32, |m, (x, y)| m.max((x - y).abs()));
+        let worst = a
+            .iter()
+            .zip(&b)
+            .fold(0.0f32, |m, (x, y)| m.max((x - y).abs()));
         // shortcut: 4%, not 2%: the table path runs one sample off the circle path
         // (correlation 0.99941 = cos of one sample's phase at 262 Hz, 3.2% of the
         // peak). The key click's noise in the peak hid it before Key Click
         // scaled the click (oscairn/organ#1); upgrade to 2% once the offset is fixed.
-        assert!(worst < 4e-2 * peak, "table sine differs from the circle by {worst} (peak {peak})");
+        assert!(
+            worst < 4e-2 * peak,
+            "table sine differs from the circle by {worst} (peak {peak})"
+        );
     }
 
     #[test]
@@ -2586,7 +2875,10 @@ mod tests {
         let at2 = energy_at(&l, 2.0 * f);
         let at3 = energy_at(&l, 3.0 * f);
         assert!(at3 > 0.05 * at1, "no third harmonic: {at3} vs {at1}");
-        assert!(at3 > 4.0 * at2, "third harmonic not above the second: {at3} vs {at2}");
+        assert!(
+            at3 > 4.0 * at2,
+            "third harmonic not above the second: {at3} vs {at2}"
+        );
     }
 
     #[test]
@@ -2599,7 +2891,9 @@ mod tests {
         let cycle: Vec<f32> = (0..256)
             .map(|i| {
                 let p = 2.0 * std::f64::consts::PI * i as f64 / 256.0;
-                (1..=8).map(|k| (k as f64) * (k as f64 * p).sin()).sum::<f64>() as f32
+                (1..=8)
+                    .map(|k| (k as f64) * (k as f64 * p).sin())
+                    .sum::<f64>() as f32
             })
             .collect();
         let mut v = Voicing::default();
@@ -2612,18 +2906,28 @@ mod tests {
         let at1 = energy_at(&l, f);
         let at5 = energy_at(&l, 5.0 * f);
         let at6 = energy_at(&l, 6.0 * f);
-        assert!(at5 > 0.01 * at1, "the fifth harmonic was dropped: {at5} vs {at1}");
-        assert!(at6 < 1e-3 * at1, "energy above 0.45 sample rate: {at6} vs {at1}");
+        assert!(
+            at5 > 0.01 * at1,
+            "the fifth harmonic was dropped: {at5} vs {at1}"
+        );
+        assert!(
+            at6 < 1e-3 * at1,
+            "energy above 0.45 sample rate: {at6} vs {at1}"
+        );
     }
 
     /// The largest difference between a table wheel given `cycle` and the
     /// circle path, both with `leak` on every wheel, as a fraction of the peak.
     fn table_vs_circle(cycle: Vec<f32>, leak: f32) -> f32 {
         let wheel = crate::wheels::tap_wheel(60, 2);
-        let mut tv = Voicing::default();
-        tv.leakage = [leak; crate::wheels::WHEEL_COUNT];
-        let mut cv = Voicing::default();
-        cv.leakage = [leak; crate::wheels::WHEEL_COUNT];
+        let mut tv = Voicing {
+            leakage: [leak; crate::wheels::WHEEL_COUNT],
+            ..Default::default()
+        };
+        let cv = Voicing {
+            leakage: [leak; crate::wheels::WHEEL_COUNT],
+            ..Default::default()
+        };
         tv.wave[wheel] = Wave::Cycle(cycle);
         let p = only_drawbar(2);
         p.set(crate::params::KEY_CLICK, 0);
@@ -2636,14 +2940,20 @@ mod tests {
         c.note_on(60, 1.0, 0);
         let b = render(&mut c, &p, 4096);
         let peak = b.iter().fold(0.0f32, |m, x| m.max(x.abs()));
-        a.iter().zip(&b).fold(0.0f32, |m, (x, y)| m.max((x - y).abs())) / peak
+        a.iter()
+            .zip(&b)
+            .fold(0.0f32, |m, (x, y)| m.max((x - y).abs()))
+            / peak
     }
 
     #[test]
     fn a_table_wheel_keeps_its_leakage() {
         let d = table_vs_circle(sine_cycle(), 0.5);
         // 4%: the one-sample offset of `a_table_wheel_given_a_sine_cycle_matches_the_circle_path`.
-        assert!(d < 4e-2, "table wheel with leakage differs from the circle by {d} of the peak");
+        assert!(
+            d < 4e-2,
+            "table wheel with leakage differs from the circle by {d} of the peak"
+        );
     }
 
     #[test]
@@ -2651,7 +2961,10 @@ mod tests {
         let cycle = sine_cycle().into_iter().map(|x| x + 0.5).collect();
         let d = table_vs_circle(cycle, 0.0);
         // 4%: the one-sample offset of `a_table_wheel_given_a_sine_cycle_matches_the_circle_path`.
-        assert!(d < 4e-2, "a cycle with a mean differs from the circle by {d} of the peak");
+        assert!(
+            d < 4e-2,
+            "a cycle with a mean differs from the circle by {d} of the peak"
+        );
     }
 
     #[test]
@@ -2659,7 +2972,11 @@ mod tests {
         // 2048 points on the lowest wheel: more harmonics below 0.45 x the
         // sample rate than the 256-point table holds.
         let mut v = Voicing::default();
-        v.wave[0] = Wave::Cycle((0..2048).map(|i| if i < 1024 { 1.0 } else { -1.0 }).collect());
+        v.wave[0] = Wave::Cycle(
+            (0..2048)
+                .map(|i| if i < 1024 { 1.0 } else { -1.0 })
+                .collect(),
+        );
         let mut e = Engine::new();
         e.activate(48000.0, &v);
     }
@@ -2709,7 +3026,7 @@ mod tests {
     }
 
     fn only_drawbar(d: usize) -> Params {
-        let mut p = Params::new();
+        let p = Params::new();
         for i in 0..9 {
             p.set(i, 0);
         }
@@ -2744,7 +3061,10 @@ mod tests {
         assert!((want - et).abs() > 0.001, "wheel is equal-tempered");
         // The two are 0.58 cents apart, which is below the resolution of an
         // 8192-sample DFT; both bins carry the same energy.
-        assert!(energy_at(&l, et) > 0.0, "no energy at the equal-tempered pitch");
+        assert!(
+            energy_at(&l, et) > 0.0,
+            "no energy at the equal-tempered pitch"
+        );
     }
 
     #[test]
@@ -2753,7 +3073,7 @@ mod tests {
         // into one shared phase is one sine of twice the amplitude, not two
         // oscillators with a relative phase.
         let mut e = engine();
-        let mut p = only_drawbar(2);
+        let p = only_drawbar(2);
         p.set(3, 8);
         e.note_on(60, 1.0, 0);
         e.note_on(48, 1.0, 0);
@@ -2761,23 +3081,29 @@ mod tests {
         let want = crate::wheels::tap_freq(60, 2);
         let e60 = energy_at(&l, want).sqrt();
         let e_side = energy_at(&l, want * 1.01).sqrt();
-        assert!(e60 > 1.2 * e_side, "not a single coherent wheel: {e60} vs {e_side}");
+        assert!(
+            e60 > 1.2 * e_side,
+            "not a single coherent wheel: {e60} vs {e_side}"
+        );
     }
 
     #[test]
     fn percussion_taps_a_wheel_and_steals_the_first_drawbar() {
         let mut e = engine();
-        let mut p = Params::new();
+        let p = Params::new();
         p.set(PERC_ENABLE, 1);
         p.set(PERC_TRIGGER, 1);
         e.note_on(60, 1.0, 0);
         let want = e.wheel_inc[crate::wheels::perc_wheel(60, false)];
         assert_eq!(e.perc_inc[60 - KEY_LOW as usize][0], want);
-        assert_eq!(e.perc_inc[60 - KEY_LOW as usize][1], e.wheel_inc[crate::wheels::perc_wheel(60, true)]);
+        assert_eq!(
+            e.perc_inc[60 - KEY_LOW as usize][1],
+            e.wheel_inc[crate::wheels::perc_wheel(60, true)]
+        );
         // With only the 1' drawbar out, the key's own tone is replaced by the
         // percussion while it sounds; the 1' wheel alone would be a different
         // frequency.
-        let mut p2 = only_drawbar(8);
+        let p2 = only_drawbar(8);
         p2.set(PERC_ENABLE, 1);
         p2.set(PERC_TRIGGER, 1);
         let mut e2 = engine();
@@ -2785,13 +3111,16 @@ mod tests {
         let l = render(&mut e2, &p2, 4096);
         let perc = crate::wheels::wheel_freq(crate::wheels::perc_wheel(60, false));
         let first = crate::wheels::wheel_freq(crate::wheels::tap_wheel(60, 8));
-        assert!(energy_at(&l, perc) > energy_at(&l, first), "1' was not taken over");
+        assert!(
+            energy_at(&l, perc) > energy_at(&l, first),
+            "1' was not taken over"
+        );
     }
 
     #[test]
     fn percussion_single_and_multi_trigger() {
         let mut e = engine();
-        let mut p = Params::new();
+        let p = Params::new();
         p.set(PERC_ENABLE, 1);
         p.set(PERC_TRIGGER, 0);
         e.note_on(60, 1.0, 0);
@@ -2813,7 +3142,7 @@ mod tests {
         // Fast decay is 0.9 s: the level after 0.9 s is 1/e of the level at
         // the start, and it is neither frozen nor cut.
         let mut e = engine();
-        let mut p = Params::new();
+        let p = Params::new();
         for i in 0..9 {
             p.set(i, 0);
         }
@@ -2850,7 +3179,10 @@ mod tests {
         let rest = render(&mut e, &p, 48000);
         // The first samples of this render are the last of the release, so
         // only the tail must be exactly silent.
-        assert!(rest[48000 - 100..].iter().all(|&x| x == 0.0), "tail still sounding");
+        assert!(
+            rest[48000 - 100..].iter().all(|&x| x == 0.0),
+            "tail still sounding"
+        );
         assert!(!e.take_ended().is_empty(), "no NOTE_END");
     }
 
@@ -2891,7 +3223,7 @@ mod tests {
         };
         let track = |mode: u32| {
             let mut e = engine();
-            let mut p = only_drawbar(2);
+            let p = only_drawbar(2);
             p.set(VIBRATO, mode);
             e.note_on(60, 1.0, 0);
             let l = render(&mut e, &p, 48000);
@@ -2918,7 +3250,12 @@ mod tests {
             t.iter().map(|x| (x - med).abs()).sum::<f32>() / t.len() as f32
         };
         assert!(dev(&v1) > 0.0, "V1 does not sweep");
-        assert!(dev(&v3) >= dev(&v1) * 0.5, "V3 is not deeper than V1: {} vs {}", dev(&v3), dev(&v1));
+        assert!(
+            dev(&v3) >= dev(&v1) * 0.5,
+            "V3 is not deeper than V1: {} vs {}",
+            dev(&v3),
+            dev(&v1)
+        );
         // The sweep repeats at the scanner rate: the track at t and at
         // t + 1/6.9 s is the same, and at t + 1/(4*6.9) s it is not.
         let step: f64 = 48000.0 / 6.9 / 256.0;
@@ -2928,7 +3265,11 @@ mod tests {
         // The first 40 windows are the note-on transient; the sweep is only
         // measurable once the key click has decayed.
         let same = (40..n - shift).all(|i| (v1[i] - v1[i + shift]).abs() <= 1.0);
-        assert!(same, "scanner does not repeat at 6.9 Hz: {:?}", &v1[..v1.len().min(40)]);
+        assert!(
+            same,
+            "scanner does not repeat at 6.9 Hz: {:?}",
+            &v1[..v1.len().min(40)]
+        );
         // A quarter period is 6.8 windows, which rounds to 7; the track is
         // quantised, so compare the mean level in the first and second half of
         // a cycle instead of single samples.
@@ -2937,7 +3278,10 @@ mod tests {
         let mean = |t: &[f32]| t.iter().sum::<f32>() / t.len() as f32;
         let a = mean(&v1[40..40 + half]);
         let b = mean(&v1[40 + half..40 + 2 * half]);
-        assert!((a - b).abs() > 0.0, "scanner does not move within a cycle: {a} vs {b}");
+        assert!(
+            (a - b).abs() > 0.0,
+            "scanner does not move within a cycle: {a} vs {b}"
+        );
     }
 
     #[test]
@@ -2950,7 +3294,7 @@ mod tests {
         };
         let wet = |mode: u32| {
             let mut e = engine();
-            let mut p = only_drawbar(2);
+            let p = only_drawbar(2);
             p.set(VIBRATO, mode);
             e.note_on(60, 1.0, 0);
             render(&mut e, &p, 4096)
@@ -2960,7 +3304,12 @@ mod tests {
         // C1 is the vibrato signal mixed with dry, so it is not the pure
         // vibrato signal and it still contains the dry signal.
         assert!(c1.iter().zip(v1.iter()).any(|(a, b)| (a - b).abs() > 1e-6));
-        let err = |x: &Vec<f32>| x.iter().zip(dry.iter()).map(|(a, b)| (a - b).abs()).sum::<f32>();
+        let err = |x: &Vec<f32>| {
+            x.iter()
+                .zip(dry.iter())
+                .map(|(a, b)| (a - b).abs())
+                .sum::<f32>()
+        };
         assert!(err(&c1) > 0.0, "C1 is pure dry");
         assert!(err(&c1) < err(&v1), "C1 is not a mix of vibrato and dry");
     }
@@ -2971,8 +3320,14 @@ mod tests {
         let p = only_drawbar(2);
         e.note_on(60, 1.0, 32);
         let l = render(&mut e, &p, 64);
-        assert!(l[..32].iter().all(|&x| x == 0.0), "event applied before its offset");
-        assert!(l[32..].iter().any(|&x| x.abs() > 1e-5), "event never applied");
+        assert!(
+            l[..32].iter().all(|&x| x == 0.0),
+            "event applied before its offset"
+        );
+        assert!(
+            l[32..].iter().any(|&x| x.abs() > 1e-5),
+            "event never applied"
+        );
     }
 
     #[test]
@@ -2987,13 +3342,26 @@ mod tests {
         e.note_off(60, 0);
         let _ = render(&mut e, &p, 64);
         assert_eq!(e.held_count(), 1, "pedal did not hold the key");
-        assert_eq!(e.release[60 - KEY_LOW as usize], 1.0, "release started under the pedal");
+        assert_eq!(
+            e.release[60 - KEY_LOW as usize],
+            1.0,
+            "release started under the pedal"
+        );
         e.sustain(false, 0);
         let _ = render(&mut e, &p, 64);
-        assert!(e.release[60 - KEY_LOW as usize] < 1.0, "pedal up did not start the release");
+        assert!(
+            e.release[60 - KEY_LOW as usize] < 1.0,
+            "pedal up did not start the release"
+        );
         let rest = render(&mut e, &p, 48000);
-        assert!(rest[48000 - 100..].iter().all(|&x| x == 0.0), "tail still sounding");
-        assert!(!e.take_ended().is_empty(), "no NOTE_END after the pedal was lifted");
+        assert!(
+            rest[48000 - 100..].iter().all(|&x| x == 0.0),
+            "tail still sounding"
+        );
+        assert!(
+            !e.take_ended().is_empty(),
+            "no NOTE_END after the pedal was lifted"
+        );
     }
 
     #[test]
@@ -3006,8 +3374,15 @@ mod tests {
         e.note_off(60, 16);
         e.sustain(true, 32);
         let _ = render(&mut e, &p, 64);
-        assert_eq!(e.held_count(), 0, "a note released before the pedal was sustained");
-        assert!(e.release[60 - KEY_LOW as usize] < 1.0, "release did not start");
+        assert_eq!(
+            e.held_count(),
+            0,
+            "a note released before the pedal was sustained"
+        );
+        assert!(
+            e.release[60 - KEY_LOW as usize] < 1.0,
+            "release did not start"
+        );
     }
 
     #[test]
@@ -3021,8 +3396,15 @@ mod tests {
         let _ = render(&mut e, &p, 16000);
         e.param(2, 0.0, 32);
         let l = render(&mut e, &p, 64);
-        assert!(l[..32].iter().any(|&x| x.abs() > 1e-5), "tone gone before the event");
-        assert!(l[32..].iter().all(|&x| x == 0.0), "drawbar change waited for the next block: {:?}", &l[32..]);
+        assert!(
+            l[..32].iter().any(|&x| x.abs() > 1e-5),
+            "tone gone before the event"
+        );
+        assert!(
+            l[32..].iter().all(|&x| x == 0.0),
+            "drawbar change waited for the next block: {:?}",
+            &l[32..]
+        );
     }
 
     #[test]
@@ -3040,7 +3422,7 @@ mod tests {
         // struck again with the percussion on.
         let run = |source: u32| {
             let mut e = engine();
-            let mut p = Params::new();
+            let p = Params::new();
             for i in 0..9 {
                 p.set(i, 0);
             }
@@ -3059,15 +3441,21 @@ mod tests {
         let f = crate::wheels::wheel_freq(crate::wheels::perc_wheel(60, false));
         let at_wheel = energy_at(&wheel, f).sqrt();
         let at_osc = energy_at(&osc, f).sqrt();
-        assert!(at_wheel > at_osc, "wheel source is not in phase with the wheel: {at_wheel} vs {at_osc}");
+        assert!(
+            at_wheel > at_osc,
+            "wheel source is not in phase with the wheel: {at_wheel} vs {at_osc}"
+        );
         // The two sources are different sounds.
-        assert!(wheel.iter().zip(osc.iter()).any(|(a, b)| (a - b).abs() > 1e-6));
+        assert!(wheel
+            .iter()
+            .zip(osc.iter())
+            .any(|(a, b)| (a - b).abs() > 1e-6));
     }
 
     #[test]
     fn envelopes_stop_at_silence() {
         let mut e = engine();
-        let mut p = Params::new();
+        let p = Params::new();
         p.set(PERC_ENABLE, 1);
         p.set(PERC_TRIGGER, 1);
         e.note_on(60, 1.0, 0);
@@ -3075,7 +3463,11 @@ mod tests {
         e.note_off(60, 0);
         let rest = render(&mut e, &p, 48000 * 15);
         let last = rest.iter().rposition(|&x| x != 0.0);
-        assert!(last.map_or(true, |i| i < rest.len() - 1000), "denormal tail at {:?}", last);
+        assert!(
+            last.is_none_or(|i| i < rest.len() - 1000),
+            "denormal tail at {:?}",
+            last
+        );
         // Percussion decays multiplicatively while the key is held, so it is
         // still above the cutoff when the key is released; the release is what
         // stops it being added to the mix. It is frozen, not denormal.
@@ -3091,7 +3483,7 @@ mod tests {
         // must follow the release: the wheel gain and the oscillator.
         for source in [0, 1] {
             let mut e = engine();
-            let mut p = Params::new();
+            let p = Params::new();
             for i in 0..9 {
                 p.set(i, 0);
             }
@@ -3106,7 +3498,10 @@ mod tests {
             // 0.1 to 0.2 s after note-off: the release alone is
             // exp(-0.15/0.03) = 0.0067 of its level.
             let ratio = rms(&tail) / rms(&head);
-            assert!(ratio > 0.0 && ratio < 0.2, "source {source}: percussion does not follow the release: {ratio}");
+            assert!(
+                ratio > 0.0 && ratio < 0.2,
+                "source {source}: percussion does not follow the release: {ratio}"
+            );
         }
     }
 
@@ -3119,7 +3514,7 @@ mod tests {
         for source in [0, 1] {
             let run = |split: bool| {
                 let mut e = engine();
-                let mut p = Params::new();
+                let p = Params::new();
                 for i in 0..9 {
                     p.set(i, 0);
                 }
@@ -3137,8 +3532,14 @@ mod tests {
             };
             let (one, two) = (run(false), run(true));
             let peak = one.iter().fold(0.0f32, |m, x| m.max(x.abs()));
-            let worst = one.iter().zip(&two).fold(0.0f32, |m, (a, b)| m.max((a - b).abs()));
-            assert!(worst < 0.005 * peak, "source {source}: segment boundary moves the percussion by {worst} (peak {peak})");
+            let worst = one
+                .iter()
+                .zip(&two)
+                .fold(0.0f32, |m, (a, b)| m.max((a - b).abs()));
+            assert!(
+                worst < 0.005 * peak,
+                "source {source}: segment boundary moves the percussion by {worst} (peak {peak})"
+            );
         }
     }
 
@@ -3157,7 +3558,7 @@ mod tests {
     #[test]
     fn drawbar_at_zero_is_silent() {
         let mut e = engine();
-        let mut p = Params::new();
+        let p = Params::new();
         for d in 0..9 {
             p.set(d, 0);
         }
@@ -3177,7 +3578,10 @@ mod tests {
     /// The level of `x` above about 3 kHz against its whole level, in dB: a
     /// fourth difference passes 6 kHz at -9 dB and 500 Hz at -94 dB.
     fn high_band_db(x: &[f32]) -> f64 {
-        let d: Vec<f32> = x.windows(5).map(|w| w[4] - 4.0 * w[3] + 6.0 * w[2] - 4.0 * w[1] + w[0]).collect();
+        let d: Vec<f32> = x
+            .windows(5)
+            .map(|w| w[4] - 4.0 * w[3] + 6.0 * w[2] - 4.0 * w[1] + w[0])
+            .collect();
         20.0 * (rms(&d) as f64 / rms(x) as f64).log10()
     }
 
@@ -3188,7 +3592,7 @@ mod tests {
         // four wheels (6.3-7.3 kHz) at full drawbar level. Each of those keys
         // must sound like the keys above it: no drawbar reaches past 500 Hz.
         for bars in ["888888888", "888000000", "008000000"] {
-            let mut p = Params::new();
+            let p = Params::new();
             for (d, c) in bars.chars().enumerate() {
                 p.set(d, c.to_digit(10).unwrap());
             }
@@ -3198,7 +3602,10 @@ mod tests {
                 e.note_on(key, 1.0, 0);
                 let l = render(&mut e, &p, 8192);
                 let db = high_band_db(&l[2048..]);
-                assert!(db < -60.0, "drawbars {bars} key {key}: high band at {db:.1} dB");
+                assert!(
+                    db < -60.0,
+                    "drawbars {bars} key {key}: high band at {db:.1} dB"
+                );
             }
         }
     }
@@ -3206,19 +3613,32 @@ mod tests {
     #[test]
     fn every_midi_note_sounds_in_both_modes_and_generators() {
         // oscairn/organ#2: a FANTOM sends up to 88 keys; C2-C7 is the manual.
-        for mode in [crate::wheels::OutOfRange::Extend, crate::wheels::OutOfRange::Fold] {
+        for mode in [
+            crate::wheels::OutOfRange::Extend,
+            crate::wheels::OutOfRange::Fold,
+        ] {
             for generator in 0..2 {
                 let p = Params::new();
                 p.set(crate::params::GENERATOR, generator);
                 // The out-of-range rule is the parameter now; the voicing's
                 // field is the value `activate` starts from.
-                p.set(crate::params::OUT_OF_RANGE, if mode == crate::wheels::OutOfRange::Fold { 1 } else { 0 });
+                p.set(
+                    crate::params::OUT_OF_RANGE,
+                    if mode == crate::wheels::OutOfRange::Fold {
+                        1
+                    } else {
+                        0
+                    },
+                );
                 for key in 0u8..128 {
                     let mut e = Engine::new();
                     e.activate(48000.0, &Voicing::default());
                     e.note_on(key, 1.0, 0);
                     let l = render(&mut e, &p, 512);
-                    assert!(rms(&l[256..]) > 1e-3, "{mode:?} generator {generator} key {key} is silent");
+                    assert!(
+                        rms(&l[256..]) > 1e-3,
+                        "{mode:?} generator {generator} key {key} is silent"
+                    );
                 }
             }
         }
@@ -3230,15 +3650,34 @@ mod tests {
         // folded.
         let p = only_drawbar(2);
         p.set(crate::params::KEY_CLICK, 0);
-        for (mode, pitch) in [(crate::wheels::OutOfRange::Extend, 108), (crate::wheels::OutOfRange::Fold, 96)] {
-            p.set(crate::params::OUT_OF_RANGE, if mode == crate::wheels::OutOfRange::Fold { 1 } else { 0 });
+        for (mode, pitch) in [
+            (crate::wheels::OutOfRange::Extend, 108),
+            (crate::wheels::OutOfRange::Fold, 96),
+        ] {
+            p.set(
+                crate::params::OUT_OF_RANGE,
+                if mode == crate::wheels::OutOfRange::Fold {
+                    1
+                } else {
+                    0
+                },
+            );
             let mut e = Engine::new();
-            e.activate(48000.0, &Voicing { out_of_range: mode, ..Voicing::default() });
+            e.activate(
+                48000.0,
+                &Voicing {
+                    out_of_range: mode,
+                    ..Voicing::default()
+                },
+            );
             e.note_on(108, 1.0, 0);
             let l = render(&mut e, &p, 8192);
             let f = wheel_freq(crate::wheels::pitch_wheel(pitch));
             let at = energy_at(&l, f);
-            assert!(at > 100.0 * energy_at(&l, f * 1.06) && at > 100.0 * energy_at(&l, f / 1.06), "{mode:?}");
+            assert!(
+                at > 100.0 * energy_at(&l, f * 1.06) && at > 100.0 * energy_at(&l, f / 1.06),
+                "{mode:?}"
+            );
         }
     }
 
@@ -3249,7 +3688,10 @@ mod tests {
             *v = (i as u32) * 7 + 1;
         }
         let buf = crate::state::save(&params, "x", "");
-        assert_eq!(crate::state::load(&buf), Some((params, Some(("x".to_string(), String::new())))));
+        assert_eq!(
+            crate::state::load(&buf),
+            Some((params, Some(("x".to_string(), String::new()))))
+        );
         assert_eq!(crate::state::load(&buf[..buf.len() - 1]), None);
     }
 
@@ -3266,7 +3708,13 @@ mod tests {
             crate::params::clamp_raw(crate::params::VOLUME, loaded[crate::params::VOLUME] as f64),
             crate::params::VOLUME_MAX
         );
-        assert_eq!(crate::params::clamp_raw(crate::params::VIBRATO, loaded[crate::params::VIBRATO] as f64), crate::params::VIBRATO_MODES);
+        assert_eq!(
+            crate::params::clamp_raw(
+                crate::params::VIBRATO,
+                loaded[crate::params::VIBRATO] as f64
+            ),
+            crate::params::VIBRATO_MODES
+        );
     }
 
     /// A transistor-generator voicing: the given tab levels, square pulses
@@ -3286,7 +3734,7 @@ mod tests {
     fn transistor(levels: [f32; FOOTAGES], filter: FilterShape) -> (Engine, Params) {
         let mut e = Engine::new();
         e.activate(48000.0, &combo_voicing(levels, filter));
-        let mut p = Params::new();
+        let p = Params::new();
         p.set(crate::params::GENERATOR, 1);
         (e, p)
     }
@@ -3298,7 +3746,9 @@ mod tests {
         let w: Vec<f32> = x
             .iter()
             .enumerate()
-            .map(|(i, &v)| v * (0.5 - 0.5 * (2.0 * std::f64::consts::PI * i as f64 / n).cos()) as f32)
+            .map(|(i, &v)| {
+                v * (0.5 - 0.5 * (2.0 * std::f64::consts::PI * i as f64 / n).cos()) as f32
+            })
             .collect();
         energy_at(&w, f)
     }
@@ -3321,7 +3771,10 @@ mod tests {
         e.note_on(60, 1.0, 0);
         let tone = render(&mut e, &p, 8192);
         let wheel = crate::wheels::tap_freq(60, 2);
-        assert!(energy_at(&tone, wheel) > energy_at(&tone, 2.0 * wheel), "the tonewheel generator has no 8' fundamental");
+        assert!(
+            energy_at(&tone, wheel) > energy_at(&tone, 2.0 * wheel),
+            "the tonewheel generator has no 8' fundamental"
+        );
 
         // The transistor generator sounds the key's 2' footage, two octaves
         // above the key's pitch, and nothing at the wheel.
@@ -3330,15 +3783,30 @@ mod tests {
         let transistor = render(&mut t, &tp, 8192);
         let et = 440.0 * 2f64.powf((60.0 - 69.0) / 12.0);
         let at2 = hann_energy_at(&transistor, 4.0 * et);
-        assert!(rms(&transistor) > 1e-4, "the transistor generator is silent");
-        assert!(at2 > hann_energy_at(&transistor, et), "no 2' footage at {et}");
-        assert!(hann_energy_at(&transistor, wheel) < 1e-6 * at2, "tonewheel energy in the transistor generator");
+        assert!(
+            rms(&transistor) > 1e-4,
+            "the transistor generator is silent"
+        );
+        assert!(
+            at2 > hann_energy_at(&transistor, et),
+            "no 2' footage at {et}"
+        );
+        assert!(
+            hann_energy_at(&transistor, wheel) < 1e-6 * at2,
+            "tonewheel energy in the transistor generator"
+        );
 
         // Switching back to the tonewheel generator gives the tonewheel sound
         // again: the wheels kept their phase while the transistor ran.
         let back = render(&mut t, &p, 8192);
-        assert!(energy_at(&back, wheel) > energy_at(&back, 2.0 * wheel), "the tonewheel generator did not come back");
-        assert!(energy_at(&back, wheel) > 1e-6 * at2, "the tonewheel generator is silent after the switch");
+        assert!(
+            energy_at(&back, wheel) > energy_at(&back, 2.0 * wheel),
+            "the tonewheel generator did not come back"
+        );
+        assert!(
+            energy_at(&back, wheel) > 1e-6 * at2,
+            "the tonewheel generator is silent after the switch"
+        );
     }
 
     #[test]
@@ -3356,7 +3824,12 @@ mod tests {
         let e8 = rising_edges(&x8);
         assert!(e8.len() >= 4, "too few 8' edges: {}", e8.len());
         // The render may end between a 4' edge and the 8' edge after it.
-        assert!(e4.len().abs_diff(2 * e8.len()) <= 1, "the 4' is not twice the 8': {} vs {}", e4.len(), e8.len());
+        assert!(
+            e4.len().abs_diff(2 * e8.len()) <= 1,
+            "the 4' is not twice the 8': {} vs {}",
+            e4.len(),
+            e8.len()
+        );
         for &i in &e8 {
             let near = e4.iter().any(|&j| j.abs_diff(i) <= 1);
             assert!(near, "an 8' edge at {i} is not a 4' edge");
@@ -3373,7 +3846,10 @@ mod tests {
         }
         e.note_on(60, 1.0, 0);
         let x = render(&mut e, &p, 2048);
-        assert!(x.iter().all(|&v| v == 0.0), "a transistor generator with every drawbar out is not silent");
+        assert!(
+            x.iter().all(|&v| v == 0.0),
+            "a transistor generator with every drawbar out is not silent"
+        );
 
         // The 8' drawbar alone sounds the key's pitch.
         let (mut e, p) = transistor([1.0; FOOTAGES], FilterShape::Bypass);
@@ -3384,8 +3860,14 @@ mod tests {
         e.note_on(60, 1.0, 0);
         let x = render(&mut e, &p, 4096);
         let et = 440.0 * 2f64.powf((60.0 - 69.0) / 12.0);
-        assert!(hann_energy_at(&x, et) > 0.0, "the 8' drawbar sounds nothing");
-        assert!(hann_energy_at(&x, 2.0 * et) < 1e-6 * hann_energy_at(&x, et), "the 4' sounds with its drawbar out");
+        assert!(
+            hann_energy_at(&x, et) > 0.0,
+            "the 8' drawbar sounds nothing"
+        );
+        assert!(
+            hann_energy_at(&x, 2.0 * et) < 1e-6 * hann_energy_at(&x, et),
+            "the 4' sounds with its drawbar out"
+        );
     }
 
     #[test]
@@ -3401,7 +3883,10 @@ mod tests {
         f.note_on(60, 1.0, 0);
         let a = render(&mut e, &p, 4096);
         let b = render(&mut f, &q, 4096);
-        assert_eq!(a, b, "a drawbar the transistor generator does not read changed its output");
+        assert_eq!(
+            a, b,
+            "a drawbar the transistor generator does not read changed its output"
+        );
     }
 
     #[test]
@@ -3414,11 +3899,17 @@ mod tests {
         }
         e.note_on(60, 1.0, 0);
         let silent = render(&mut e, &p, 1024);
-        assert!(silent.iter().all(|&v| v == 0.0), "the held key is not silent with every drawbar out");
+        assert!(
+            silent.iter().all(|&v| v == 0.0),
+            "the held key is not silent with every drawbar out"
+        );
         e.param(crate::params::DRAWBAR_BASE as u32 + 2, 8.0, 0);
         let x = render(&mut e, &p, 4096);
         let et = 440.0 * 2f64.powf((60.0 - 69.0) / 12.0);
-        assert!(hann_energy_at(&x, et) > 0.0, "the drawbar move did not reach the held key");
+        assert!(
+            hann_energy_at(&x, et) > 0.0,
+            "the drawbar move did not reach the held key"
+        );
     }
 
     #[test]
@@ -3427,9 +3918,9 @@ mod tests {
         // same key and drawbars sound different under each. Both are prepared
         // at `activate`, so the switch is a parameter read.
         let v = Voicing::default();
-        let mut p = Params::new();
+        let p = Params::new();
         p.set(crate::params::GENERATOR, 1);
-        let mut q = Params::new();
+        let q = Params::new();
         q.set(crate::params::GENERATOR, 1);
         q.set(crate::params::VOICING, 1);
         let mut vox = Engine::new();
@@ -3459,7 +3950,10 @@ mod tests {
         e.param(crate::params::VOICING as u32, 1.0, 0);
         let switched = render(&mut e, &p, 4096);
         let held = render(&mut f, &r, 4096);
-        assert_ne!(switched, held, "a voicing switch did not reach the held key");
+        assert_ne!(
+            switched, held,
+            "a voicing switch did not reach the held key"
+        );
     }
 
     #[test]
@@ -3505,7 +3999,11 @@ mod tests {
     fn footage_phase_offset(history: impl Fn(&mut Engine, &Params)) -> f64 {
         let (mut e, p) = transistor([1.0; FOOTAGES], FilterShape::Bypass);
         for d in 0..TAPS {
-            e.param((crate::params::DRAWBAR_BASE + d) as u32, if d == 0 || d == 2 { 8.0 } else { 0.0 }, 0);
+            e.param(
+                (crate::params::DRAWBAR_BASE + d) as u32,
+                if d == 0 || d == 2 { 8.0 } else { 0.0 },
+                0,
+            );
         }
         history(&mut e, &p);
         e.note_on(48, 1.0, 0);
@@ -3528,7 +4026,10 @@ mod tests {
             let _ = render(e, p, 48000);
         });
         let diff = (after - fresh).sin().atan2((after - fresh).cos());
-        assert!(diff.abs() < 0.05, "the 8' moved {diff} rad against the 16' (fresh {fresh}, after {after})");
+        assert!(
+            diff.abs() < 0.05,
+            "the 8' moved {diff} rad against the 16' (fresh {fresh}, after {after})"
+        );
     }
 
     #[test]
@@ -3546,7 +4047,12 @@ mod tests {
         assert!(at1 > 0.0, "no fundamental at {f}");
         // Measured: the PolyBLEP pulse puts it at 1.24e-3 (-29 dB) of the
         // fundamental, the uncorrected one at 2.05e-2 (-17 dB).
-        assert!(at_alias < 2e-3 * at1, "alias at {alias} is {} of the fundamental {}", at_alias / at1, at1);
+        assert!(
+            at_alias < 2e-3 * at1,
+            "alias at {alias} is {} of the fundamental {}",
+            at_alias / at1,
+            at1
+        );
     }
 
     #[test]
@@ -3558,17 +4064,26 @@ mod tests {
         let one = render(&mut e, &p, 8192);
         let et = 440.0 * 2f64.powf((60.0 - 69.0) / 12.0);
         assert!(hann_energy_at(&one, et) > 0.0, "no 8' tab");
-        assert!(hann_energy_at(&one, 4.0 * et) < 1e-6 * hann_energy_at(&one, et), "the 2' sounds with its tab in");
+        assert!(
+            hann_energy_at(&one, 4.0 * et) < 1e-6 * hann_energy_at(&one, et),
+            "the 2' sounds with its tab in"
+        );
 
         let (mut e, p) = transistor([0.0, 1.0, 0.0, 1.0], FilterShape::Bypass);
         e.note_on(60, 1.0, 0);
         let two = render(&mut e, &p, 8192);
-        assert!(hann_energy_at(&two, 4.0 * et) > 1e-3 * hann_energy_at(&two, et), "the 2' tab adds nothing at 4x");
+        assert!(
+            hann_energy_at(&two, 4.0 * et) > 1e-3 * hann_energy_at(&two, et),
+            "the 2' tab adds nothing at 4x"
+        );
 
         let (mut e, p) = transistor([0.0; FOOTAGES], FilterShape::Bypass);
         e.note_on(60, 1.0, 0);
         let none = render(&mut e, &p, 8192);
-        assert!(none.iter().all(|&x| x == 0.0), "a tab-in generator is not silent");
+        assert!(
+            none.iter().all(|&x| x == 0.0),
+            "a tab-in generator is not silent"
+        );
     }
 
     #[test]
@@ -3584,7 +4099,10 @@ mod tests {
         let first = peak(&rel[..256]);
         let later = peak(&rel[1024..1280]);
         assert!(first > 0.5 * h, "the release cut the key: {first} of {h}");
-        assert!(later < 0.8 * first && later > 0.0, "the release does not fade: {later} after {first}");
+        assert!(
+            later < 0.8 * first && later > 0.0,
+            "the release does not fade: {later} after {first}"
+        );
         assert!(peak(&rel[3840..]) < 0.1 * h, "the key does not fade out");
     }
 
@@ -3600,7 +4118,7 @@ mod tests {
         // A second engine, so the first render's state does not carry over.
         let mut e2 = engine();
         e2.note_on(60, 1.0, 0);
-        let mut vib = Params::new();
+        let vib = Params::new();
         for i in 0..9 {
             vib.set(i, 0);
         }
@@ -3612,10 +4130,13 @@ mod tests {
         let (mut t, tp) = transistor([0.0, 1.0, 0.0, 0.0], FilterShape::Bypass);
         t.note_on(60, 1.0, 0);
         let plain = render(&mut t, &tp, 8192);
-        let mut tp7 = Params::new();
+        let tp7 = Params::new();
         tp7.set(crate::params::GENERATOR, 1);
         tp7.set(crate::params::VIBRATO, 7);
         let modulated = render(&mut t, &tp7, 8192);
-        assert_ne!(plain, modulated, "mode 7 did not modulate the transistor generator");
+        assert_ne!(
+            plain, modulated,
+            "mode 7 did not modulate the transistor generator"
+        );
     }
 }

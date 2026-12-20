@@ -9,11 +9,22 @@ fn main() {
     let mut e = Engine::new();
     e.activate(48000.0, &oscairn_organ::voicing::Voicing::default());
     let p = Params::new();
-    for i in 0..9 { p.set(i, 8); }
+    for i in 0..9 {
+        p.set(i, 8);
+    }
     p.set(VOLUME, 1_000_000);
-    for &k in &keys { e.note_on(k, 1.0, 0); }
+    for &k in &keys {
+        e.note_on(k, 1.0, 0);
+    }
     let mut out = Vec::new();
-    let mut l = [0.0f32; 64]; let mut r = [0.0f32; 64];
-    for _ in 0..2000 { e.render(&p, &mut l, &mut r); for s in 0..64 { out.extend_from_slice(&l[s].to_le_bytes()); out.extend_from_slice(&r[s].to_le_bytes()); } }
+    let mut l = [0.0f32; 64];
+    let mut r = [0.0f32; 64];
+    for _ in 0..2000 {
+        e.render(&p, &mut l, &mut r);
+        for s in 0..64 {
+            out.extend_from_slice(&l[s].to_le_bytes());
+            out.extend_from_slice(&r[s].to_le_bytes());
+        }
+    }
     std::fs::write(&a[1], out).unwrap();
 }

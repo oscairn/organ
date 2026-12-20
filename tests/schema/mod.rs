@@ -11,7 +11,9 @@ use serde_json::Value;
 /// (no regex dependency): src/model.rs checks the id's characters. Pushes the
 /// problems found.
 pub fn validate(root: &Value, schema: &Value, node: &Value, path: &str, out: &mut Vec<String>) {
-    let Some(obj) = schema.as_object() else { return };
+    let Some(obj) = schema.as_object() else {
+        return;
+    };
     if let Some(reference) = obj.get("$ref").and_then(Value::as_str) {
         let Some(rest) = reference.strip_prefix("#/") else {
             out.push(format!("{path}: $ref {reference} is not local"));
@@ -93,7 +95,11 @@ pub fn validate(root: &Value, schema: &Value, node: &Value, path: &str, out: &mu
             out.push(format!("{path}: {node} is above the maximum {max}"));
         }
     }
-    if obj.get("exclusiveMinimum").and_then(Value::as_f64).is_some_and(|min| node.as_f64().is_some_and(|v| v <= min)) {
+    if obj
+        .get("exclusiveMinimum")
+        .and_then(Value::as_f64)
+        .is_some_and(|min| node.as_f64().is_some_and(|v| v <= min))
+    {
         out.push(format!("{path}: {node} is not above the exclusive minimum"));
     }
     if let Some(min) = obj.get("minItems").and_then(Value::as_u64) {
@@ -107,12 +113,18 @@ pub fn validate(root: &Value, schema: &Value, node: &Value, path: &str, out: &mu
         }
     }
     if let Some(min) = obj.get("minLength").and_then(Value::as_u64) {
-        if node.as_str().is_some_and(|s| (s.chars().count() as u64) < min) {
+        if node
+            .as_str()
+            .is_some_and(|s| (s.chars().count() as u64) < min)
+        {
             out.push(format!("{path}: shorter than {min} characters"));
         }
     }
     if let Some(max) = obj.get("maxLength").and_then(Value::as_u64) {
-        if node.as_str().is_some_and(|s| (s.chars().count() as u64) > max) {
+        if node
+            .as_str()
+            .is_some_and(|s| (s.chars().count() as u64) > max)
+        {
             out.push(format!("{path}: longer than {max} characters"));
         }
     }

@@ -24,9 +24,16 @@ fn chord_peak(generator: u32, voicing: u32) -> f32 {
     }
     let (mut l, mut r) = (vec![0.0f32; 96000], vec![0.0f32; 96000]);
     for c in 0..750 {
-        e.render(&p, &mut l[c * 128..(c + 1) * 128], &mut r[c * 128..(c + 1) * 128]);
+        e.render(
+            &p,
+            &mut l[c * 128..(c + 1) * 128],
+            &mut r[c * 128..(c + 1) * 128],
+        );
     }
-    20.0 * l[24000..].iter().fold(0.0f32, |a, &v| a.max(v.abs())).log10()
+    20.0 * l[24000..]
+        .iter()
+        .fold(0.0f32, |a, &v| a.max(v.abs()))
+        .log10()
 }
 
 #[test]
@@ -35,6 +42,9 @@ fn the_transistor_voicings_peak_like_the_tonewheel() {
     for voicing in 0..2 {
         let peak = chord_peak(1, voicing);
         eprintln!("tonewheel {tonewheel:.1} dBFS, transistor voicing {voicing} {peak:.1} dBFS");
-        assert!(peak < -1.0 && peak > -3.0, "transistor voicing {voicing}: {peak:.1} dBFS peak");
+        assert!(
+            peak < -1.0 && peak > -3.0,
+            "transistor voicing {voicing}: {peak:.1} dBFS peak"
+        );
     }
 }

@@ -50,7 +50,13 @@ impl From<Filter> for [f32; 5] {
 impl Filter {
     /// The identity section: `y = x`.
     pub const fn bypass() -> Filter {
-        Filter { b0: 1.0, b1: 0.0, b2: 0.0, a1: 0.0, a2: 0.0 }
+        Filter {
+            b0: 1.0,
+            b1: 0.0,
+            b2: 0.0,
+            a1: 0.0,
+            a2: 0.0,
+        }
     }
 
     /// A two-pole lowpass with cutoff `hz` and quality `q` at `sample_rate`.
@@ -69,7 +75,13 @@ impl Filter {
         let b1 = (1.0 - c) / a0;
         let a1 = -2.0 * c / a0;
         let a2 = (1.0 - alpha) / a0;
-        Filter { b0: b0 as f32, b1: b1 as f32, b2: b0 as f32, a1: a1 as f32, a2: a2 as f32 }
+        Filter {
+            b0: b0 as f32,
+            b1: b1 as f32,
+            b2: b0 as f32,
+            a1: a1 as f32,
+            a2: a2 as f32,
+        }
     }
 
     /// A two-pole highpass with cutoff `hz` and quality `q` at `sample_rate`.
@@ -84,7 +96,13 @@ impl Filter {
         let b1 = -(1.0 + c) / a0;
         let a1 = -2.0 * c / a0;
         let a2 = (1.0 - alpha) / a0;
-        Filter { b0: b0 as f32, b1: b1 as f32, b2: b0 as f32, a1: a1 as f32, a2: a2 as f32 }
+        Filter {
+            b0: b0 as f32,
+            b1: b1 as f32,
+            b2: b0 as f32,
+            a1: a1 as f32,
+            a2: a2 as f32,
+        }
     }
 
     /// A two-pole bandpass with centre `hz` and quality `q` at `sample_rate`
@@ -98,9 +116,14 @@ impl Filter {
         let a0 = 1.0 + alpha;
         let a1 = -2.0 * c / a0;
         let a2 = (1.0 - alpha) / a0;
-        Filter { b0: (alpha / a0) as f32, b1: 0.0, b2: (-alpha / a0) as f32, a1: a1 as f32, a2: a2 as f32 }
+        Filter {
+            b0: (alpha / a0) as f32,
+            b1: 0.0,
+            b2: (-alpha / a0) as f32,
+            a1: a1 as f32,
+            a2: a2 as f32,
+        }
     }
-
 }
 
 /// A voicing filter's shape: its kind, frequency and quality. The voicing
@@ -229,11 +252,15 @@ impl ClickBank for MemoryClickBank {
     }
 
     fn key_on(&self, key: u8) -> Option<&[f32]> {
-        self.on.get(key as usize).map_or(None, |c| if c.is_empty() { None } else { Some(c) })
+        self.on
+            .get(key as usize)
+            .map_or(None, |c| if c.is_empty() { None } else { Some(c) })
     }
 
     fn key_off(&self, key: u8) -> Option<&[f32]> {
-        self.off.get(key as usize).map_or(None, |c| if c.is_empty() { None } else { Some(c) })
+        self.off
+            .get(key as usize)
+            .map_or(None, |c| if c.is_empty() { None } else { Some(c) })
     }
 }
 
@@ -331,7 +358,10 @@ impl<'a> Default for Voicing<'a> {
             noise_click: 1.0,
             sample_click: 0.0,
             clicks: None,
-            combo: [ComboVoicing::vox_continental(), ComboVoicing::farfisa_compact()],
+            combo: [
+                ComboVoicing::vox_continental(),
+                ComboVoicing::farfisa_compact(),
+            ],
             out_of_range: OutOfRange::Extend,
             compartment_crosstalk: 0.0,
             perc_cancel_1ft: true,
@@ -351,9 +381,24 @@ mod tests {
     fn a_voicing_filter_is_plain_coefficients() {
         // The filter is data: the same coefficients give the same section,
         // and the bypass is the identity.
-        assert_eq!(Filter::bypass(), Filter { b0: 1.0, b1: 0.0, b2: 0.0, a1: 0.0, a2: 0.0 });
-        assert_eq!(FilterShape::FLUTE.at(48000.0), FilterShape::FLUTE.at(48000.0));
-        assert_ne!(FilterShape::FLUTE.at(48000.0), FilterShape::REED.at(48000.0));
+        assert_eq!(
+            Filter::bypass(),
+            Filter {
+                b0: 1.0,
+                b1: 0.0,
+                b2: 0.0,
+                a1: 0.0,
+                a2: 0.0
+            }
+        );
+        assert_eq!(
+            FilterShape::FLUTE.at(48000.0),
+            FilterShape::FLUTE.at(48000.0)
+        );
+        assert_ne!(
+            FilterShape::FLUTE.at(48000.0),
+            FilterShape::REED.at(48000.0)
+        );
     }
 
     #[test]
@@ -363,13 +408,22 @@ mod tests {
             let w = 2.0 * std::f64::consts::PI * hz / rate;
             let z1 = (w.cos(), -w.sin());
             let z2 = ((2.0 * w).cos(), -(2.0 * w).sin());
-            let num = (f.b0 as f64 + f.b1 as f64 * z1.0 + f.b2 as f64 * z2.0, f.b1 as f64 * z1.1 + f.b2 as f64 * z2.1);
-            let den = (1.0 + f.a1 as f64 * z1.0 + f.a2 as f64 * z2.0, f.a1 as f64 * z1.1 + f.a2 as f64 * z2.1);
+            let num = (
+                f.b0 as f64 + f.b1 as f64 * z1.0 + f.b2 as f64 * z2.0,
+                f.b1 as f64 * z1.1 + f.b2 as f64 * z2.1,
+            );
+            let den = (
+                1.0 + f.a1 as f64 * z1.0 + f.a2 as f64 * z2.0,
+                f.a1 as f64 * z1.1 + f.a2 as f64 * z2.1,
+            );
             (num.0.hypot(num.1)) / (den.0.hypot(den.1))
         };
         for rate in [44100.0, 48000.0, 96000.0] {
             let g = gain_at(FilterShape::FLUTE.at(rate), 2200.0, rate);
-            assert!((g - 0.7).abs() < 1e-3, "flute gain at its cutoff at {rate}: {g}");
+            assert!(
+                (g - 0.7).abs() < 1e-3,
+                "flute gain at its cutoff at {rate}: {g}"
+            );
         }
     }
 
@@ -381,13 +435,25 @@ mod tests {
         let nyquist = |f: Filter| (f.b0 - f.b1 + f.b2) / (1.0 - f.a1 + f.a2);
         let low = Filter::lowpass(2200.0, 0.7, 48000.0);
         assert!((dc(low) - 1.0).abs() < 1e-4, "lowpass DC gain {}", dc(low));
-        assert!(nyquist(low).abs() < 1e-3, "lowpass Nyquist gain {}", nyquist(low));
+        assert!(
+            nyquist(low).abs() < 1e-3,
+            "lowpass Nyquist gain {}",
+            nyquist(low)
+        );
         let high = Filter::highpass(180.0, 0.7, 48000.0);
         assert!(dc(high).abs() < 1e-4, "highpass DC gain {}", dc(high));
-        assert!((nyquist(high) - 1.0).abs() < 1e-4, "highpass Nyquist gain {}", nyquist(high));
+        assert!(
+            (nyquist(high) - 1.0).abs() < 1e-4,
+            "highpass Nyquist gain {}",
+            nyquist(high)
+        );
         let band = Filter::bandpass(1400.0, 1.2, 48000.0);
         assert!(dc(band).abs() < 1e-4, "bandpass DC gain {}", dc(band));
-        assert!(nyquist(band).abs() < 1e-4, "bandpass Nyquist gain {}", nyquist(band));
+        assert!(
+            nyquist(band).abs() < 1e-4,
+            "bandpass Nyquist gain {}",
+            nyquist(band)
+        );
     }
 
     #[test]
@@ -419,11 +485,20 @@ mod wheel_pair_tests {
         // The cited rows: 1-12 pair with 49-60, 25-36 with 73-84, 42-48 with
         // 85-91, 49-84 with 1-36, 85-91 with 42-48, and 37-41 have no pair
         // (src/tonegen.c:181-191).
-        assert_eq!(&WHEEL_PAIR[0..12], &[49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60]);
-        assert_eq!(&WHEEL_PAIR[24..36], &[73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84]);
+        assert_eq!(
+            &WHEEL_PAIR[0..12],
+            &[49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60]
+        );
+        assert_eq!(
+            &WHEEL_PAIR[24..36],
+            &[73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84]
+        );
         assert_eq!(&WHEEL_PAIR[36..41], &[0, 0, 0, 0, 0]);
         assert_eq!(&WHEEL_PAIR[41..48], &[85, 86, 87, 88, 89, 90, 91]);
-        assert_eq!(&WHEEL_PAIR[48..60], &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+        assert_eq!(
+            &WHEEL_PAIR[48..60],
+            &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+        );
         assert_eq!(&WHEEL_PAIR[84..91], &[42, 43, 44, 45, 46, 47, 48]);
         // The pairing is an involution: the partner's partner is the wheel.
         for w in 0..WHEEL_COUNT {

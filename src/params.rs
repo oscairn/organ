@@ -21,8 +21,8 @@ pub const VOLUME: usize = 15;
 // move, or host automation and saved states point at the wrong parameter.
 pub const PERC_SOURCE: usize = 16; // 0 = the wheel, 1 = a separate oscillator
 pub const KEY_CLICK: usize = 17; // 0 = off .. KEY_CLICK_MAX
-// The generator type: 0 = tonewheel, 1 = transistor. States saved before it
-// existed load as tonewheel.
+                                 // The generator type: 0 = tonewheel, 1 = transistor. States saved before it
+                                 // existed load as tonewheel.
 pub const GENERATOR: usize = 18;
 // The transistor generator's voicing: 0 = Vox Continental, 1 = Farfisa Compact.
 // States saved before it existed load as the first voicing.
@@ -120,23 +120,135 @@ pub const INFO: [ParamInfo; PARAM_COUNT] = [
     drawbar_info(6),
     drawbar_info(7),
     drawbar_info(8),
-    ParamInfo { id: PERC_ENABLE as u32, name: "Percussion", min: 0.0, max: 1.0, default: 0, stepped: true },
-    ParamInfo { id: PERC_HARMONIC as u32, name: "Percussion Harmonic", min: 0.0, max: 1.0, default: 0, stepped: true },
-    ParamInfo { id: PERC_DECAY as u32, name: "Percussion Decay", min: 0.0, max: 1.0, default: 0, stepped: true },
-    ParamInfo { id: PERC_LEVEL as u32, name: "Percussion Level", min: 0.0, max: 1.0, default: 0, stepped: true },
-    ParamInfo { id: PERC_TRIGGER as u32, name: "Percussion Trigger", min: 0.0, max: 1.0, default: 0, stepped: true },
-    ParamInfo { id: VIBRATO as u32, name: "Vibrato/Chorus", min: 0.0, max: VIBRATO_MODES as f64, default: 0, stepped: true },
-    ParamInfo { id: VOLUME as u32, name: "Volume", min: 0.0, max: 1.0, default: 700_000, stepped: false },
-    ParamInfo { id: PERC_SOURCE as u32, name: "Percussion Source", min: 0.0, max: 1.0, default: 0, stepped: true },
-    ParamInfo { id: KEY_CLICK as u32, name: "Key Click", min: 0.0, max: 10.0, default: 3, stepped: true },
-    ParamInfo { id: GENERATOR as u32, name: "Generator Type", min: 0.0, max: 1.0, default: 0, stepped: true },
-    ParamInfo { id: VOICING as u32, name: "Voicing", min: 0.0, max: 1.0, default: 0, stepped: true },
-    ParamInfo { id: OUT_OF_RANGE as u32, name: "Out of Range", min: 0.0, max: 1.0, default: 0, stepped: true },
-    ParamInfo { id: ROBBING_DEPTH as u32, name: "Robbing Depth", min: -12.0, max: 0.0, default: (-9_000_000i32) as u32, stepped: false },
-    ParamInfo { id: PERC_CANCEL as u32, name: "Percussion 1' Cancel", min: 0.0, max: 1.0, default: 1, stepped: true },
-    ParamInfo { id: PERC_DROP as u32, name: "Percussion Drawbar Drop", min: -6.0, max: 0.0, default: (-3_000_000i32) as u32, stepped: false },
+    ParamInfo {
+        id: PERC_ENABLE as u32,
+        name: "Percussion",
+        min: 0.0,
+        max: 1.0,
+        default: 0,
+        stepped: true,
+    },
+    ParamInfo {
+        id: PERC_HARMONIC as u32,
+        name: "Percussion Harmonic",
+        min: 0.0,
+        max: 1.0,
+        default: 0,
+        stepped: true,
+    },
+    ParamInfo {
+        id: PERC_DECAY as u32,
+        name: "Percussion Decay",
+        min: 0.0,
+        max: 1.0,
+        default: 0,
+        stepped: true,
+    },
+    ParamInfo {
+        id: PERC_LEVEL as u32,
+        name: "Percussion Level",
+        min: 0.0,
+        max: 1.0,
+        default: 0,
+        stepped: true,
+    },
+    ParamInfo {
+        id: PERC_TRIGGER as u32,
+        name: "Percussion Trigger",
+        min: 0.0,
+        max: 1.0,
+        default: 0,
+        stepped: true,
+    },
+    ParamInfo {
+        id: VIBRATO as u32,
+        name: "Vibrato/Chorus",
+        min: 0.0,
+        max: VIBRATO_MODES as f64,
+        default: 0,
+        stepped: true,
+    },
+    ParamInfo {
+        id: VOLUME as u32,
+        name: "Volume",
+        min: 0.0,
+        max: 1.0,
+        default: 700_000,
+        stepped: false,
+    },
+    ParamInfo {
+        id: PERC_SOURCE as u32,
+        name: "Percussion Source",
+        min: 0.0,
+        max: 1.0,
+        default: 0,
+        stepped: true,
+    },
+    ParamInfo {
+        id: KEY_CLICK as u32,
+        name: "Key Click",
+        min: 0.0,
+        max: 10.0,
+        default: 3,
+        stepped: true,
+    },
+    ParamInfo {
+        id: GENERATOR as u32,
+        name: "Generator Type",
+        min: 0.0,
+        max: 1.0,
+        default: 0,
+        stepped: true,
+    },
+    ParamInfo {
+        id: VOICING as u32,
+        name: "Voicing",
+        min: 0.0,
+        max: 1.0,
+        default: 0,
+        stepped: true,
+    },
+    ParamInfo {
+        id: OUT_OF_RANGE as u32,
+        name: "Out of Range",
+        min: 0.0,
+        max: 1.0,
+        default: 0,
+        stepped: true,
+    },
+    ParamInfo {
+        id: ROBBING_DEPTH as u32,
+        name: "Robbing Depth",
+        min: -12.0,
+        max: 0.0,
+        default: (-9_000_000i32) as u32,
+        stepped: false,
+    },
+    ParamInfo {
+        id: PERC_CANCEL as u32,
+        name: "Percussion 1' Cancel",
+        min: 0.0,
+        max: 1.0,
+        default: 1,
+        stepped: true,
+    },
+    ParamInfo {
+        id: PERC_DROP as u32,
+        name: "Percussion Drawbar Drop",
+        min: -6.0,
+        max: 0.0,
+        default: (-3_000_000i32) as u32,
+        stepped: false,
+    },
     // The host sees the instance's own maximum, its model count less one.
-    ParamInfo { id: TONEWHEEL_MODEL as u32, name: "Tonewheel Model", min: 0.0, max: (MAX_MODELS - 1) as f64, default: 0, stepped: true },
+    ParamInfo {
+        id: TONEWHEEL_MODEL as u32,
+        name: "Tonewheel Model",
+        min: 0.0,
+        max: (MAX_MODELS - 1) as f64,
+        default: 0,
+        stepped: true,
+    },
 ];
 
 /// The live parameter block. Written by the main thread, read by the audio
@@ -179,7 +291,6 @@ impl Params {
         }
         out
     }
-
 }
 /// Convert a host value to the raw parameter word, clamped to the parameter's
 /// range and rounded for stepped parameters. Every path that writes a
@@ -223,7 +334,10 @@ mod tests {
         assert_eq!(INFO[TONEWHEEL_MODEL].name, "Tonewheel Model");
         // The host-parameter bitmask in src/clap.rs is a u32 (`1u32 << id`),
         // so every id must stay below 32.
-        assert!(PARAM_COUNT <= 32, "PARAM_COUNT {PARAM_COUNT} does not fit the u32 host bitmask");
+        assert!(
+            PARAM_COUNT <= 32,
+            "PARAM_COUNT {PARAM_COUNT} does not fit the u32 host bitmask"
+        );
         assert_eq!(PARAM_COUNT, 25);
     }
 

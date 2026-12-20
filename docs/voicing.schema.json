@@ -1,23 +1,37 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "oscairn:org.oscairn.organ/voicing:1",
+  "$id": "oscairn:org.oscairn.organ.voicing:1",
   "title": "An Oscairn Organ voicing model",
-  "description": "One voicing model of the Oscairn Organ (docs/models.md): kind org.oscairn.organ/voicing, version 1. The schema is strict: a field it does not define is refused. A field left out takes the built-in model's value. The organ's reader (src/model.rs) applies the same rules and also checks what a schema cannot say here: the id's characters, and that no wheel is listed twice in wave.",
+  "description": "One voicing model of the Oscairn Organ (docs/models.md): the document voicing.json of a <name>.ovoicing folder, format org.oscairn.organ.voicing, version 1. The schema is strict: a field it does not define is refused. A field left out takes the built-in model's value. The organ's reader (src/model.rs) applies the same rules and also checks what a schema cannot say here: the id's characters, and that no wheel is listed twice in wave.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["kind", "version", "id", "name"],
+  "required": ["format", "version", "info"],
   "properties": {
-    "kind": { "const": "org.oscairn.organ/voicing" },
+    "format": { "const": "org.oscairn.organ.voicing" },
     "version": { "const": 1 },
-    "id": {
-      "description": "Unique, reverse-DNS style: letters, digits, '.', '-' and '_'. Saved states name the model by it.",
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 128,
-      "pattern": "^[A-Za-z0-9._-]+$"
+    "info": {
+      "description": "The item's info block, as a Performance's: every member is required. The library makes revision, parent and hash when it saves or copies the item, so a publisher may leave them empty; origin is null.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "description", "tags", "color", "revision", "parent", "hash", "origin"],
+      "properties": {
+        "id": {
+          "description": "Unique, reverse-DNS style: letters, digits, '.', '-' and '_'. Saved states name the model by it.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[A-Za-z0-9._-]+$"
+        },
+        "name": { "description": "What the Tonewheel Model parameter shows. No control characters.", "type": "string", "minLength": 1, "maxLength": 256 },
+        "description": { "description": "Free text, for the sources of the values. The engine does not read it.", "type": "string", "maxLength": 4096 },
+        "tags": { "type": "array", "maxItems": 32, "items": { "type": "string", "minLength": 1, "maxLength": 64 } },
+        "color": { "type": "string", "pattern": "^(#[0-9A-Fa-f]{6})?$" },
+        "revision": { "type": "string", "maxLength": 128 },
+        "parent": { "type": "string", "maxLength": 128 },
+        "hash": { "type": "string", "maxLength": 128 },
+        "origin": { "oneOf": [{ "type": "null" }, { "type": "object" }] }
+      }
     },
-    "name": { "description": "What the Tonewheel Model parameter shows. No control characters.", "type": "string", "minLength": 1, "maxLength": 64 },
-    "notes": { "description": "Free text, for the sources of the values. The engine does not read it.", "type": "string", "minLength": 1, "maxLength": 4096 },
     "wheel_level": {
       "description": "Linear output gain of each tone wheel, 1 to 91.",
       "type": "array",

@@ -625,6 +625,12 @@ struct Recorder {
     rescans: Vec<clap_param_rescan_flags>,
     callbacks: u32,
     logs: Vec<String>,
+    /// The voicing items an `oscairn.assets/draft-5` host lists (id, name,
+    /// sha256, document path); `None`: the host has no draft 5.
+    items: Option<Vec<[String; 4]>>,
+    /// The (type, max_version) of each `item_count` call, and the thread of each.
+    counts: Vec<(String, u32)>,
+    threads: Vec<std::thread::ThreadId>,
 }
 
 unsafe fn recorder<'a>(host: *const clap_host) -> &'a mut Recorder {
@@ -643,9 +649,43 @@ unsafe extern "C" fn rec_callback(host: *const clap_host) {
 }
 static REC_PARAMS: clap_host_params = clap_host_params { rescan: Some(rec_rescan), clear: Some(rec_clear), request_flush: Some(rec_flush) };
 static REC_LOG: clap_host_log = clap_host_log { log: Some(rec_log) };
-unsafe extern "C" fn rec_extension(_host: *const clap_host, id: *const c_char) -> *const c_void {
+unsafe extern "C" fn rec_item_count(host: *const clap_host, ty: *const c_char, max_version: u32) -> u32 {
+    let rec = recorder(host);
+    rec.counts.push((CStr::from_ptr(ty).to_string_lossy().into_owned(), max_version));
+    rec.threads.push(std::thread::current().id());
+    rec.items.as_ref().map_or(0, |i| i.len() as u32)
+}
+fn put(field: &mut [c_char], text: &str) {
+    for (o, b) in field.iter_mut().zip(text.bytes().chain([0])) {
+        *o = b as c_char;
+    }
+}
+unsafe extern "C" fn rec_item_get(host: *const clap_host, index: u32, out: *mut OscairnItem) -> bool {
+    let Some([id, name, sha256, path]) = recorder(host).items.as_ref().and_then(|i| i.get(index as usize)) else { return false };
+    let out = &mut *out;
+    put(&mut out.type_, model::FORMAT);
+    put(&mut out.id, id);
+    put(&mut out.name, name);
+    put(&mut out.sha256, sha256);
+    put(&mut out.path, path);
+    out.version = 1;
+    true
+}
+struct SyncAssets(OscairnHostAssets);
+unsafe impl Sync for SyncAssets {}
+static REC_ASSETS: SyncAssets = SyncAssets(OscairnHostAssets {
+    resolve: std::ptr::null(),
+    library_root: std::ptr::null(),
+    create: std::ptr::null(),
+    resolve_sample: std::ptr::null(),
+    item_count: Some(rec_item_count),
+    item_get: Some(rec_item_get),
+});
+unsafe extern "C" fn rec_extension(host: *const clap_host, id: *const c_char) -> *const c_void {
     let id = CStr::from_ptr(id);
-    if id == CLAP_EXT_PARAMS {
+    if id == OSCAIRN_EXT_ASSETS {
+        if recorder(host).items.is_some() { &REC_ASSETS.0 as *const OscairnHostAssets as *const c_void } else { std::ptr::null() }
+    } else if id == CLAP_EXT_PARAMS {
         &REC_PARAMS as *const clap_host_params as *const c_void
     } else if id == CLAP_EXT_LOG {
         &REC_LOG as *const clap_host_log as *const c_void
@@ -670,10 +710,13 @@ fn recording_host(rec: &mut Recorder) -> Box<clap_host> {
     })
 }
 
-/// A plugin with `host`, listing the models in `folder`.
-fn with_models(host: &clap_host, folder: &str) -> Host {
+/// The folders of the shipped voicing items, one per part.
+const PARTS: [&str; 3] = ["Voicings", "Models/hammond", "Models/roland"];
+
+/// A plugin with `host`, listing the models in `folders`.
+fn with_models(host: &clap_host, folders: &[&str]) -> Host {
     let h = Host::with(host, SR);
-    Instance::from_raw(h.p).list_models(&[std::path::PathBuf::from(folder)]);
+    Instance::from_raw(h.p).list_models(&folders.iter().map(std::path::PathBuf::from).collect::<Vec<_>>());
     h
 }
 
@@ -708,9 +751,9 @@ fn choose(h: &mut Host, index: f64) {
 fn a_model_load_sets_its_parameter_defaults_and_asks_for_a_rescan() {
     let mut rec = Recorder::default();
     let host = recording_host(&mut rec);
-    let mut h = with_models(&host, "Voicings");
+    let mut h = with_models(&host, &PARTS);
     let names: Vec<&str> = Instance::from_raw(h.p).models.iter().map(|m| m.name.as_str()).collect();
-    assert_eq!(names, ["Default", "Hammond B-3", "Hammond C-3", "Hammond XK/SK", "Roland VTW", "setBfree"]);
+    assert_eq!(names, ["Oscairn", "setBfree", "Hammond B-3", "Hammond C-3", "Hammond XK/SK", "Roland VTW"]);
     let mut info = std::mem::MaybeUninit::<clap_param_info>::uninit();
     assert!(unsafe { params_get_info(h.p, TONEWHEEL_MODEL as u32, info.as_mut_ptr()) });
     assert_eq!(unsafe { info.assume_init() }.max_value, 5.0, "the host sees the instance's model count");
@@ -741,7 +784,7 @@ fn a_chosen_model_reaches_the_sound() {
     // Key 36 with the 8' drawbar alone: the B-3's taper there is -7 dB.
     let mut rec = Recorder::default();
     let host = recording_host(&mut rec);
-    let mut h = with_models(&host, "Voicings");
+    let mut h = with_models(&host, &PARTS);
     let mut evs = drawbars("008000000");
     evs.push(param(KEY_CLICK, 0.0));
     h.run(0.05, evs);
@@ -785,7 +828,7 @@ fn load_state(h: &Host, bytes: &[u8]) -> bool {
 fn a_saved_edit_survives_a_reload_and_the_model_comes_back() {
     let mut rec = Recorder::default();
     let host = recording_host(&mut rec);
-    let mut h = with_models(&host, "Voicings");
+    let mut h = with_models(&host, &PARTS);
     let i = model_index(&h, "setBfree");
     choose(&mut h, i);
     h.block(BLOCK, vec![param(PERC_DROP, -1.0), param(PERC_CANCEL, 0.0)]);
@@ -793,7 +836,7 @@ fn a_saved_edit_survives_a_reload_and_the_model_comes_back() {
 
     let mut rec2 = Recorder::default();
     let host2 = recording_host(&mut rec2);
-    let h2 = with_models(&host2, "Voicings");
+    let h2 = with_models(&host2, &PARTS);
     assert!(load_state(&h2, &saved));
     // The edited values, not the model's defaults; the model's defaults as defaults.
     assert_eq!((value(&h2, PERC_DROP), value(&h2, PERC_CANCEL)), (-1.0, 0.0));
@@ -804,32 +847,46 @@ fn a_saved_edit_survives_a_reload_and_the_model_comes_back() {
 
     // A state naming a model this device lacks plays the built-in model,
     // keeps its values and says so.
-    let mut missing = saved[..saved.len() - "org.oscairn.organ.setbfree".len() - 4].to_vec();
+    let mut missing = saved[..saved.len() - "org.oscairn.organ.setbfree".len() - 8].to_vec();
     let id = b"com.example.organ.missing";
     missing.extend((id.len() as u32).to_le_bytes());
     missing.extend(id);
+    missing.extend(0u32.to_le_bytes());
     assert!(load_state(&h2, &missing));
     assert_eq!(value(&h2, TONEWHEEL_MODEL), 0.0);
     assert_eq!(value(&h2, PERC_DROP), -1.0);
     assert!(rec2.logs.iter().any(|l| l.contains("com.example.organ.missing")), "{:?}", rec2.logs);
 }
 
+/// A minimal voicing document with the id `x` and `extra` members.
+fn item_text(extra: &str) -> String {
+    let info = r#"{"id":"x","name":"X","description":"","tags":[],"color":"","revision":"","parent":"","hash":"","origin":null}"#;
+    format!(r#"{{"format":"org.oscairn.organ.voicing","version":1,"info":{info}{}{extra}}}"#, if extra.is_empty() { "" } else { "," })
+}
+
 #[test]
 fn a_bad_model_file_is_refused() {
     let dir = std::env::temp_dir().join(format!("organ-models-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let good = dir.join("a-good.json");
-    std::fs::copy("Voicings/hammond-b3.json", &good).unwrap();
-    std::fs::write(dir.join("b-range.json"), r#"{"kind": "org.oscairn.organ/voicing", "version": 1, "id": "x", "name": "X", "robbing_depth_db": -20}"#).unwrap();
-    std::fs::write(dir.join("c-broken.json"), "{").unwrap();
+    let item = |name: &str, text: &str| {
+        std::fs::create_dir_all(dir.join(format!("{name}.ovoicing"))).unwrap();
+        std::fs::write(dir.join(format!("{name}.ovoicing/voicing.json")), text).unwrap();
+    };
+    let good = dir.join("a-good.ovoicing/voicing.json");
+    item("a-good", &std::fs::read_to_string("Models/hammond/Hammond B-3.ovoicing/voicing.json").unwrap());
+    item("b-range", &item_text(r#""robbing_depth_db": -20"#));
+    item("c-broken", "{");
+    // A flat file in the folder is not an item.
+    std::fs::write(dir.join("d-flat.json"), item_text("")).unwrap();
 
     let mut rec = Recorder::default();
     let host = recording_host(&mut rec);
-    let mut h = with_models(&host, dir.to_str().unwrap());
+    let mut h = with_models(&host, &[dir.to_str().unwrap()]);
     let names: Vec<&str> = Instance::from_raw(h.p).models.iter().map(|m| m.name.as_str()).collect();
-    assert_eq!(names, ["Default", "Hammond B-3"]);
-    assert!(rec.logs.iter().any(|l| l.contains("b-range.json") && l.contains("-12 to 0")), "{:?}", rec.logs);
-    assert!(rec.logs.iter().any(|l| l.contains("c-broken.json") && l.contains("not valid JSON")), "{:?}", rec.logs);
+    assert_eq!(names, ["Oscairn", "Hammond B-3"]);
+    assert!(rec.logs.iter().all(|l| !l.contains("d-flat")), "{:?}", rec.logs);
+    assert!(rec.logs.iter().any(|l| l.contains("b-range.ovoicing") && l.contains("-12 to 0")), "{:?}", rec.logs);
+    assert!(rec.logs.iter().any(|l| l.contains("c-broken.ovoicing") && l.contains("not valid JSON")), "{:?}", rec.logs);
 
     // A file that goes bad after it was listed is refused when chosen: the
     // loaded model and every value stay.
@@ -839,4 +896,115 @@ fn a_bad_model_file_is_refused() {
     assert_eq!(value(&h, PERC_DROP), -3.0);
     assert!(rec.logs.last().unwrap().contains("refused"), "{:?}", rec.logs);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The document path of a shipped item.
+fn shipped(part: &str, name: &str) -> String {
+    format!("{}/{part}/{name}.ovoicing/voicing.json", env!("CARGO_MANIFEST_DIR"))
+}
+
+/// A host with draft 5 listing `items` (id, name, sha256, path).
+fn draft5_host(rec: &mut Recorder, items: &[[&str; 4]]) -> Box<clap_host> {
+    rec.items = Some(items.iter().map(|i| i.map(String::from)).collect());
+    recording_host(rec)
+}
+
+#[test]
+fn a_draft_5_host_lists_the_voicing_items_on_the_main_thread() {
+    let b3 = shipped("Models/hammond", "Hammond B-3");
+    let vtw = shipped("Models/roland", "Roland VTW");
+    let mut rec = Recorder::default();
+    let host = draft5_host(
+        &mut rec,
+        &[
+            ["org.oscairn.organ.hammond-b3", "Hammond B-3", "aa", &b3],
+            // Listed items that cannot be models: the built-in model's id, an old alias of it, no id.
+            [model::BUILT_IN_ID, "Impostor", "bb", &b3],
+            ["org.oscairn.organ.default", "Old impostor", "bb", &b3],
+            ["", "No id", "bb", &b3],
+            ["org.oscairn.organ.roland-vtw", "Roland VTW", "cc", &vtw],
+        ],
+    );
+    let me = std::thread::current().id();
+    let mut h = Host::with(&*host, SR);
+    let names = |h: &Host| Instance::from_raw(h.p).models.iter().map(|m| (m.name.clone(), m.sha256.clone())).collect::<Vec<_>>();
+    let want = [("Oscairn", ""), ("Hammond B-3", "aa"), ("Roland VTW", "cc")].map(|(n, s)| (n.to_string(), s.to_string()));
+    assert_eq!(names(&h), want);
+    assert_eq!(rec.counts, [(model::FORMAT.to_string(), 1)], "the type and the highest document version this organ reads");
+    assert_eq!(rec.threads, [me], "listed on the main thread, at init");
+    // process() never lists.
+    h.block(BLOCK, vec![param(TONEWHEEL_MODEL, 1.0)]);
+    assert_eq!(rec.counts.len(), 1);
+    // A listed item is chosen and read from the path the host gave.
+    choose(&mut h, 2.0);
+    assert_eq!(value(&h, TONEWHEEL_MODEL), 2.0);
+    assert_eq!(value(&h, PERC_CANCEL), 0.0, "the VTW never cancels the 1' drawbar");
+    // The state names the id and the host's hash.
+    let saved = save_state(&h);
+    assert!(saved.ends_with(&[b"org.oscairn.organ.roland-vtw".as_slice(), &2u32.to_le_bytes(), b"cc"].concat()), "{saved:?}");
+}
+
+#[test]
+fn a_host_without_draft_5_lists_the_built_in_model_and_the_folders_beside_the_plugin() {
+    // The test binary has no plugin path, so no folder is read: the built-in model only.
+    let mut rec = Recorder::default();
+    let host = recording_host(&mut rec);
+    let h = Host::with(&*host, SR);
+    assert_eq!(Instance::from_raw(h.p).models.len(), 1);
+    assert!(rec.counts.is_empty());
+}
+
+#[test]
+fn a_state_gets_the_exact_item_then_the_same_id_then_the_built_in_model() {
+    let b3 = shipped("Models/hammond", "Hammond B-3");
+    let mut rec = Recorder::default();
+    let host = draft5_host(&mut rec, &[["org.oscairn.organ.hammond-b3", "Hammond B-3", "h1", &b3]]);
+    let mut h = Host::with(&*host, SR);
+    choose(&mut h, 1.0);
+    h.block(BLOCK, vec![param(PERC_DROP, -1.0)]);
+    let saved = save_state(&h);
+    let saved_with = |id: &str, sha: &str| {
+        let params = &saved[..8 + 4 * PARAM_COUNT];
+        [params, &(id.len() as u32).to_le_bytes(), id.as_bytes(), &(sha.len() as u32).to_le_bytes(), sha.as_bytes()].concat()
+    };
+    assert_eq!(saved, saved_with("org.oscairn.organ.hammond-b3", "h1"));
+
+    // The exact item: nothing reported.
+    rec.logs.clear();
+    assert!(load_state(&h, &saved));
+    assert_eq!(value(&h, TONEWHEEL_MODEL), 1.0);
+    assert!(rec.logs.is_empty(), "{:?}", rec.logs);
+
+    // The hash changed since the save: the installed item with the id plays, and says so.
+    assert!(load_state(&h, &saved_with("org.oscairn.organ.hammond-b3", "old")));
+    assert_eq!(value(&h, TONEWHEEL_MODEL), 1.0);
+    assert_eq!(value(&h, PERC_DROP), -1.0, "the state's values stay");
+    assert!(rec.logs.iter().any(|l| l.contains("Hammond B-3") && l.contains("has changed")), "{:?}", rec.logs);
+
+    // A state from 0.1.x names the id and no hash: the item, nothing reported.
+    rec.logs.clear();
+    let mut v8 = saved_with("org.oscairn.organ.hammond-b3", "");
+    v8.truncate(v8.len() - 4);
+    v8[4..8].copy_from_slice(&8u32.to_le_bytes());
+    assert!(load_state(&h, &v8));
+    assert_eq!(value(&h, TONEWHEEL_MODEL), 1.0);
+    assert!(rec.logs.is_empty(), "{:?}", rec.logs);
+
+    // The model's part is not installed (the Hammond part is absent): the built-in
+    // model plays, the values stay, and the log says it is missing.
+    let mut rec2 = Recorder::default();
+    let host2 = draft5_host(&mut rec2, &[]);
+    let h2 = Host::with(&*host2, SR);
+    assert!(load_state(&h2, &saved));
+    assert_eq!(value(&h2, TONEWHEEL_MODEL), 0.0);
+    assert_eq!(value(&h2, PERC_DROP), -1.0);
+    assert!(rec2.logs.iter().any(|l| l.contains("org.oscairn.organ.hammond-b3") && l.contains("not installed")), "{:?}", rec2.logs);
+
+    // Both names of the built-in model load it, quietly.
+    rec2.logs.clear();
+    for id in [model::BUILT_IN_ID, "org.oscairn.organ.default"] {
+        assert!(load_state(&h2, &saved_with(id, "")));
+        assert_eq!(value(&h2, TONEWHEEL_MODEL), 0.0);
+    }
+    assert!(rec2.logs.is_empty(), "{:?}", rec2.logs);
 }

@@ -1,7 +1,8 @@
-//! The voicing model file: kind `org.oscairn.organ/voicing`, version 1
-//! (oscairn/organ#2).
+//! The voicing model: a library item of type `org.oscairn.organ.voicing`, the
+//! document `voicing.json` of a `<name>.ovoicing` folder, version 1
+//! (oscairn/organ#2, #37; oscairn RFC 0052).
 //!
-//! A model file is one JSON object. `docs/models.md` describes it and
+//! A model document is one JSON object. `docs/models.md` describes it and
 //! `docs/voicing.schema.json` is its schema. A file is untrusted input, so the
 //! reader checks everything before the engine sees it: the kind and version,
 //! every field's type, range and size, and it refuses a field it does not
@@ -18,8 +19,12 @@ use crate::params::{clamp_raw, INFO, MAX_MODELS, OUT_OF_RANGE, PARAM_COUNT, PERC
 use crate::voicing::{ComboVoicing, FilterShape, Voicing, Wave, FOOTAGES};
 use crate::wheels::{OutOfRange, WHEEL_COUNT};
 
-/// The kind every voicing model file declares.
-pub const KIND: &str = "org.oscairn.organ/voicing";
+/// The format every voicing model document declares, which is also the
+/// item type's id.
+pub const FORMAT: &str = "org.oscairn.organ.voicing";
+/// The folder suffix of a voicing item and the name of its document.
+pub const FOLDER_SUFFIX: &str = "ovoicing";
+pub const DOCUMENT: &str = "voicing.json";
 /// The format version this reader reads.
 pub const VERSION: u64 = 1;
 /// The largest file the reader opens. The biggest file the format allows (a
@@ -30,12 +35,10 @@ pub const MAX_FILE_BYTES: usize = 1 << 20;
 pub const MAX_CYCLE: usize = 4096;
 
 /// Every field a file may have, in the order docs/models.md lists them.
-pub const FIELDS: [&str; 18] = [
-    "kind",
+pub const FIELDS: [&str; 16] = [
+    "format",
     "version",
-    "id",
-    "name",
-    "notes",
+    "info",
     "wheel_level",
     "leakage",
     "key_taper",
@@ -52,9 +55,15 @@ pub const FIELDS: [&str; 18] = [
 ];
 
 /// The id of the built-in model, the one the plugin has without any file.
-pub const BUILT_IN_ID: &str = "org.oscairn.organ.default";
+pub const BUILT_IN_ID: &str = "org.oscairn.organ.oscairn";
 /// Its name.
-pub const BUILT_IN_NAME: &str = "Default";
+pub const BUILT_IN_NAME: &str = "Oscairn";
+/// Ids a saved state may still name the built-in model by: its id before it
+/// was renamed.
+pub const BUILT_IN_ALIASES: [&str; 1] = ["org.oscairn.organ.default"];
+
+/// The members of a document's `info` block; every one is required.
+const INFO_MEMBERS: [&str; 9] = ["id", "name", "description", "tags", "color", "revision", "parent", "hash", "origin"];
 
 /// The parameters a model gives a default to, one per field: Out of Range,
 /// Robbing Depth, Percussion 1' Cancel and Percussion Drawbar Drop.
@@ -85,35 +94,86 @@ impl Model {
     }
 }
 
-/// One model an instance lists: the built-in one (no path) or a file's.
+/// One model an instance lists: the built-in one (no path) or an item's.
 pub struct Listed {
     pub id: String,
     pub name: String,
+    /// The item's content hash as the host computed it; empty for the
+    /// built-in model and for an item listed from a folder (no host).
+    pub sha256: String,
+    /// The item's document, or `None` for the built-in model.
     pub path: Option<PathBuf>,
 }
 
+impl Listed {
+    pub fn built_in() -> Listed {
+        Listed { id: BUILT_IN_ID.into(), name: BUILT_IN_NAME.into(), sha256: String::new(), path: None }
+    }
+}
+
+/// What a saved model resolves to among the listed ones.
+#[derive(Debug, PartialEq)]
+pub enum Resolved {
+    /// The model the state named (or the same contents): nothing to report.
+    Same(usize),
+    /// An installed model with the same id and other contents: it plays and
+    /// the change is reported.
+    Changed(usize),
+    /// None installed: the built-in model plays and the model is reported
+    /// missing.
+    Missing,
+}
+
+/// Which listed model a state's `id` and `sha256` name (oscairn RFC 0052,
+/// "Which item a state gets"): the built-in model by its id or an alias; else
+/// the first with that id and hash; else the first with that hash; else the
+/// first with that id; else none. A state with no hash (older than state
+/// version 9, or saved from an item listed without one) or an item listed
+/// without one matches by id alone.
+pub fn resolve(models: &[Listed], id: &str, sha256: &str) -> Resolved {
+    if id == BUILT_IN_ID || BUILT_IN_ALIASES.contains(&id) {
+        return Resolved::Same(0);
+    }
+    let first = |f: &dyn Fn(&Listed) -> bool| models.iter().enumerate().skip(1).find(|(_, m)| f(m)).map(|(i, _)| i);
+    let unknown = |m: &Listed| sha256.is_empty() || m.sha256.is_empty();
+    if let Some(i) = first(&|m| m.id == id && (unknown(m) || m.sha256 == sha256)) {
+        return Resolved::Same(i);
+    }
+    if let Some(i) = first(&|m| !sha256.is_empty() && m.sha256 == sha256) {
+        return Resolved::Same(i);
+    }
+    match first(&|m| m.id == id) {
+        Some(i) => Resolved::Changed(i),
+        None => Resolved::Missing,
+    }
+}
+
 /// The models in `folders`: the built-in one first, then each folder's
-/// `.json` files in file-name order, the folders in the order given, at most
-/// `MAX_MODELS` in all. A file the reader refuses, or whose id an earlier
-/// model has, is left out and its reason pushed to `refused`. A folder that
-/// does not exist is skipped.
+/// `<name>.ovoicing/voicing.json` items in folder-name order, the folders in
+/// the order given, at most `MAX_MODELS` in all. An item the reader refuses,
+/// or whose id an earlier model has (or the built-in model's), is left out
+/// and its reason pushed to `refused`. A folder that does not exist is
+/// skipped. Only this layout is read: a flat `.json` file is not an item.
 pub fn list(folders: &[PathBuf], refused: &mut Vec<String>) -> Vec<Listed> {
-    let mut out = vec![Listed { id: BUILT_IN_ID.into(), name: BUILT_IN_NAME.into(), path: None }];
+    let mut out = vec![Listed::built_in()];
     for folder in folders {
         let Ok(entries) = std::fs::read_dir(folder) else { continue };
-        let mut files: Vec<PathBuf> =
-            entries.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "json")).collect();
-        files.sort();
-        for path in files {
+        let mut items: Vec<PathBuf> = entries
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|x| x == FOLDER_SUFFIX) && p.is_dir())
+            .collect();
+        items.sort();
+        for item in items {
+            let path = item.join(DOCUMENT);
             if out.len() == MAX_MODELS {
                 refused.push(format!("{}: more than {MAX_MODELS} voicing models; this one and any after it are left out", path.display()));
                 return out;
             }
             match read(&path) {
-                Ok(m) if out.iter().any(|l| l.id == m.id) => {
+                Ok(m) if m.id == BUILT_IN_ID || BUILT_IN_ALIASES.contains(&m.id.as_str()) || out.iter().any(|l| l.id == m.id) => {
                     refused.push(format!("{}: id {} is already another model's; the first one is kept", path.display(), m.id))
                 }
-                Ok(m) => out.push(Listed { id: m.id, name: m.name, path: Some(path) }),
+                Ok(m) => out.push(Listed { id: m.id, name: m.name, sha256: String::new(), path: Some(path) }),
                 Err(e) => refused.push(e),
             }
         }
@@ -121,7 +181,7 @@ pub fn list(folders: &[PathBuf], refused: &mut Vec<String>) -> Vec<Listed> {
     out
 }
 
-/// Read and check the model file at `path`. The error names the file and
+/// Read and check the model document at `path`. The error names the file and
 /// what is wrong with it.
 pub fn read(path: &Path) -> Result<Model, String> {
     let fail = |e: String| format!("{}: {e}", path.display());
@@ -145,22 +205,17 @@ pub fn parse(text: &str) -> Result<Model, String> {
     if let Some(key) = obj.keys().find(|k| !FIELDS.contains(&k.as_str())) {
         return Err(format!("unknown field `{key}`"));
     }
-    match obj.get("kind") {
-        Some(Value::String(k)) if k == KIND => {}
-        Some(other) => return Err(format!("kind is {other}, not \"{KIND}\": not an organ voicing model")),
-        None => return Err(format!("no `kind`: an organ voicing model says \"kind\": \"{KIND}\"")),
+    match obj.get("format") {
+        Some(Value::String(k)) if k == FORMAT => {}
+        Some(other) => return Err(format!("format is {other}, not \"{FORMAT}\": not an organ voicing model")),
+        None => return Err(format!("no `format`: an organ voicing model says \"format\": \"{FORMAT}\"")),
     }
     match obj.get("version") {
         Some(v) if v.as_u64() == Some(VERSION) => {}
         Some(v) => return Err(format!("version {v}: this organ reads version {VERSION}")),
         None => return Err("no `version`".into()),
     }
-    let id = text_field(obj, "id", 128)?.ok_or("no `id`")?;
-    if !id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')) {
-        return Err(format!("`id` {id:?} has a character other than A-Z, a-z, 0-9, '.', '-' and '_'"));
-    }
-    let name = text_field(obj, "name", 64)?.ok_or("no `name`")?;
-    text_field(obj, "notes", 4096)?;
+    let (id, name) = info(obj.get("info").ok_or("no `info`")?)?;
 
     let mut v = Voicing::default();
     if let Some(x) = obj.get("wheel_level") {
@@ -241,15 +296,56 @@ pub fn parse(text: &str) -> Result<Model, String> {
     Ok(Model { id, name, voicing: v })
 }
 
+/// Check a document's info block (RFC 0052, as a Performance's: every member
+/// present) and return its id and name.
+fn info(x: &Value) -> Result<(String, String), String> {
+    let obj = x.as_object().ok_or("`info` is not an object")?;
+    only(obj, &INFO_MEMBERS, "info")?;
+    if let Some(key) = INFO_MEMBERS.iter().find(|k| !obj.contains_key(**k)) {
+        return Err(format!("`info` has no `{key}`"));
+    }
+    let id = text_field(obj, "id", 64)?.ok_or("no `id`")?;
+    if !id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')) {
+        return Err(format!("`info.id` {id:?} has a character other than A-Z, a-z, 0-9, '.', '-' and '_'"));
+    }
+    let name = text_field(obj, "name", 256)?.ok_or("no `name`")?;
+    text_or_empty(obj, "description", 4096)?;
+    let tags = obj["tags"].as_array().ok_or("`info.tags` is not an array")?;
+    if tags.len() > 32 || tags.iter().any(|t| !t.as_str().is_some_and(|t| (1..=64).contains(&t.len()))) {
+        return Err("`info.tags` has more than 32 entries, or an entry that is not 1 to 64 bytes of text".into());
+    }
+    match obj["color"].as_str() {
+        Some(c) if c.is_empty() || (c.len() == 7 && c.starts_with('#') && c[1..].bytes().all(|b| b.is_ascii_hexdigit())) => {}
+        _ => return Err("`info.color` is not #rrggbb or empty".into()),
+    }
+    for key in ["revision", "parent", "hash"] {
+        text_or_empty(obj, key, 128)?;
+    }
+    if !obj["origin"].is_null() && !obj["origin"].is_object() {
+        return Err("`info.origin` is not null or an object".into());
+    }
+    Ok((id, name))
+}
+
+/// An info member that is text of at most `max` bytes, empty allowed;
+/// only the description may hold control characters (line breaks).
+fn text_or_empty(obj: &Map<String, Value>, key: &str, max: usize) -> Result<(), String> {
+    let s = obj[key].as_str().ok_or(format!("`info.{key}` is not a string"))?;
+    if s.len() > max || (key != "description" && s.chars().any(char::is_control)) {
+        return Err(format!("`info.{key}` is over {max} bytes or has a control character"));
+    }
+    Ok(())
+}
+
 /// A string field of at most `max` bytes with no control characters, or
-/// `None` when the file leaves it out.
+/// `None` when the object leaves it out.
 fn text_field(obj: &Map<String, Value>, key: &str, max: usize) -> Result<Option<String>, String> {
     let Some(x) = obj.get(key) else { return Ok(None) };
     let s = x.as_str().ok_or(format!("`{key}` is not a string"))?;
     if s.is_empty() || s.len() > max {
         return Err(format!("`{key}` is {} bytes: 1 to {max}", s.len()));
     }
-    if s.chars().any(char::is_control) && key != "notes" {
+    if s.chars().any(char::is_control) {
         return Err(format!("`{key}` has a control character"));
     }
     Ok(Some(s.to_string()))
@@ -338,11 +434,11 @@ mod tests {
     use super::*;
     use crate::wheels::KEY_COUNT;
 
-    const MINIMAL: &str = r#"{"kind": "org.oscairn.organ/voicing", "version": 1, "id": "x.y", "name": "X"}"#;
+    const MINIMAL: &str = r#"{"format": "org.oscairn.organ.voicing", "version": 1, "info": {"id":"x.y","name":"X","description":"","tags":[],"color":"","revision":"","parent":"","hash":"","origin":null}}"#;
 
     /// `MINIMAL` with `extra` members added.
     fn with(extra: &str) -> String {
-        format!("{}, {extra}}}", MINIMAL.trim_end_matches('}'))
+        format!("{}, {extra}}}", MINIMAL.strip_suffix('}').unwrap())
     }
 
     #[test]
@@ -362,7 +458,7 @@ mod tests {
         let leak = vec!["0.01"; WHEEL_COUNT].join(",");
         let combo = r#"{"level": [1, 1, 1, 1], "pulse": [0.5, 0.5, 0.5, 0.5], "filter": {"type": "bypass"}, "output": 0.2}"#;
         let text = with(&format!(
-            r#""notes": "n", "wheel_level": [{level}], "leakage": [{leak}], "key_taper": [{taper}],
+            r#""wheel_level": [{level}], "leakage": [{leak}], "key_taper": [{taper}],
             "wave": [{{"wheel": 2, "cycle": [0, 1, 0, -1]}}], "noise_click": 0.5,
             "combo": [{combo}, {combo}], "out_of_range": "fold", "compartment_crosstalk": 0.01,
             "perc_cancel_1ft": false, "perc_normal_drawbar_drop_db": -4.5, "robbing_depth_db": -6"#
@@ -389,10 +485,20 @@ mod tests {
         let cases = [
             ("[]".to_string(), "not a JSON object"),
             ("{".to_string(), "not valid JSON"),
-            (MINIMAL.replace("org.oscairn.organ/voicing", "org.oscairn.va/model"), "not an organ voicing model"),
+            (MINIMAL.replace("org.oscairn.organ.voicing", "org.oscairn.va/model"), "not an organ voicing model"),
+            (MINIMAL.replace(r#""format": "org.oscairn.organ.voicing", "#, ""), "no `format`"),
+            (MINIMAL.replace(r#""org.oscairn.organ.voicing""#, r#""org.oscairn.organ/voicing""#), "not an organ voicing model"),
+            (MINIMAL.replace(r#""info": {"id":"x.y","name":"X","description":"","tags":[],"color":"","revision":"","parent":"","hash":"","origin":null}"#, r#""info": 1"#), "`info` is not an object"),
+            (MINIMAL.replace(r#""info": {"id":"x.y","name":"X","description":"","tags":[],"color":"","revision":"","parent":"","hash":"","origin":null}"#, "\"x\": 1"), "unknown field `x`"),
+            (MINIMAL.replace(r#""id":"x.y","#, ""), "`info` has no `id`"),
+            (MINIMAL.replace(r#""hash":"","#, ""), "`info` has no `hash`"),
+            (MINIMAL.replace(r#""color":"""#, r#""color":"red""#), "`info.color`"),
+            (MINIMAL.replace(r#""tags":[]"#, r#""tags":[1]"#), "`info.tags`"),
+            (MINIMAL.replace(r#""origin":null"#, r#""origin":3"#), "`info.origin`"),
+            (MINIMAL.replace(r#""id":"x.y""#, &format!(r#""id":"{}""#, "a".repeat(65))), "1 to 64"),
+            (MINIMAL.replace(r#""info": {"#, r#""info": {"extra":1,"#), "unknown field `extra`"),
             (MINIMAL.replace(r#""version": 1"#, r#""version": 2"#), "reads version 1"),
-            (MINIMAL.replace(r#", "id": "x.y""#, ""), "no `id`"),
-            (MINIMAL.replace("x.y", "x/y"), "has a character"),
+                        (MINIMAL.replace("x.y", "x/y"), "has a character"),
             (with(r#""colour": 1"#), "unknown field `colour`"),
             (with(&format!(r#""key_taper": [{taper60}]"#)), "has 60 entries"),
             (with(r#""robbing_depth_db": -13"#), "-12 to 0"),
@@ -411,8 +517,8 @@ mod tests {
                 Err(e) => assert!(e.contains(want), "{text}: {e:?} does not say {want:?}"),
             }
         }
-        let control = r#"{"kind": "org.oscairn.organ/voicing", "version": 1, "id": "x.y", "name": "a\u0007b"}"#;
-        assert!(parse(control).err().unwrap().contains("control character"));
+        let control = MINIMAL.replace(r#""name":"X""#, r#""name":"a\u0007b""#);
+        assert!(parse(&control).err().unwrap().contains("control character"));
         let big = format!("{}{}", MINIMAL, " ".repeat(MAX_FILE_BYTES));
         assert!(parse(&big).err().unwrap().contains("larger than"));
     }
@@ -426,6 +532,50 @@ mod tests {
         let d = parameter_defaults(&m.voicing);
         assert_eq!((d[OUT_OF_RANGE], d[PERC_CANCEL], d[ROBBING_DEPTH]), (1, 0, 0));
         assert_eq!(d[PERC_DROP], (-4_500_000i32) as u32);
+    }
+
+    fn listed(id: &str, sha256: &str) -> Listed {
+        Listed { id: id.into(), name: id.into(), sha256: sha256.into(), path: Some(PathBuf::from(id)) }
+    }
+
+    #[test]
+    fn a_saved_model_resolves_by_id_and_hash_then_the_same_id_then_the_built_in_model() {
+        let models = [Listed::built_in(), listed("a", "h1"), listed("b", "h2"), listed("a", "h3"), listed("c", "")];
+        // The built-in model, by its id and by its old one.
+        assert_eq!(resolve(&models, BUILT_IN_ID, ""), Resolved::Same(0));
+        assert_eq!(resolve(&models, "org.oscairn.organ.default", "x"), Resolved::Same(0));
+        // The exact item, the first of two with one id.
+        assert_eq!(resolve(&models, "a", "h3"), Resolved::Same(3));
+        assert_eq!(resolve(&models, "a", "h1"), Resolved::Same(1));
+        // The same contents under another id: nothing to report.
+        assert_eq!(resolve(&models, "gone", "h2"), Resolved::Same(2));
+        // The same id and other contents: the first with that id plays, reported.
+        assert_eq!(resolve(&models, "a", "other"), Resolved::Changed(1));
+        // No hash on either side matches by id alone (a 0.1.x state; a folder listing).
+        assert_eq!(resolve(&models, "b", ""), Resolved::Same(2));
+        assert_eq!(resolve(&models, "c", "anything"), Resolved::Same(4));
+        // Neither: missing.
+        assert_eq!(resolve(&models, "gone", "nope"), Resolved::Missing);
+        assert_eq!(resolve(&models[..1], "a", ""), Resolved::Missing);
+    }
+
+    #[test]
+    fn only_the_item_layout_is_read() {
+        let dir = std::env::temp_dir().join(format!("organ-list-{}", std::process::id()));
+        let item = |name: &str, doc: &str, text: &str| {
+            std::fs::create_dir_all(dir.join(name)).unwrap();
+            std::fs::write(dir.join(name).join(doc), text).unwrap();
+        };
+        item("A.ovoicing", "voicing.json", MINIMAL);
+        item("B.ovoicing", "model.json", MINIMAL); // the wrong document
+        item("C.other", "voicing.json", &MINIMAL.replace("x.y", "x.z")); // the wrong suffix
+        std::fs::write(dir.join("D.json"), MINIMAL.replace("x.y", "x.w")).unwrap(); // a flat file
+        item("E.ovoicing", "voicing.json", &MINIMAL.replace("x.y", BUILT_IN_ID)); // takes the built-in model's id
+        let mut refused = Vec::new();
+        let ids: Vec<String> = list(&[dir.clone()], &mut refused).into_iter().map(|l| l.id).collect();
+        assert_eq!(ids, [BUILT_IN_ID, "x.y"]);
+        assert_eq!(refused.len(), 2, "{refused:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

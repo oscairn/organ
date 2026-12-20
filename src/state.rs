@@ -3,7 +3,9 @@
 //! The bytes are `b"ORG1"` followed by a little-endian `u32` version and one
 //! little-endian `u32` per parameter, then (from version 8) the voicing
 //! model's id: a little-endian `u32` byte count and that many bytes of UTF-8,
-//! at most `MAX_ID` (oscairn/organ#2). The format is independent of CPU
+//! at most `MAX_ID` (oscairn/organ#2), and (from version 9) the model's
+//! SHA-256 as the host listed it, in the same form, at most `MAX_SHA` bytes and
+//! empty when it was listed without one (oscairn/organ#37). The format is independent of CPU
 //! architecture, so a state saved on one machine loads on another. Loading a
 //! state with a bad magic, an unknown version or a bad id fails.
 //!
@@ -22,11 +24,13 @@
 use crate::params::{INFO, PARAM_COUNT};
 
 pub const MAGIC: [u8; 4] = *b"ORG1";
-pub const VERSION: u32 = 8;
+pub const VERSION: u32 = 9;
 /// The longest model id a state holds (`model.rs` allows 128 bytes).
 pub const MAX_ID: usize = 128;
-/// The largest state: the parameters and the longest id.
-pub const MAX_STATE_SIZE: usize = 4 + 4 + 4 * PARAM_COUNT + 4 + MAX_ID;
+/// The longest model hash a state holds: 64 hex digits.
+pub const MAX_SHA: usize = 64;
+/// The largest state: the parameters, the longest id and the longest hash.
+pub const MAX_STATE_SIZE: usize = 4 + 4 + 4 * PARAM_COUNT + 4 + MAX_ID + 4 + MAX_SHA;
 /// Parameters in a version 1 state.
 const V1_PARAMS: usize = 16;
 /// Parameters in a version 2 state (no Key Click).
@@ -43,13 +47,18 @@ const V6_PARAMS: usize = 22;
 const V7_PARAMS: usize = 24;
 
 /// Serialize the parameters and the voicing model's id (at most `MAX_ID`
-/// bytes; a longer one is cut at a character boundary).
-pub fn save(params: &[u32; PARAM_COUNT], model: &str) -> Vec<u8> {
-    let mut cut = model.len().min(MAX_ID);
-    while !model.is_char_boundary(cut) {
-        cut -= 1;
-    }
-    let id = &model.as_bytes()[..cut];
+/// bytes; a longer one is cut at a character boundary) and hash (at most
+/// `MAX_SHA`, cut the same way).
+pub fn save(params: &[u32; PARAM_COUNT], model: &str, sha256: &str) -> Vec<u8> {
+    let cut = |s: &str, max: usize| {
+        let mut n = s.len().min(max);
+        while !s.is_char_boundary(n) {
+            n -= 1;
+        }
+        s.as_bytes()[..n].to_vec()
+    };
+    let id = cut(model, MAX_ID);
+    let sha = cut(sha256, MAX_SHA);
     let mut out = Vec::with_capacity(MAX_STATE_SIZE);
     out.extend_from_slice(&MAGIC);
     out.extend_from_slice(&VERSION.to_le_bytes());
@@ -57,14 +66,20 @@ pub fn save(params: &[u32; PARAM_COUNT], model: &str) -> Vec<u8> {
         out.extend_from_slice(&v.to_le_bytes());
     }
     out.extend_from_slice(&(id.len() as u32).to_le_bytes());
-    out.extend_from_slice(id);
+    out.extend_from_slice(&id);
+    out.extend_from_slice(&(sha.len() as u32).to_le_bytes());
+    out.extend_from_slice(&sha);
     out
 }
 
-/// Parse the parameters and the voicing model's id from `bytes`. The id is
+/// The model a state names: its id and the hash it was saved with (empty
+/// from a state older than version 9).
+pub type SavedModel = (String, String);
+
+/// Parse the parameters and the voicing model from `bytes`. The model is
 /// `None` for a state older than version 8. `None` if the magic or version is
-/// wrong, the slice is too short, or the id is too long or not UTF-8.
-pub fn load(bytes: &[u8]) -> Option<([u32; PARAM_COUNT], Option<String>)> {
+/// wrong, the slice is too short, or the id or hash is too long or not UTF-8.
+pub fn load(bytes: &[u8]) -> Option<([u32; PARAM_COUNT], Option<SavedModel>)> {
     if bytes.len() < 8 || bytes[0..4] != MAGIC {
         return None;
     }
@@ -77,7 +92,7 @@ pub fn load(bytes: &[u8]) -> Option<([u32; PARAM_COUNT], Option<String>)> {
         5 => V5_PARAMS,
         6 => V6_PARAMS,
         7 => V7_PARAMS,
-        VERSION => PARAM_COUNT,
+        8 | VERSION => PARAM_COUNT,
         _ => return None,
     };
     if bytes.len() < 8 + 4 * count {
@@ -87,7 +102,7 @@ pub fn load(bytes: &[u8]) -> Option<([u32; PARAM_COUNT], Option<String>)> {
     for (i, slot) in out.iter_mut().take(count).enumerate() {
         *slot = u32::from_le_bytes(bytes[8 + 4 * i..12 + 4 * i].try_into().ok()?);
     }
-    if version != VERSION {
+    if version < 8 {
         return Some((out, None));
     }
     let at = 8 + 4 * count;
@@ -95,8 +110,17 @@ pub fn load(bytes: &[u8]) -> Option<([u32; PARAM_COUNT], Option<String>)> {
     if len > MAX_ID {
         return None;
     }
-    let id = std::str::from_utf8(bytes.get(at + 4..at + 4 + len)?).ok()?;
-    Some((out, Some(id.to_string())))
+    let id = std::str::from_utf8(bytes.get(at + 4..at + 4 + len)?).ok()?.to_string();
+    if version == 8 {
+        return Some((out, Some((id, String::new()))));
+    }
+    let at = at + 4 + len;
+    let len = u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?) as usize;
+    if len > MAX_SHA {
+        return None;
+    }
+    let sha = std::str::from_utf8(bytes.get(at + 4..at + 4 + len)?).ok()?.to_string();
+    Some((out, Some((id, sha))))
 }
 
 #[cfg(test)]
@@ -109,8 +133,8 @@ mod tests {
         for (i, v) in params.iter_mut().enumerate() {
             *v = (i as u32) * 7 + 1;
         }
-        let buf = save(&params, "org.oscairn.organ.hammond-b3");
-        assert_eq!(load(&buf), Some((params, Some("org.oscairn.organ.hammond-b3".to_string()))));
+        let buf = save(&params, "org.oscairn.organ.hammond-b3", "ab12");
+        assert_eq!(load(&buf), Some((params, Some(("org.oscairn.organ.hammond-b3".to_string(), "ab12".to_string())))));
         assert!(buf.len() <= MAX_STATE_SIZE);
     }
 
@@ -149,8 +173,8 @@ mod tests {
     fn a_state_round_trips_the_generator_type() {
         let mut params = [0u32; PARAM_COUNT];
         params[crate::params::GENERATOR] = 1;
-        let buf = save(&params, "");
-        assert_eq!(load(&buf), Some((params, Some(String::new()))));
+        let buf = save(&params, "", "");
+        assert_eq!(load(&buf), Some((params, Some((String::new(), String::new())))));
         // The version is the one the format writes.
         assert_eq!(u32::from_le_bytes(buf[4..8].try_into().unwrap()), VERSION);
     }
@@ -235,7 +259,7 @@ mod tests {
 
     #[test]
     fn rejects_bad_magic_and_version() {
-        let mut buf = save(&[0; PARAM_COUNT], "a");
+        let mut buf = save(&[0; PARAM_COUNT], "a", "");
         buf[0] = b'X';
         assert_eq!(load(&buf), None);
         buf[0] = b'O';
@@ -266,7 +290,7 @@ mod tests {
 
     #[test]
     fn a_bad_model_id_is_refused_and_a_long_one_is_cut() {
-        let good = save(&[0; PARAM_COUNT], "abc");
+        let good = save(&[0; PARAM_COUNT], "abc", "");
         let at = 8 + 4 * PARAM_COUNT;
         let mut long = good.clone();
         long[at..at + 4].copy_from_slice(&(MAX_ID as u32 + 1).to_le_bytes());
@@ -278,7 +302,28 @@ mod tests {
         let mut short = good;
         short[at..at + 4].copy_from_slice(&4u32.to_le_bytes());
         assert_eq!(load(&short), None, "an id longer than the bytes");
-        let cut = save(&[0; PARAM_COUNT], &"é".repeat(MAX_ID));
-        assert_eq!(load(&cut).unwrap().1.unwrap().len(), MAX_ID);
+        let cut = save(&[0; PARAM_COUNT], &"é".repeat(MAX_ID), "");
+        assert_eq!(load(&cut).unwrap().1.unwrap().0.len(), MAX_ID);
+    }
+
+    #[test]
+    fn a_version_8_state_loads_with_its_id_and_no_hash() {
+        // The 0.1.x layout: the parameters and an id, nothing after it.
+        let mut buf = save(&[0; PARAM_COUNT], "org.oscairn.organ.setbfree", "");
+        buf[4..8].copy_from_slice(&8u32.to_le_bytes());
+        buf.truncate(buf.len() - 4);
+        let (_, model) = load(&buf).expect("version 8 state rejected");
+        assert_eq!(model, Some(("org.oscairn.organ.setbfree".to_string(), String::new())));
+    }
+
+    #[test]
+    fn a_bad_model_hash_is_refused() {
+        let good = save(&[0; PARAM_COUNT], "a", "ff");
+        let at = good.len() - 4 - 2;
+        let mut long = good.clone();
+        long[at..at + 4].copy_from_slice(&(MAX_SHA as u32 + 1).to_le_bytes());
+        long.extend(vec![b'a'; MAX_SHA]);
+        assert_eq!(load(&long), None, "a hash longer than MAX_SHA");
+        assert_eq!(load(&good[..good.len() - 1]), None, "a hash longer than the bytes");
     }
 }

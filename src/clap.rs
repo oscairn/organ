@@ -30,7 +30,7 @@ use clap_sys::version::CLAP_VERSION;
 
 use crate::dsp::{Engine, VoicingSwap};
 use crate::model::{self, Listed, Model};
-use crate::params::{Params, INFO, PARAM_COUNT, TONEWHEEL_MODEL};
+use crate::params::{Params, INFO, MAX_MODELS, PARAM_COUNT, TONEWHEEL_MODEL};
 use crate::state;
 use crate::voicing::Voicing;
 
@@ -67,18 +67,35 @@ static FEATURES: Features = Features([
 /// beside it under a host without Oscairn's assets extension.
 static PLUGIN_PATH: OnceLock<PathBuf> = OnceLock::new();
 
-/// Oscairn's host assets extension (oscairn-clap `assets.h`): only
-/// `library_root`, which drafts 2 to 4 have at the same place.
+/// Oscairn's host assets extension, `oscairn.assets/draft-5` (oscairn-clap
+/// `assets.h`). The members before `item_count` are drafts 1 to 4's, which
+/// the organ does not call: `resolve`, `library_root`, `create` and
+/// `resolve_sample`.
 #[repr(C)]
 struct OscairnHostAssets {
     resolve: *const c_void,
-    library_root: Option<unsafe extern "C" fn(*const c_void, *const c_char, *const c_char, *mut c_char, u32) -> bool>,
+    library_root: *const c_void,
+    create: *const c_void,
+    resolve_sample: *const c_void,
+    item_count: Option<unsafe extern "C" fn(*const clap_host, *const c_char, u32) -> u32>,
+    item_get: Option<unsafe extern "C" fn(*const clap_host, u32, *mut OscairnItem) -> bool>,
 }
-const OSCAIRN_EXT_ASSETS: [&CStr; 3] = [c"oscairn.assets/draft-4", c"oscairn.assets/draft-3", c"oscairn.assets/draft-2"];
-/// The asset libraries the organ's models come in (docs/models.md): its own,
-/// then the user's.
-const VOICING_LIBRARIES: [(&CStr, &CStr); 2] =
-    [(c"org.oscairn.organ.voicings", c"1.0.0"), (c"org.oscairn.organ.user-voicings", c"")];
+/// Only draft 5 has the members the organ calls: a host that answers an
+/// older id has a shorter table, so no older id is asked for.
+const OSCAIRN_EXT_ASSETS: &CStr = c"oscairn.assets/draft-5";
+/// `OSCAIRN_ITEMS_MAX` of `assets.h`: the most items a snapshot holds.
+const OSCAIRN_ITEMS_MAX: u32 = 1024;
+/// `oscairn_item_t` of `assets.h`.
+#[repr(C)]
+struct OscairnItem {
+    type_: [c_char; 129],
+    id: [c_char; 65],
+    name: [c_char; 257],
+    sha256: [c_char; 65],
+    library: [c_char; 65],
+    path: [c_char; 1024],
+    version: u32,
+}
 /// `want_model` when no model is asked for.
 const NO_MODEL: u32 = u32::MAX;
 
@@ -270,6 +287,22 @@ impl Instance {
         }
     }
 
+    /// Main thread: list the models again: the host's voicing items (draft 5)
+    /// or, without them, the folders beside the plugin.
+    fn refresh_models(&mut self) {
+        if !self.refresh_host_items() {
+            self.list_models(&model_folders());
+        }
+    }
+
+    /// Main thread: list the host's voicing items again; false (the models
+    /// are left as they were) when the host has no draft 5.
+    fn refresh_host_items(&mut self) -> bool {
+        let Some(items) = host_items(self.host) else { return false };
+        self.models = std::iter::once(Listed::built_in()).chain(items).collect();
+        true
+    }
+
     /// Main thread: list the models in `folders` (and the built-in one).
     fn list_models(&mut self, folders: &[PathBuf]) {
         let mut refused = Vec::new();
@@ -340,32 +373,62 @@ unsafe extern "C" fn entry_init(path: *const c_char) -> bool {
     true
 }
 
-/// The folders the organ's models are in, its own first (docs/models.md,
-/// "Installing"). Under a host with Oscairn's assets extension, the
-/// `Voicings` folder of each of `VOICING_LIBRARIES` that is installed;
-/// otherwise `Oscairn Organ/Voicings` beside the plugin file.
-fn model_folders(host: *const clap_host) -> Vec<PathBuf> {
-    let get = unsafe { host.as_ref() }.and_then(|h| h.get_extension);
-    let assets = get.and_then(|get| {
-        OSCAIRN_EXT_ASSETS
-            .iter()
-            .map(|id| unsafe { get(host, id.as_ptr()) } as *const OscairnHostAssets)
-            .find(|p| !p.is_null())
-    });
-    match assets.and_then(|a| unsafe { (*a).library_root }) {
-        Some(library_root) => VOICING_LIBRARIES
-            .iter()
-            .filter_map(|(id, version)| {
-                let mut path = [0 as c_char; 4096];
-                let found = unsafe { library_root(host as *const c_void, id.as_ptr(), version.as_ptr(), path.as_mut_ptr(), path.len() as u32) };
-                let root = unsafe { CStr::from_ptr(path.as_ptr()) }.to_str().ok()?;
-                found.then(|| PathBuf::from(root).join("Voicings"))
-            })
-            .collect(),
-        // A host with the extension but no library_root (draft 1) has no asset libraries for us.
-        None if assets.is_some() => Vec::new(),
-        None => PLUGIN_PATH.get().and_then(|p| p.parent()).map(|d| vec![d.join("Oscairn Organ").join("Voicings")]).unwrap_or_default(),
+/// A NUL-terminated field of an `oscairn_item_t` as text; `None` when it is
+/// not UTF-8 or has no NUL.
+fn item_text(field: &[c_char]) -> Option<String> {
+    let bytes: Vec<u8> = field.iter().take_while(|&&c| c != 0).map(|&c| c as u8).collect();
+    (bytes.len() < field.len()).then(|| String::from_utf8(bytes).ok()).flatten()
+}
+
+/// Main thread: the installed voicing items the host lists (oscairn.assets
+/// draft 5), in its order, at most `MAX_MODELS` less the built-in model. `None`
+/// when the host has no draft 5 (or lists nothing to this instance), so the
+/// folders beside the plugin are read instead.
+fn host_items(host: *const clap_host) -> Option<Vec<Listed>> {
+    let get = unsafe { host.as_ref() }.and_then(|h| h.get_extension)?;
+    let assets = unsafe { get(host, OSCAIRN_EXT_ASSETS.as_ptr()) } as *const OscairnHostAssets;
+    let assets = unsafe { assets.as_ref() }?;
+    let (item_count, item_get) = (assets.item_count?, assets.item_get?);
+    let ty = std::ffi::CString::new(model::FORMAT).ok()?;
+    let count = unsafe { item_count(host, ty.as_ptr(), model::VERSION as u32) }.min(OSCAIRN_ITEMS_MAX);
+    let mut out = Vec::new();
+    for index in 0..count {
+        if out.len() + 1 == MAX_MODELS {
+            break;
+        }
+        // Zeroed: every text field is a NUL-terminated array until the host fills it.
+        let mut item: OscairnItem = unsafe { std::mem::zeroed() };
+        if !unsafe { item_get(host, index, &mut item) } {
+            break;
+        }
+        // The host's listing is data: an entry with an unreadable id, name or
+        // path, or that takes the built-in model's id, is left out.
+        let (Some(id), Some(name), Some(path), Some(sha256)) =
+            (item_text(&item.id), item_text(&item.name), item_text(&item.path), item_text(&item.sha256))
+        else {
+            continue;
+        };
+        if id.is_empty() || model::BUILT_IN_ID == id || model::BUILT_IN_ALIASES.contains(&id.as_str()) {
+            continue;
+        }
+        out.push(Listed { id, name, sha256, path: Some(PathBuf::from(path)) });
     }
+    Some(out)
+}
+
+/// The folders the organ's models are in on a host without draft 5
+/// (docs/models.md, "Installing"): `Voicings` and each `Voicings-<Maker>`
+/// beside the plugin file, under `Oscairn Organ`, in name order.
+fn model_folders() -> Vec<PathBuf> {
+    let Some(root) = PLUGIN_PATH.get().and_then(|p| p.parent()).map(|d| d.join("Oscairn Organ")) else { return Vec::new() };
+    let mut folders: Vec<PathBuf> = std::fs::read_dir(&root)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n == "Voicings" || n.starts_with("Voicings-")))
+        .collect();
+    folders.sort();
+    folders
 }
 
 unsafe extern "C" fn entry_deinit() {}
@@ -461,8 +524,7 @@ unsafe extern "C" fn plugin_init(p: *const clap_plugin) -> bool {
         inst.host_params_ext = unsafe { get(inst.host, CLAP_EXT_PARAMS.as_ptr()) } as *const clap_host_params;
         inst.host_log = unsafe { get(inst.host, CLAP_EXT_LOG.as_ptr()) } as *const clap_host_log;
     }
-    let folders = model_folders(inst.host);
-    inst.list_models(&folders);
+    inst.refresh_models();
     true
 }
 
@@ -907,7 +969,8 @@ unsafe extern "C" fn state_save(p: *const clap_plugin, stream: *const clap_ostre
     for i in 0..PARAM_COUNT {
         raw[i] = inst.params.get(i);
     }
-    let buf = state::save(&raw, &inst.models[inst.model].id);
+    let model = &inst.models[inst.model];
+    let buf = state::save(&raw, &model.id, &model.sha256);
     let out = unsafe { &*stream };
     let write = out.write.unwrap();
     let written = unsafe { write(stream, buf.as_ptr() as *const c_void, buf.len() as u64) };
@@ -931,9 +994,11 @@ unsafe extern "C" fn state_load(p: *const clap_plugin, stream: *const clap_istre
         }
         len += got as usize;
     }
-    let Some((raw, id)) = state::load(&buf[..len]) else {
+    let Some((raw, saved)) = state::load(&buf[..len]) else {
         return false;
     };
+    // The installed items may have changed since this instance listed them.
+    inst.refresh_host_items();
     for (i, &v) in raw.iter().enumerate() {
         // A state file is untrusted input: clamp every value on load. A
         // continuous parameter's word is millionths, signed, so it is read
@@ -942,14 +1007,23 @@ unsafe extern "C" fn state_load(p: *const clap_plugin, stream: *const clap_istre
         inst.params.set(i, clamped);
         inst.last_flushed[i] = clamped;
     }
-    // The saved model, by id: a state from before models were saved is the
-    // built-in model. Its values stay the state's; only the defaults move.
-    let index = match id {
+    // The saved model (RFC 0052, "Which item a state gets"): a state from
+    // before models were saved is the built-in model. Its values stay the
+    // state's; only the defaults move.
+    let index = match saved {
         None => 0,
-        Some(id) => inst.models.iter().position(|m| m.id == id).unwrap_or_else(|| {
-            inst.log(CLAP_LOG_ERROR, &format!("the voicing model {id} is not installed; the built-in model plays instead"));
-            0
-        }),
+        Some((id, sha256)) => match model::resolve(&inst.models, &id, &sha256) {
+            model::Resolved::Same(i) => i,
+            model::Resolved::Changed(i) => {
+                let name = inst.models[i].name.clone();
+                inst.log(CLAP_LOG_WARNING, &format!("the voicing model '{name}' ({id}) has changed since this was saved; the installed one plays"));
+                i
+            }
+            model::Resolved::Missing => {
+                inst.log(CLAP_LOG_ERROR, &format!("the voicing model {id} is not installed; the built-in Oscairn model plays instead"));
+                0
+            }
+        },
     };
     if inst.select_model(index, false).is_err() {
         let _ = inst.select_model(0, false);

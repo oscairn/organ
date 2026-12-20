@@ -9,9 +9,8 @@ required fields, no unknown fields, the constants, enums, patterns and array
 bounds (retranscribed from oscairn/packages schemas/plugin-release.schema.json at
 PR #18 head), the schema's rule that a macOS build is a Mach-O file and not a zip,
 and that every builds/licenseFiles sha256 and size match the actual files in <distdir>.
-With LIBRARY_PARTS in release.conf it also checks each required library part (check_library_parts):
-the manifest's `libraries` agree with release.conf and the zip files in <distdir>, each zip holds
-clean, safe entries matching its repository folder, and every voicing item passes voicing-check.
+With INIT_FILE in release.conf it also checks the init library (check_init): its file matches and its
+archive's id is in dependencies.packages.
 
 Known deviation: the schema requires source.tag == "v" + package.version, but every
 plugin repo tags oscairn-vX.Y.Z (upstream v* tags exist in forks), so TAG_PATTERN
@@ -28,7 +27,7 @@ import unicodedata
 import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from release_conf import REPO, library_parts, conf, sha256
+from release_conf import REPO, conf, sha256
 
 ID = r'^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)+$'
 SEMVER = r'^[0-9]+\.[0-9]+\.[0-9]+$'
@@ -41,7 +40,7 @@ OBJECTS = {
          {'format': ('^oscairn\\.plugin-release$', None), 'version': (None, None),
           'package': (None, None), 'plugins': (None, None), 'builds': (None, None),
           'source': (None, None), 'dependencies': (None, None), 'assets': (None, None),
-          'layouts': (None, None), 'libraries': (None, None),
+          'layouts': (None, None), 'init': (None, None),
           'license': (r'^[A-Za-z0-9.+() -]{1,256}$', None),
           'licenseFiles': (None, None),
           'clap': (SEMVER, None), 'oscairnClap': (r'^[0-9a-f]{7,40}$', None)}),
@@ -67,31 +66,26 @@ OBJECTS = {
                       'sha256': (r'^[0-9a-f]{64}$', None)}),
 }
 ARRAY_BOUNDS = {'plugins': (1, 64), 'builds': (1, 8), 'licenseFiles': (1, 64),
-                'libraryPart': (0, 64), 'assetRef': (0, 64)}
+                'packages': (0, 64)}
 # (parent schema name, field) -> element schema name for array fields
 ARRAY_ITEMS = {
     ('', 'plugins'): 'plugins',
     ('', 'builds'): 'builds',
     ('', 'licenseFiles'): 'licenseFiles',
-    ('', 'libraries'): 'libraryPart',
-    ('plugins', 'assets'): 'assetRef',
-    ('dependencies', 'assets'): 'assetRef',
+    ('dependencies', 'packages'): 'packages',
 }
 # object fields of the top object, and their schema names
-NESTED = {'package': 'package', 'source': 'source', 'dependencies': 'dependencies', 'layouts': 'layouts'}
+NESTED = {'package': 'package', 'source': 'source', 'dependencies': 'dependencies', 'init': 'init', 'library': 'library', 'layouts': 'layouts'}
 OBJECTS['layouts'] = (['file', 'sha256', 'size'],
                       {'file': (r'^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$', None),
                        'sha256': (r'^[0-9a-f]{64}$', None),
                        'size': (None, None)})
-OBJECTS['dependencies'] = ([], {'assets': (None, None)})
-OBJECTS['assetRef'] = (['id', 'version'], {'id': (ID, 128), 'version': (r'^[0-9][A-Za-z0-9.+_-]{0,63}$', None)})
-# RFC 0050 format 4 library part: a zip of the library's tree shipped as a release file. The packages
-# schema has no `libraries` list yet (it has `assets`, `examples` and `init`): this is the proposed one.
-OBJECTS['libraryPart'] = (['id', 'version', 'name', 'file', 'sha256', 'size'],
-                        {'id': (ID, 128), 'version': (r'^[0-9][A-Za-z0-9.+_-]{0,63}$', None),
-                         'name': (r'^.', 128),
-                         'file': (r'^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$', None), 'sha256': (r'^[0-9a-f]{64}$', None),
-                         'size': (None, None), 'license': (r'^[A-Za-z0-9.+() -]{1,256}$', None)})
+OBJECTS['dependencies'] = ([], {'packages': (None, None)})
+OBJECTS['packages'] = (['id', 'version'], {'id': (ID, 128), 'version': (r'^[A-Za-z0-9][A-Za-z0-9.+_-]{0,63}$', None)})
+OBJECTS['init'] = (['library', 'sound'], {'library': (None, None), 'sound': (r'^[A-Za-z0-9][A-Za-z0-9._:@+/-]{0,255}$', None)})
+OBJECTS['library'] = (['file', 'sha256', 'size'], {'file': (OBJECTS['builds'][1]['file'][0], None),
+                                                  'sha256': (r'^[0-9a-f]{64}$', None), 'size': (None, None),
+                                                  'license': (None, 256)})
 CONSTS = {'': {'format': 'oscairn.plugin-release', 'version': 1}}
 
 
@@ -190,74 +184,36 @@ def sha256_bytes(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def check_library_parts(dist, manifest, bad):
-    """Required library parts against release.conf, the manifest and the repository folders."""
-    parts = library_parts(conf())
-    rows = manifest.get('libraries')
-    if not parts:
-        if rows is not None:
-            bad('libraries: the manifest has libraries, release.conf has no LIBRARY_PARTS')
+def check_init(dist, manifest, bad):
+    """The init library is a file of the release (not another one), as the import checks: its sha256 and size,
+    that it is a library archive whose id dependencies.packages names, and that it holds the sound."""
+    init = manifest.get('init')
+    if not init:
         return
-    if not rows:
-        return bad('libraries: release.conf has LIBRARY_PARTS and the manifest has no libraries')
-    if len(rows) != len(parts):
-        bad(f'libraries: manifest lists {len(rows)} part(s), release.conf has {len(parts)}')
-    by_id = {r.get('id'): r for r in rows if isinstance(r, dict)}
-    for part in parts:
-        row = by_id.get(part['id'])
-        if row is None:
-            bad(f"libraries: {part['id']} missing from manifest")
-            continue
-        for key in ('id', 'version', 'name', 'file'):
-            if row.get(key) != part[key]:
-                bad(f"libraries[{part['id']}]: {key} is {row.get(key)!r}, release.conf says {part[key]!r}")
-        path = os.path.join(dist, part['file'])
-        if not os.path.isfile(path):
-            bad(f"libraries[{part['id']}]: {part['file']} not in {dist}")
-            continue
-        if sha256(path) != row.get('sha256') or os.path.getsize(path) != row.get('size'):
-            bad(f"libraries[{part['id']}]: {part['file']}: sha256 or size mismatch")
-        try:
-            z = zipfile.ZipFile(path)
-        except zipfile.BadZipFile as e:
-            bad(f"libraries[{part['id']}]: {part['file']} is not a zip archive: {e}")
-            continue
-        with z:
-            names = z.namelist()
-            if not names:
-                bad(f"libraries[{part['id']}]: {part['file']} is empty")
-                continue
-            if len(names) != len(set(names)) or len({n.lower() for n in names}) != len(names):
-                bad(f"libraries[{part['id']}]: an entry twice, or two differing only in case")
-            for n in names:
-                if n.startswith('/') or '..' in n.split('/') or '\\' in n or any(seg.startswith('.') for seg in n.split('/')):
-                    bad(f"libraries[{part['id']}]: unsafe entry name {n!r}")
-            data = {n: z.read(n) for n in names}
-            folder = part['folder']
-            repo = {}
-            for dirpath, dirnames, filenames in os.walk(os.path.join(REPO, folder)):
-                dirnames[:] = sorted(d for d in dirnames if not d.startswith('.'))
-                for fn in sorted(filenames):
-                    if fn.startswith('.'):
-                        continue
-                    full = os.path.join(dirpath, fn)
-                    rel = os.path.relpath(full, REPO).replace(os.sep, '/')
-                    repo[rel] = open(full, 'rb').read()
-            if data != repo:
-                bad(f"libraries[{part['id']}]: archive entries do not match {folder}/ of this commit")
-            if folder == 'Voicings':
-                if not all(re.fullmatch(r'Voicings/[^/]+\.ovoicing/voicing\.json', n) for n in data):
-                    bad(f"libraries[{part['id']}]: archive holds something other than Voicings/<name>.ovoicing/voicing.json")
-                with tempfile.TemporaryDirectory() as temp:
-                    files = []
-                    for i, (p, b) in enumerate(sorted(data.items())):
-                        files.append(os.path.join(temp, f'{i}.json'))
-                        with open(files[-1], 'wb') as f:
-                            f.write(b)
-                    check = subprocess.run(['cargo', 'run', '--quiet', '--locked', '--release', '--bin', 'voicing-check', '--'] + files,
-                                           cwd=REPO, capture_output=True, text=True)
-                    if check.returncode != 0:
-                        bad(f"libraries[{part['id']}]: voicing-check refuses a voicing in the archive: " + check.stderr.strip())
+    library = init.get('library', {})
+    if library.get('file') in {os.path.basename(r['file']) for r in manifest.get('builds', []) + manifest.get('licenseFiles', [])}:
+        bad(f"init: {library['file']} is also another file of the release")
+    path = os.path.join(dist, str(library.get('file')))
+    if not os.path.isfile(path):
+        return bad(f"init: {library.get('file')} not in {dist}")
+    if sha256(path) != library.get('sha256'):
+        bad(f"init: {library['file']}: sha256 mismatch")
+    if os.path.getsize(path) != library.get('size'):
+        bad(f"init: {library['file']}: size mismatch")
+    try:
+        with zipfile.ZipFile(path) as z:
+            held = json.loads(z.read('library.json'))
+    except (zipfile.BadZipFile, KeyError, ValueError) as e:
+        return bad(f"init: {library['file']} is not a library archive: {e}")
+    if held.get('id') not in [n.get('id') for n in manifest.get('dependencies', {}).get('packages', [])]:
+        bad(f"init: the library is {held.get('id')}, which dependencies.packages does not name")
+    if held.get('license') != library.get('license', manifest.get('license')):
+        bad(f"init: the library's license is {held.get('license')!r}, not the manifest's")
+    source = manifest.get('source', {})
+    if held.get('source') != {'url': source.get('url'), 'revision': source.get('revision')}:
+        bad("init: the library's source is not the release's url and revision")
+    if init.get('sound') not in [i.get('id') for i in held.get('items', [])]:
+        bad(f"init: the library has no item {init.get('sound')}")
 
 
 def check_layouts(dist, manifest, bad):
@@ -344,7 +300,7 @@ def main():
     check_object('', manifest, 'manifest', problems.append)
     check_claims(manifest, problems.append)
     check_files(dist, manifest, problems.append)
-    check_library_parts(dist, manifest, problems.append)
+    check_init(dist, manifest, problems.append)
     check_layouts(dist, manifest, problems.append)
     if problems:
         for p in problems:

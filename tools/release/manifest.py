@@ -8,10 +8,9 @@
 prefix; until the packages schema adopts it, source.tag stays the real tag name).
 The version comes from the tag and must equal the version the plugin itself reports
 in its clap_plugin_descriptor_t (version.py) and the CMake project version. The
-builds rows come from every <NAME>-<platform>.clap found in <distdir>. With LIBRARY_PARTS in
-release.conf, each folder is checked (voicing-check for Voicings/, the type's id for Types/) and
-zipped deterministically as <distdir>/<id>-<version>.zip and listed under `libraries`: required
-library parts (oscairn RFC 0050 and 0052).
+builds rows come from every <NAME>-<platform>.clap found in <distdir>. With INIT_FILE
+in release.conf, the init library archive <distdir>/<INIT_FILE> is named in `init` and,
+by its id, in `dependencies.packages`.
 """
 import datetime
 import json
@@ -22,59 +21,11 @@ import sys
 import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from release_conf import REPO, library_parts, conf, sha256
+from release_conf import REPO, conf, sha256
 from version import descriptor
 
 EPOCH = (1980, 1, 1, 0, 0, 0)
 PLATFORMS = {'linux-arm64', 'linux-x86_64', 'macos-arm64', 'macos-x86_64', 'windows-x86_64'}
-
-
-def pack_library_part(part, dist):
-    """Zip <folder> deterministically as <dist>/<id>-<version>.zip, checking its documents first."""
-    folder = part['folder']
-    root = os.path.join(REPO, folder)
-    if not os.path.isdir(root):
-        sys.exit(f'manifest.py: LIBRARY_PARTS folder {folder!r} not found in {REPO}')
-    entries = []
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames if not d.startswith('.'))
-        for name in sorted(filenames):
-            if name.startswith('.'):
-                continue
-            full = os.path.join(dirpath, name)
-            rel = os.path.relpath(full, REPO).replace(os.sep, '/')
-            entries.append((rel, full))
-    entries.sort(key=lambda item: item[0])
-    if not entries:
-        sys.exit(f'manifest.py: LIBRARY_PARTS folder {folder!r} has no files')
-    if folder == 'Voicings':
-        jsons = [rel for rel, _ in entries if re.fullmatch(r'Voicings/[^/]+\.ovoicing/voicing\.json', rel)]
-        if not jsons or len(jsons) != len(entries):
-            sys.exit(f'manifest.py: {folder!r} must hold only <name>.ovoicing/voicing.json items')
-        subprocess.run(['cargo', 'run', '--quiet', '--locked', '--release', '--bin', 'voicing-check', '--'] + jsons,
-                       cwd=REPO, check=True)
-    if folder == 'Types':
-        for rel, full in entries:
-            t = json.load(open(full, encoding='utf-8'))
-            if t.get('format') != 'oscairn.type' or not t.get('id', '').startswith(conf()['PACKAGE_ID'] + '.'):
-                sys.exit(f'manifest.py: {rel} is not a type under {conf()["PACKAGE_ID"]}')
-    out = os.path.join(dist, part['file'])
-    with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
-        for arcname, full in entries:
-            info = zipfile.ZipInfo(arcname, EPOCH)
-            info.compress_type = zipfile.ZIP_DEFLATED
-            info.create_system = 3
-            info.external_attr = 0o100644 << 16
-            with open(full, 'rb') as f:
-                z.writestr(info, f.read())
-    return {
-        'id': part['id'],
-        'version': part['version'],
-        'name': part['name'],
-        'file': part['file'],
-        'sha256': sha256(out),
-        'size': os.path.getsize(out),
-    }
 
 
 def pack_layouts(dist):
@@ -203,7 +154,6 @@ def main():
     elif c.get('SOUND_CHANGES'):
         sys.exit('manifest.py: SOUND_CHANGES without OPENS_STATE_FROM')
 
-    parts = library_parts(c)
 
     manifest = {
         'format': 'oscairn.plugin-release',
@@ -218,11 +168,18 @@ def main():
         'clap': clap_version(),
         'oscairnClap': oscairn_clap,
     }
-    if parts:
-        manifest['libraries'] = [pack_library_part(p, dist) for p in parts]
     layouts = pack_layouts(dist)
     if layouts:
         manifest['layouts'] = layouts
+    if c.get('INIT_FILE'):
+        # The init library (init_library.py): a package of its own, at this release's version, and a file of the release.
+        path = os.path.join(dist, c['INIT_FILE'])
+        if not os.path.isfile(path):
+            sys.exit(f"manifest.py: {path} missing; run tools/release/init_library.py first")
+        manifest['dependencies'] = {'packages': [{'id': c['INIT_LIBRARY_ID'], 'version': version}]}
+        manifest['init'] = {'library': {'file': c['INIT_FILE'], 'sha256': sha256(path), 'size': os.path.getsize(path),
+                                        'license': c['INIT_LICENSE']},
+                            'sound': c['INIT_SOUND']}
     with open(out, 'w', encoding='utf-8') as f:
         json.dump(manifest, f, indent=2)
         f.write('\n')

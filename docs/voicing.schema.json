@@ -22,7 +22,7 @@
           "maxLength": 64,
           "pattern": "^[A-Za-z0-9._-]+$"
         },
-        "name": { "description": "What the Tonewheel Model parameter shows. No control characters.", "type": "string", "minLength": 1, "maxLength": 256 },
+        "name": { "description": "Display name shown in the host's voicing picker. No control characters.", "type": "string", "minLength": 1, "maxLength": 256 },
         "description": { "description": "Free text, for the sources of the values. The engine does not read it.", "type": "string", "maxLength": 4096 },
         "tags": { "type": "array", "maxItems": 32, "items": { "type": "string", "minLength": 1, "maxLength": 64 } },
         "color": { "type": "string", "pattern": "^(#[0-9A-Fa-f]{6})?$" },

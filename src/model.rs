@@ -16,11 +16,13 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value};
 
 use crate::params::{
-    clamp_raw, INFO, MAX_MODELS, OUT_OF_RANGE, PARAM_COUNT, PERC_CANCEL, PERC_DROP, ROBBING_DEPTH,
+    clamp_raw, INFO, OUT_OF_RANGE, PARAM_COUNT, PERC_CANCEL, PERC_DROP, ROBBING_DEPTH,
 };
 use crate::voicing::{ComboVoicing, FilterShape, Voicing, Wave, FOOTAGES};
 use crate::wheels::{OutOfRange, WHEEL_COUNT};
 
+/// The most models an instance lists, the built-in one included.
+pub const MAX_MODELS: usize = 64;
 /// The format every voicing model document declares, which is also the
 /// item type's id.
 pub const FORMAT: &str = "org.oscairn.organ.voicing";
@@ -152,7 +154,7 @@ pub enum Resolved {
 /// version 9, or saved from an item listed without one) or an item listed
 /// without one matches by id alone.
 pub fn resolve(models: &[Listed], id: &str, sha256: &str) -> Resolved {
-    if id == BUILT_IN_ID || BUILT_IN_ALIASES.contains(&id) {
+    if id.is_empty() || id == BUILT_IN_ID || BUILT_IN_ALIASES.contains(&id) {
         return Resolved::Same(0);
     }
     let first = |f: &dyn Fn(&Listed) -> bool| {

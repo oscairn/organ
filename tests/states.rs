@@ -1,13 +1,12 @@
 //! Saved state compatibility tests: every `.state` file under `tests/states/`
 //! must open cleanly through the CLAP plugin and render finite, non-silent audio.
 
-use std::ffi::{c_char, c_void, CStr};
+use std::ffi::{c_char, c_void, CStr, CString};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use clap_sys::audio_buffer::clap_audio_buffer;
 use clap_sys::events::*;
-use clap_sys::ext::params::*;
 use clap_sys::ext::state::*;
 use clap_sys::factory::plugin_factory::*;
 use clap_sys::host::clap_host;
@@ -17,23 +16,15 @@ use clap_sys::process::*;
 use clap_sys::stream::{clap_istream, clap_ostream};
 use clap_sys::version::CLAP_VERSION;
 
-use oscairn_organ::clap::{clap_entry, PLUGIN_ID};
+use oscairn_organ::clap::{
+    clap_entry, OscairnItem, OscairnPluginItemChoice, OSCAIRN_EXT_ITEM_CHOICE, PLUGIN_ID,
+    VOICING_PICKER_ID,
+};
+use oscairn_organ::model;
 use oscairn_organ::params::*;
 
 const SR: f64 = 48_000.0;
 const BLOCK: usize = 128;
-
-/// `oscairn.assets/draft-5` (oscairn-clap `assets.h`): the members the organ calls.
-#[repr(C)]
-struct OscairnItem {
-    type_: [c_char; 129],
-    id: [c_char; 65],
-    name: [c_char; 257],
-    sha256: [c_char; 65],
-    library: [c_char; 65],
-    path: [c_char; 1024],
-    version: u32,
-}
 
 #[repr(C)]
 struct OscairnHostAssets {
@@ -238,11 +229,67 @@ impl Instance {
         }
     }
 
-    fn params_ext(&self) -> *const clap_plugin_params {
+    fn item_choice_ext(&self) -> *const OscairnPluginItemChoice {
         unsafe {
-            ((*self.p).get_extension.unwrap())(self.p, CLAP_EXT_PARAMS.as_ptr())
-                as *const clap_plugin_params
+            ((*self.p).get_extension.unwrap())(self.p, OSCAIRN_EXT_ITEM_CHOICE.as_ptr())
+                as *const OscairnPluginItemChoice
         }
+    }
+
+    fn get_voicing_item(&self) -> Option<(String, String)> {
+        let ext = unsafe { &*self.item_choice_ext() };
+        let picker = CString::new(VOICING_PICKER_ID).unwrap();
+        let mut id = [0 as c_char; 65];
+        let mut sha = [0 as c_char; 65];
+        let ok = unsafe {
+            (ext.get_item.unwrap())(self.p, picker.as_ptr(), id.as_mut_ptr(), sha.as_mut_ptr())
+        };
+        if ok {
+            Some((
+                unsafe { CStr::from_ptr(id.as_ptr()) }
+                    .to_string_lossy()
+                    .into_owned(),
+                unsafe { CStr::from_ptr(sha.as_ptr()) }
+                    .to_string_lossy()
+                    .into_owned(),
+            ))
+        } else {
+            None
+        }
+    }
+
+    #[allow(dead_code)]
+    fn choose_voicing(&self, name: &str) {
+        let (id, item_name, path) = repo_items()
+            .into_iter()
+            .find(|(_, n, _)| n == name)
+            .unwrap_or_else(|| panic!("model {name:?} not found"));
+        let put = |field: &mut [c_char], text: &str| {
+            for (o, b) in field.iter_mut().zip(text.bytes().chain([0])) {
+                *o = b as c_char;
+            }
+        };
+        let mut item: OscairnItem = unsafe { std::mem::zeroed() };
+        put(&mut item.type_, model::FORMAT);
+        put(&mut item.id, &id);
+        put(&mut item.name, &item_name);
+        put(&mut item.sha256, &format!("{:064x}", id.len()));
+        put(&mut item.path, &path);
+        item.version = model::VERSION as u32;
+        let ext = unsafe { &*self.item_choice_ext() };
+        let picker = CString::new(VOICING_PICKER_ID).unwrap();
+        let ty = CString::new(model::FORMAT).unwrap();
+        let mut msg = [0 as c_char; 256];
+        assert!(unsafe {
+            (ext.set_item.unwrap())(
+                self.p,
+                picker.as_ptr(),
+                ty.as_ptr(),
+                &item,
+                msg.as_mut_ptr(),
+                msg.len() as u32,
+            )
+        });
     }
 
     fn load_state(&self, bytes: &[u8]) -> bool {
@@ -328,35 +375,6 @@ impl Instance {
             }
         }
     }
-
-    fn model_index(&self, name: &str) -> usize {
-        let ext = self.params_ext();
-        let mut info = std::mem::MaybeUninit::<clap_param_info>::zeroed();
-        assert!(unsafe {
-            ((*ext).get_info.unwrap())(self.p, TONEWHEEL_MODEL as u32, info.as_mut_ptr())
-        });
-        let max = unsafe { info.assume_init().max_value } as usize;
-        for i in 0..=max {
-            let mut buf = [0 as c_char; 128];
-            if unsafe {
-                ((*ext).value_to_text.unwrap())(
-                    self.p,
-                    TONEWHEEL_MODEL as clap_id,
-                    i as f64,
-                    buf.as_mut_ptr(),
-                    buf.len() as u32,
-                )
-            } {
-                let text = unsafe { CStr::from_ptr(buf.as_ptr()) }
-                    .to_str()
-                    .unwrap_or("");
-                if text == name {
-                    return i;
-                }
-            }
-        }
-        panic!("model {name:?} not found");
-    }
 }
 
 impl Drop for Instance {
@@ -404,10 +422,8 @@ fn verify_state(path: &Path, host: *const clap_host, expect_roundtrip: bool) {
         // A 0.1.x state is written with the older layout: the new one keeps its
         // parameters, and what it saves loads and saves again as it is.
         assert_eq!(saved[..4], bytes[..4], "{}: magic", path.display());
-        // The model parameter is a position in the list, which the id (not the position) decides.
         let params = |b: &[u8]| {
             (0..PARAM_COUNT)
-                .filter(|&i| i != TONEWHEEL_MODEL)
                 .map(|i| b[8 + 4 * i..12 + 4 * i].to_vec())
                 .collect::<Vec<_>>()
         };
@@ -415,6 +431,18 @@ fn verify_state(path: &Path, host: *const clap_host, expect_roundtrip: bool) {
             params(&saved),
             params(&bytes),
             "{}: parameters",
+            path.display()
+        );
+        let expected_id = match path.file_name().and_then(|s| s.to_str()) {
+            Some("default.state") => None,
+            Some("jazz-perc.state") => Some("org.oscairn.organ.hammond-b3"),
+            Some("rock-drive.state") => Some("org.oscairn.organ.setbfree"),
+            _ => None,
+        };
+        assert_eq!(
+            inst.get_voicing_item().as_ref().map(|(id, _)| id.as_str()),
+            expected_id,
+            "{}: active voicing item",
             path.display()
         );
         let again = Instance::new(host);
@@ -428,6 +456,12 @@ fn verify_state(path: &Path, host: *const clap_host, expect_roundtrip: bool) {
             again.save_state(),
             saved,
             "{}: state did not round-trip identically",
+            path.display()
+        );
+        assert_eq!(
+            again.get_voicing_item(),
+            inst.get_voicing_item(),
+            "{}: get_item did not round-trip",
             path.display()
         );
     }
@@ -487,9 +521,7 @@ fn generate_0_1_0_states() {
     // jazz-perc.state: Hammond B-3 voicing, 888000000 drawbars, 3rd fast soft perc, C3 chorus, click 4.
     {
         let inst = Instance::new(&ASSETS_HOST.0);
-        let b3 = inst.model_index("Hammond B-3");
-        inst.process(vec![param_ev(TONEWHEEL_MODEL, b3 as f64)]);
-        inst.on_main_thread();
+        inst.choose_voicing("Hammond B-3");
         let mut evs = Vec::new();
         for (i, d) in [8, 8, 8, 0, 0, 0, 0, 0, 0].into_iter().enumerate() {
             evs.push(param_ev(DRAWBAR_BASE + i, d as f64));
@@ -509,9 +541,7 @@ fn generate_0_1_0_states() {
     // rock-drive.state: setBfree voicing, full 888888888 drawbars, C1 chorus, click 6, volume 0.9, fold, -6 dB robbing.
     {
         let inst = Instance::new(&ASSETS_HOST.0);
-        let sb = inst.model_index("setBfree");
-        inst.process(vec![param_ev(TONEWHEEL_MODEL, sb as f64)]);
-        inst.on_main_thread();
+        inst.choose_voicing("setBfree");
         let mut evs = Vec::new();
         for i in 0..9 {
             evs.push(param_ev(DRAWBAR_BASE + i, 8.0));

@@ -29,8 +29,9 @@ pub const VERSION: u32 = 9;
 pub const MAX_ID: usize = 128;
 /// The longest model hash a state holds: 64 hex digits.
 pub const MAX_SHA: usize = 64;
-/// The largest state: the parameters, the longest id and the longest hash.
-pub const MAX_STATE_SIZE: usize = 4 + 4 + 4 * PARAM_COUNT + 4 + MAX_ID + 4 + MAX_SHA;
+/// The largest state: the parameters (including the retired slot 24 word in
+/// versions 8 and 9), the longest id and the longest hash.
+pub const MAX_STATE_SIZE: usize = 4 + 4 + 4 * V8_PARAMS + 4 + MAX_ID + 4 + MAX_SHA;
 /// Parameters in a version 1 state.
 const V1_PARAMS: usize = 16;
 /// Parameters in a version 2 state (no Key Click).
@@ -45,6 +46,10 @@ const V5_PARAMS: usize = 21;
 const V6_PARAMS: usize = 22;
 /// Parameters in a version 7 state (no voicing model).
 const V7_PARAMS: usize = 24;
+/// Parameter words in a version 8 or 9 state: the 24 live parameters plus the
+/// retired parameter 24 (`TONEWHEEL_MODEL`) word, written as 0 and ignored on
+/// load so version 8 and 9 states stay wire-compatible.
+pub const V8_PARAMS: usize = 25;
 
 /// Serialize the parameters and the voicing model's id (at most `MAX_ID`
 /// bytes; a longer one is cut at a character boundary) and hash (at most
@@ -65,6 +70,8 @@ pub fn save(params: &[u32; PARAM_COUNT], model: &str, sha256: &str) -> Vec<u8> {
     for &v in params {
         out.extend_from_slice(&v.to_le_bytes());
     }
+    // Reserved word for retired parameter 24 (TONEWHEEL_MODEL), keeping v9 wire layout.
+    out.extend_from_slice(&0u32.to_le_bytes());
     out.extend_from_slice(&(id.len() as u32).to_le_bytes());
     out.extend_from_slice(&id);
     out.extend_from_slice(&(sha.len() as u32).to_le_bytes());
@@ -92,14 +99,14 @@ pub fn load(bytes: &[u8]) -> Option<([u32; PARAM_COUNT], Option<SavedModel>)> {
         5 => V5_PARAMS,
         6 => V6_PARAMS,
         7 => V7_PARAMS,
-        8 | VERSION => PARAM_COUNT,
+        8 | VERSION => V8_PARAMS,
         _ => return None,
     };
     if bytes.len() < 8 + 4 * count {
         return None;
     }
     let mut out = INFO.map(|info| info.default);
-    for (i, slot) in out.iter_mut().take(count).enumerate() {
+    for (i, slot) in out.iter_mut().take(count.min(PARAM_COUNT)).enumerate() {
         *slot = u32::from_le_bytes(bytes[8 + 4 * i..12 + 4 * i].try_into().ok()?);
     }
     if version < 8 {
@@ -306,8 +313,7 @@ mod tests {
 
     #[test]
     fn a_version_7_state_loads_as_the_built_in_model() {
-        // Twenty-four values and no id: the model parameter at its default
-        // (the built-in model) and no id.
+        // Twenty-four values and no id.
         let mut buf = Vec::from(MAGIC);
         buf.extend(7u32.to_le_bytes());
         for i in 0..V7_PARAMS as u32 {
@@ -318,14 +324,13 @@ mod tests {
         for (i, &g) in got[..V7_PARAMS].iter().enumerate() {
             assert_eq!(g, i as u32 + 1);
         }
-        assert_eq!(got[crate::params::TONEWHEEL_MODEL], 0);
         assert_eq!(load(&buf[..buf.len() - 1]), None);
     }
 
     #[test]
     fn a_bad_model_id_is_refused_and_a_long_one_is_cut() {
         let good = save(&[0; PARAM_COUNT], "abc", "");
-        let at = 8 + 4 * PARAM_COUNT;
+        let at = 8 + 4 * V8_PARAMS;
         let mut long = good.clone();
         long[at..at + 4].copy_from_slice(&(MAX_ID as u32 + 1).to_le_bytes());
         long.extend(vec![b'a'; MAX_ID]);
@@ -342,8 +347,10 @@ mod tests {
 
     #[test]
     fn a_version_8_state_loads_with_its_id_and_no_hash() {
-        // The 0.1.x layout: the parameters and an id, nothing after it.
+        // The 0.1.x layout: 25 parameter words (including retired param 24) and an id, nothing after it.
         let mut buf = save(&[0; PARAM_COUNT], "org.oscairn.organ.setbfree", "");
+        // Non-zero retired param 24 word is ignored on load.
+        buf[8 + 4 * PARAM_COUNT..8 + 4 * V8_PARAMS].copy_from_slice(&3u32.to_le_bytes());
         buf[4..8].copy_from_slice(&8u32.to_le_bytes());
         buf.truncate(buf.len() - 4);
         let (_, model) = load(&buf).expect("version 8 state rejected");

@@ -6,6 +6,8 @@
 //! `docs/layout-file.schema.json` (a copy in tests/), on every node of every
 //! layout file.
 
+use oscairn_organ::clap::VOICING_PICKER_ID;
+use oscairn_organ::model;
 use oscairn_organ::params::{INFO, PARAM_COUNT};
 use serde_json::Value;
 
@@ -27,8 +29,9 @@ fn check_layout(name: &str, schema: &Value) -> Vec<String> {
     let mut out = Vec::new();
     validate(schema, schema, &node, name, &mut out);
 
-    // The parameter ids the file names.
+    // The parameter ids the file names, and its item-picker elements.
     let mut named = std::collections::BTreeSet::new();
+    let mut pickers = Vec::new();
     let pages = node
         .get("pages")
         .and_then(Value::as_array)
@@ -42,6 +45,12 @@ fn check_layout(name: &str, schema: &Value) -> Vec<String> {
             .unwrap_or_default();
         for (e, element) in elements.iter().enumerate() {
             let path = format!("{name} page {p} element {e}");
+            if element.get("element").and_then(Value::as_str) == Some("item-picker") {
+                let id = element.get("id").and_then(Value::as_str).unwrap_or("");
+                let ty = element.get("type").and_then(Value::as_str).unwrap_or("");
+                let max_v = element.get("maxVersion").and_then(Value::as_u64);
+                pickers.push((id.to_string(), ty.to_string(), max_v));
+            }
             for reference in [
                 element.get("parameter"),
                 element.get("visible").and_then(|v| v.get("parameter")),
@@ -62,6 +71,17 @@ fn check_layout(name: &str, schema: &Value) -> Vec<String> {
                 }
             }
         }
+    }
+    if pickers
+        != [(
+            VOICING_PICKER_ID.to_string(),
+            model::FORMAT.to_string(),
+            Some(model::VERSION),
+        )]
+    {
+        out.push(format!(
+            "{name}: expected one voicing item-picker, found {pickers:?}"
+        ));
     }
     // Every parameter in INFO appears on some page.
     for (i, info) in INFO.iter().enumerate() {

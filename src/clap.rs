@@ -29,7 +29,7 @@ use clap_sys::version::CLAP_VERSION;
 
 use crate::dsp::{Engine, VoicingSwap};
 use crate::model::{self, Listed, Model, MAX_MODELS};
-use crate::params::{Params, INFO, PARAM_COUNT};
+use crate::params::{Params, INFO, PARAM_COUNT, TONEWHEEL_MODEL};
 use crate::state;
 use crate::voicing::Voicing;
 
@@ -266,7 +266,7 @@ impl Instance {
         // The host-parameter bitmask is a u32 (`1u32 << id`), so an id of 32
         // or more would wrap the shift; `PARAM_COUNT` stays below 32
         // (src/params.rs, `parameter_ids_do_not_move`).
-        if id < PARAM_COUNT as u32 {
+        if id < PARAM_COUNT as u32 && id != TONEWHEEL_MODEL as u32 {
             self.host_params |= 1u32 << id;
             self.engine.param(id, value, time);
         }
@@ -782,7 +782,7 @@ unsafe extern "C" fn plugin_process(
 }
 
 fn set_param(inst: &mut Instance, id: clap_id, value: f64) {
-    if id < PARAM_COUNT as u32 {
+    if id < PARAM_COUNT as u32 && id != TONEWHEEL_MODEL as u32 {
         let raw = crate::params::clamp_raw(id as usize, value);
         inst.params.set(id as usize, raw);
         // The host set this value; do not echo it back.
@@ -849,7 +849,9 @@ unsafe extern "C" fn params_get_info(
     let default = inst.defaults[index as usize];
     unsafe {
         (*out).id = info.id;
-        (*out).flags = if info.stepped {
+        (*out).flags = if index as usize == TONEWHEEL_MODEL {
+            CLAP_PARAM_IS_HIDDEN | CLAP_PARAM_IS_STEPPED | CLAP_PARAM_IS_READONLY
+        } else if info.stepped {
             CLAP_PARAM_IS_STEPPED | CLAP_PARAM_IS_AUTOMATABLE
         } else {
             CLAP_PARAM_IS_AUTOMATABLE
@@ -1119,9 +1121,15 @@ unsafe extern "C" fn state_load(p: *const clap_plugin, stream: *const clap_istre
             }
         },
     };
-    if inst.select_listed(index).is_err() {
+    let resolved = if inst.select_listed(index).is_err() {
         inst.apply_model(Model::built_in(), None, false);
-    }
+        0
+    } else {
+        index
+    };
+    let compat = crate::params::clamp_raw(TONEWHEEL_MODEL, resolved as f64);
+    inst.params.set(TONEWHEEL_MODEL, compat);
+    inst.last_flushed[TONEWHEEL_MODEL] = compat;
     true
 }
 

@@ -422,8 +422,10 @@ fn verify_state(path: &Path, host: *const clap_host, expect_roundtrip: bool) {
         // A 0.1.x state is written with the older layout: the new one keeps its
         // parameters, and what it saves loads and saves again as it is.
         assert_eq!(saved[..4], bytes[..4], "{}: magic", path.display());
+        // Exclude TONEWHEEL_MODEL (id 24): its index depends on the host's
+        // installed-model order, while the saved model id is checked below.
         let params = |b: &[u8]| {
-            (0..PARAM_COUNT)
+            (0..oscairn_organ::params::TONEWHEEL_MODEL)
                 .map(|i| b[8 + 4 * i..12 + 4 * i].to_vec())
                 .collect::<Vec<_>>()
         };

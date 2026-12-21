@@ -7,7 +7,7 @@
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
-pub const PARAM_COUNT: usize = 24;
+pub const PARAM_COUNT: usize = 25;
 
 pub const DRAWBAR_BASE: usize = 0;
 pub const PERC_ENABLE: usize = 9;
@@ -49,9 +49,11 @@ pub const PERC_CANCEL: usize = 22;
 // 20*log10(0.60512) = -4.36 dB; it is not the default here. States saved
 // before it existed load at the default.
 pub const PERC_DROP: usize = 23;
-// Parameter id 24 (`TONEWHEEL_MODEL`) was retired when the host-drawn item
-// picker (`oscairn.item-choice/draft-1`, RFC 0052) replaced it. State versions
-// 8 and 9 still reserve a 25th word on the wire so saved states stay compatible.
+// Hidden read-only compatibility parameter (oscairn/organ#2 -> RFC 0052):
+// voicing selection moved to the host-drawn `oscairn.item-choice/draft-1`
+// picker, so this parameter does not drive the engine. Kept at id 24 so 0.1.x
+// saved states pass Oscairn's parameter-compatibility promise (RFC 0043).
+pub const TONEWHEEL_MODEL: usize = 24;
 
 pub const VOLUME_MAX: u32 = 1_000_000;
 pub const VIBRATO_MODES: u32 = 7; // V1-V3, C1-C3, 7 = the transistor's pitch vibrato (0 = off)
@@ -235,6 +237,14 @@ pub const INFO: [ParamInfo; PARAM_COUNT] = [
         default: (-3_000_000i32) as u32,
         stepped: false,
     },
+    ParamInfo {
+        id: TONEWHEEL_MODEL as u32,
+        name: "Tonewheel Model",
+        min: 0.0,
+        max: (crate::model::MAX_MODELS - 1) as f64,
+        default: 0,
+        stepped: true,
+    },
 ];
 
 /// The live parameter block. Written by the main thread, read by the audio
@@ -325,6 +335,7 @@ mod tests {
         assert_eq!(INFO[ROBBING_DEPTH].name, "Robbing Depth");
         assert_eq!(INFO[PERC_CANCEL].name, "Percussion 1' Cancel");
         assert_eq!(INFO[PERC_DROP].name, "Percussion Drawbar Drop");
+        assert_eq!(INFO[TONEWHEEL_MODEL].name, "Tonewheel Model");
         // The host-parameter bitmask in src/clap.rs is a u32 (`1u32 << id`),
         // so every id must stay below 32.
         // The bound is constant on purpose: the test keeps it visible with its message.
@@ -332,7 +343,7 @@ mod tests {
             PARAM_COUNT <= 32,
             "PARAM_COUNT {PARAM_COUNT} does not fit the u32 host bitmask"
         );
-        assert_eq!(PARAM_COUNT, 24);
+        assert_eq!(PARAM_COUNT, 25);
     }
 
     #[test]

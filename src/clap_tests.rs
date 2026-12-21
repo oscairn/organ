@@ -1606,3 +1606,45 @@ fn item_choice_works_while_inactive_and_persists_through_activate() {
         plugin_destroy(p);
     }
 }
+
+#[test]
+fn tonewheel_model_compat_param_is_hidden_readonly_and_preserves_legacy_states() {
+    let h = Host::new();
+    let mut info = unsafe { std::mem::zeroed::<clap_param_info>() };
+    assert!(unsafe { params_get_info(h.p, TONEWHEEL_MODEL as u32, &mut info) });
+    assert_eq!(info.id, TONEWHEEL_MODEL as u32);
+    assert_eq!(
+        info.flags,
+        CLAP_PARAM_IS_HIDDEN | CLAP_PARAM_IS_STEPPED | CLAP_PARAM_IS_READONLY
+    );
+    assert_eq!(info.default_value, 0.0);
+    assert_eq!(value(&h, TONEWHEEL_MODEL), 0.0);
+
+    // Every 0.1.0 and 0.1.2 state file loads and reads param 24 as 0.0.
+    for dir in ["tests/states/0.1.0", "tests/states/0.1.2"] {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().and_then(|e| e.to_str()) != Some("state") {
+                continue;
+            }
+            let bytes = std::fs::read(&path).unwrap();
+            assert!(load_state(&h, &bytes), "failed to load {}", path.display());
+            assert_eq!(
+                value(&h, TONEWHEEL_MODEL),
+                0.0,
+                "param 24 mismatch on {}",
+                path.display()
+            );
+        }
+    }
+
+    // A legacy v8 state naming a missing model resolves to built-in (0.0),
+    // matching 0.1.x behavior even if its saved slot 24 was non-zero.
+    let mut raw = [0u32; PARAM_COUNT];
+    raw[TONEWHEEL_MODEL] = 5;
+    let mut v8 = state::save(&raw, "org.oscairn.organ.missing", "");
+    v8.truncate(v8.len() - 4);
+    v8[4..8].copy_from_slice(&8u32.to_le_bytes());
+    assert!(load_state(&h, &v8));
+    assert_eq!(value(&h, TONEWHEEL_MODEL), 0.0);
+}

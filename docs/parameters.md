@@ -1,23 +1,27 @@
 # Parameters
 
-The organ (`org.oscairn.organ`) has 24 CLAP parameters. This file lists every
+The organ (`org.oscairn.organ`) has 25 CLAP parameters (24 live parameters plus
+a hidden, read-only compatibility parameter at id 24). This file lists every
 one. The table is checked against the code by `tests/docs.rs`: the ids, names,
 minimums, maximums, defaults, stepped flags and layout pages must match
 `src/params.rs` (`INFO`) and `Layouts/organ.json` and `Layouts/organ-compact.json`.
 The "Unit / value labels" and "What it does" columns are not checked by a test.
 
-The tonewheel voicing model is not a CLAP parameter: it is chosen through the
-host-drawn `item-picker` element (`id: "voicing"`, type
-`org.oscairn.organ.voicing`) via `oscairn.item-choice/draft-1`
-([models.md](models.md#selecting)).
+The tonewheel voicing model is chosen through the host-drawn `item-picker`
+element (`id: "voicing"`, type `org.oscairn.organ.voicing`) via
+`oscairn.item-choice/draft-1` ([models.md](models.md#selecting)). Parameter 24
+(`Tonewheel Model`) is kept hidden and read-only for 0.1.x saved-state
+compatibility and does not drive the engine.
 
 A parameter's id is its index in `INFO` and never moves: host automation and
 saved states point at it. New parameters go at the end.
 
 ## How the host sees a parameter
 
-- Every parameter is automatable. A stepped parameter also carries
-  `CLAP_PARAM_IS_STEPPED` and takes whole numbers.
+- Every live parameter (0..23) is automatable; parameter 24 (`Tonewheel Model`)
+  is hidden and read-only (`CLAP_PARAM_IS_HIDDEN | CLAP_PARAM_IS_STEPPED |
+  CLAP_PARAM_IS_READONLY`). A stepped parameter carries `CLAP_PARAM_IS_STEPPED`
+  and takes whole numbers.
 - The CLAP `module` string of every parameter is empty. The grouping the user
   sees comes from the layout pages below, not from the parameter list.
 - Inside the plugin a parameter is one `u32` in an atomic. A stepped parameter
@@ -85,6 +89,7 @@ has. See [models.md](models.md).
 | 21 | Robbing Depth | -12 | 0 | -9 | no | dB, shown as `-9.0 dB` | percussion | Yes (`robbing_depth_db`) | Loudness robbing: the output gain falls as more keys are held. The curve is setBfree's key compression (0 dB at 0-1 keys, -1.16 dB at 2, about -5 dB at 10, then linear to -9 dB at 127); this parameter scales the whole curve by depth / -9, so -9 is the curve as setBfree has it, -12 is a third deeper and 0 is off. Tonewheel only. A state from before this parameter existed loads at -9. |
 | 22 | Percussion 1' Cancel | 0 | 1 | 1 | yes | 0 `Off`, 1 `On` | percussion | Yes (`perc_cancel_1ft`) | With On, the 1' drawbar is silent on every key while Percussion is on, as on a B-3. With Off it sounds. A state from before this parameter existed loads On. |
 | 23 | Percussion Drawbar Drop | -6 | 0 | -3 | no | dB, shown as `-3.0 dB` | percussion | Yes (`perc_normal_drawbar_drop_db`) | How far every drawbar drops while Percussion is on at level `Normal`, in dB. Percussion's own level is untouched; at `Soft` the drawbars are not lowered. 0 is no drop. A state from before this parameter existed loads at -3. |
+| 24 | Tonewheel Model | 0 | 63 | 0 | yes | legacy model index (hidden, read-only) | none | No | Hidden read-only compatibility parameter retained so 0.1.x saved states pass parameter-compatibility checks; voicing selection uses the `voicing` item picker (`oscairn.item-choice/draft-1`). |
 
 ## Parameters that have a model field
 

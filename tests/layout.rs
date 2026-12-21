@@ -83,8 +83,19 @@ fn check_layout(name: &str, schema: &Value) -> Vec<String> {
             "{name}: expected one voicing item-picker, found {pickers:?}"
         ));
     }
-    // Every parameter in INFO appears on some page.
+    // Every visible parameter in INFO appears on some page; the hidden legacy
+    // compatibility parameter (TONEWHEEL_MODEL) is replaced by the voicing
+    // item-picker above and must not appear in Layouts/.
     for (i, info) in INFO.iter().enumerate() {
+        if i == oscairn_organ::params::TONEWHEEL_MODEL {
+            if named.contains(&(i as u64)) {
+                out.push(format!(
+                    "{name}: hidden parameter {i} ({}) must not be on a page",
+                    info.name
+                ));
+            }
+            continue;
+        }
         if !named.contains(&(i as u64)) {
             out.push(format!(
                 "{name}: parameter {i} ({}) is on no page",

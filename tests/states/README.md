@@ -10,6 +10,7 @@ state check (`oscairn-plugin-check --state-from`) can use the same files.
 ## Versions covered
 
 - `0.1.0`: initial release (state format `ORG1` version 8: 25 parameters + voicing model id).
+- `0.1.2`: deterministic key-click RNG reset and layouts (identical state format `ORG1` version 8).
 
 ## The files
 

@@ -296,11 +296,18 @@ with no model installed (oscairn RFC 0052), and one Sound, `Init`: the organ
 at its defaults. `tools/release/init_library.py` builds it from the built
 plugin; `INIT_*` in `tools/release/release.conf` names it.
 
-No voicing item is in the release yet. The import does not take voicing items
-(oscairn/oscairn#785), so setBfree stays in the repository under `Voicings/`,
-tested like the others, and is not released until then. The Hammond and Roland
-voicings (`Models/`) are published as separate packages. Whether a part may be
-optional is the part roles' (RFC 0050) business and comes later.
+The voicing items are published as separate **model packages** (`kind: "models"`,
+oscairn RFC 0052) from this repository, each with its own tag prefix and config
+under `tools/release/models/`:
+
+- `org.oscairn.organ.setbfree` (`setbfree-vX.Y.Z`, from `Voicings/`)
+- `org.oscairn.organ.hammond` (`hammond-vX.Y.Z`, from `Models/hammond/`)
+- `org.oscairn.organ.roland` (`roland-vX.Y.Z`, from `Models/roland/`)
+
+Each model package declares a soft `modelsFor` link to `org.oscairn.organ`
+(never a hard dependency) and ships a deterministic zip of `Voicings/<Name>.ovoicing/`
+folders. Publish `org.oscairn.organ` before importing any model package so the
+packages repository already knows the `org.oscairn.organ.voicing` type.
 
 ## Installing
 

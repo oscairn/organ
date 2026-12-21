@@ -46,9 +46,8 @@ const V5_PARAMS: usize = 21;
 const V6_PARAMS: usize = 22;
 /// Parameters in a version 7 state (no voicing model).
 const V7_PARAMS: usize = 24;
-/// Parameter words in a version 8 or 9 state: the 24 live parameters plus the
-/// retired parameter 24 (`TONEWHEEL_MODEL`) word, written as 0 and ignored on
-/// load so version 8 and 9 states stay wire-compatible.
+/// Parameter words in a version 8 or 9 state: all 25 parameters (including the
+/// hidden compatibility parameter 24, `TONEWHEEL_MODEL`).
 pub const V8_PARAMS: usize = 25;
 
 /// Serialize the parameters and the voicing model's id (at most `MAX_ID`
@@ -70,8 +69,6 @@ pub fn save(params: &[u32; PARAM_COUNT], model: &str, sha256: &str) -> Vec<u8> {
     for &v in params {
         out.extend_from_slice(&v.to_le_bytes());
     }
-    // Reserved word for retired parameter 24 (TONEWHEEL_MODEL), keeping v9 wire layout.
-    out.extend_from_slice(&0u32.to_le_bytes());
     out.extend_from_slice(&(id.len() as u32).to_le_bytes());
     out.extend_from_slice(&id);
     out.extend_from_slice(&(sha.len() as u32).to_le_bytes());
@@ -347,13 +344,14 @@ mod tests {
 
     #[test]
     fn a_version_8_state_loads_with_its_id_and_no_hash() {
-        // The 0.1.x layout: 25 parameter words (including retired param 24) and an id, nothing after it.
-        let mut buf = save(&[0; PARAM_COUNT], "org.oscairn.organ.setbfree", "");
-        // Non-zero retired param 24 word is ignored on load.
-        buf[8 + 4 * PARAM_COUNT..8 + 4 * V8_PARAMS].copy_from_slice(&3u32.to_le_bytes());
+        // The 0.1.x layout: 25 parameter words (including hidden compat param 24) and an id, nothing after it.
+        let mut params = [0; PARAM_COUNT];
+        params[crate::params::TONEWHEEL_MODEL] = 3;
+        let mut buf = save(&params, "org.oscairn.organ.setbfree", "");
         buf[4..8].copy_from_slice(&8u32.to_le_bytes());
         buf.truncate(buf.len() - 4);
-        let (_, model) = load(&buf).expect("version 8 state rejected");
+        let (got, model) = load(&buf).expect("version 8 state rejected");
+        assert_eq!(got[crate::params::TONEWHEEL_MODEL], 3);
         assert_eq!(
             model,
             Some(("org.oscairn.organ.setbfree".to_string(), String::new()))

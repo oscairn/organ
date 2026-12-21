@@ -146,11 +146,11 @@ def build(clap, c):
             'plugin': {'format': 'clap', 'id': c['PACKAGE_ID'], 'version': version, 'pathHint': c['NAME'] + '.clap'},
             'engine': 'node-1', 'inputs': [], 'outputs': outputs, 'noteInputs': 1, 'noteOutputs': 0, 'assets': [],
             'enabled': True, 'sound': None}
-    doc = {'format': 'oscairn.sound', 'version': 8,
+    doc = {'format': 'oscairn.sound', 'version': 9,
            'info': {'id': item_id, 'name': SOUND_NAME, 'description': 'The organ at its defaults: the built-in Oscairn model.',
                     'tags': [c['PACKAGE_ID']], 'color': '', 'revision': sha256(f'{item_id}\0revision'.encode())[:16],
                     'parent': '', 'hash': '', 'origin': None},
-           'libraries': [], 'nodes': [node], 'wires': [], 'part': {'chain': ['node-1'], 'splits': []},
+           'libraries': [], 'dependencies': [], 'nodes': [node], 'wires': [], 'part': {'chain': ['node-1'], 'splits': []},
            'mappings': [], 'controls': [], 'assignments': [], 'lock': {'plugins': []}}
     # info.hash: SHA-256 over the document without its info, a blank line, then "<path> <sha256>" of each node file.
     summary = compact({**doc, 'info': None}).replace(',"info":null', ',"info":', 1) + '\n\n'

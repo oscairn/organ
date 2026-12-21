@@ -150,7 +150,7 @@ def build(clap, c):
            'info': {'id': item_id, 'name': SOUND_NAME, 'description': 'The organ at its defaults: the built-in Oscairn model.',
                     'tags': [c['PACKAGE_ID']], 'color': '', 'revision': sha256(f'{item_id}\0revision'.encode())[:16],
                     'parent': '', 'hash': '', 'origin': None},
-           'libraries': [], 'dependencies': [], 'nodes': [node], 'wires': [], 'part': {'chain': ['node-1'], 'splits': []},
+           'libraries': [], 'dependencies': {'items': []}, 'nodes': [node], 'wires': [], 'part': {'chain': ['node-1'], 'splits': []},
            'mappings': [], 'controls': [], 'assignments': [], 'lock': {'plugins': []}}
     # info.hash: SHA-256 over the document without its info, a blank line, then "<path> <sha256>" of each node file.
     summary = compact({**doc, 'info': None}).replace(',"info":null', ',"info":', 1) + '\n\n'

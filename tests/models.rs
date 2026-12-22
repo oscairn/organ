@@ -8,7 +8,7 @@ use std::path::Path;
 use oscairn_organ::dsp::Engine;
 use oscairn_organ::model::{self, Model, FIELDS};
 use oscairn_organ::params::{Params, OUT_OF_RANGE, PERC_CANCEL, PERC_DROP, ROBBING_DEPTH};
-use oscairn_organ::voicing::Voicing;
+use oscairn_organ::voicing::{Voicing, Wave};
 use oscairn_organ::wheels::{fold_octaves, OutOfRange, DRAWBAR_OFFSET};
 use serde_json::Value;
 
@@ -31,7 +31,7 @@ fn schema_problems(schema: &Value, text: &str) -> Vec<String> {
 }
 
 /// The folders voicing items are kept in: the organ's own part, then each maker's.
-const FOLDERS: [&str; 3] = ["Voicings", "Models/hammond", "Models/roland"];
+const FOLDERS: [&str; 4] = ["Voicings", "Models/hammond", "Models/roland", "Models/nord"];
 
 /// Every item document in those folders, sorted by item name.
 fn shipped() -> Vec<std::path::PathBuf> {
@@ -64,6 +64,7 @@ fn path_of(name: &str) -> std::path::PathBuf {
         "hammond-c3.json" => ("Models/hammond", "Hammond C-3"),
         "hammond-xk.json" => ("Models/hammond", "Hammond XK-SK"),
         "roland-vtw.json" => ("Models/roland", "Roland VTW"),
+        "nord-c2d.json" => ("Models/nord", "Nord C2D"),
         "setbfree.json" => ("Voicings", "setBfree"),
         _ => panic!("{name}"),
     };
@@ -104,6 +105,7 @@ fn every_shipped_model_reads_and_validates_against_the_schema() {
             "Hammond B-3.ovoicing",
             "Hammond C-3.ovoicing",
             "Hammond XK-SK.ovoicing",
+            "Nord C2D.ovoicing",
             "Roland VTW.ovoicing",
             "setBfree.ovoicing"
         ]
@@ -415,6 +417,101 @@ fn the_vtw_model_uses_the_vk7wheel_levels() {
             level
         );
     }
+}
+
+/// `v` over its geometric mean.
+fn over_geometric_mean(v: &[f64]) -> Vec<f64> {
+    let mean = (v.iter().map(|x| x.ln()).sum::<f64>() / v.len() as f64).exp();
+    v.iter().map(|x| x / mean).collect()
+}
+
+/// The amplitude of harmonic `k` of one cycle.
+fn harmonic(cycle: &[f32], k: usize) -> f64 {
+    let (mut re, mut im) = (0.0, 0.0);
+    for (i, &x) in cycle.iter().enumerate() {
+        let p = std::f64::consts::TAU * (k * i) as f64 / cycle.len() as f64;
+        re += x as f64 * p.cos();
+        im += x as f64 * p.sin();
+    }
+    2.0 * re.hypot(im) / cycle.len() as f64
+}
+
+#[test]
+fn the_c2d_model_holds_its_cited_numbers() {
+    // The C2D's level and loading of each wheel, and its 8' taper for C2 to C7.
+    const LEVEL: [u8; 91] = [
+        255, 240, 233, 225, 244, 224, 220, 226, 214, 206, 204, 186, 152, 157, 137, 144, 122, 140,
+        130, 113, 125, 105, 118, 114, 105, 107, 105, 101, 109, 103, 104, 99, 102, 102, 102, 101,
+        101, 97, 100, 115, 97, 141, 138, 114, 116, 117, 128, 123, 126, 132, 138, 138, 138, 142,
+        131, 155, 155, 161, 180, 161, 172, 171, 173, 168, 185, 163, 183, 211, 185, 192, 194, 197,
+        159, 236, 188, 255, 224, 198, 159, 229, 226, 234, 249, 239, 210, 213, 216, 236, 223, 181,
+        226,
+    ];
+    const LOADING: [u8; 91] = [
+        51, 54, 51, 67, 74, 72, 55, 55, 71, 64, 56, 59, 33, 50, 33, 46, 23, 49, 47, 37, 54, 31, 50,
+        46, 44, 53, 54, 50, 62, 51, 56, 63, 64, 71, 69, 68, 137, 137, 138, 143, 129, 138, 140, 124,
+        121, 126, 124, 119, 133, 141, 141, 139, 139, 141, 134, 138, 135, 137, 137, 136, 127, 134,
+        128, 123, 131, 121, 124, 120, 128, 128, 131, 130, 129, 129, 108, 126, 127, 124, 128, 123,
+        114, 115, 119, 122, 125, 122, 119, 130, 121, 122, 126,
+    ];
+    const TAPER_8FT: [u8; 61] = [
+        66, 64, 65, 64, 65, 63, 63, 64, 62, 65, 63, 63, 65, 63, 63, 95, 92, 93, 92, 97, 97, 96, 97,
+        137, 136, 144, 142, 136, 145, 143, 142, 153, 143, 142, 146, 141, 134, 153, 155, 149, 163,
+        155, 178, 155, 163, 158, 159, 161, 165, 217, 215, 218, 194, 232, 216, 218, 209, 211, 208,
+        210, 201,
+    ];
+    let v = load("nord-c2d.json").voicing;
+    for (i, d) in [0, 3, 6, 13, 22, 39, 62, 87, 127].iter().enumerate() {
+        assert!((v.drawbar_law[i] as f64 - *d as f64 / 127.0).abs() < 1e-6);
+    }
+    // One closed contact loads a wheel by 60 in 32640 for each unit of loading.
+    let level: Vec<f64> = (0..91)
+        .map(|w| LEVEL[w] as f64 * (32640.0 - 60.0 * LOADING[w] as f64))
+        .collect();
+    for (w, want) in over_geometric_mean(&level).iter().enumerate() {
+        let got = v.wheel_level[w] as f64;
+        assert!(
+            (got - want).abs() < 1e-5,
+            "wheel {}: {got} against {want}",
+            w + 1
+        );
+    }
+    let taper = TAPER_8FT.map(f64::from);
+    for (k, want) in over_geometric_mean(&taper).iter().enumerate() {
+        let got = v.key_taper[k] as f64;
+        assert!((got - want).abs() < 1e-5, "key {k}: {got} against {want}");
+    }
+    // The four cycles: the wheels they cover, their fundamental, and their
+    // second and third harmonics in dB below it.
+    for (wheels, fundamental, second, third) in [
+        (1..=12, 0.5117, -16.5, -5.6),
+        (13..=17, 0.9028, -15.7, -31.5),
+        (18..=24, 0.9128, -19.0, -36.9),
+        (25..=91, 0.9825, -35.0, -55.0),
+    ] {
+        for w in wheels {
+            let Wave::Cycle(cycle) = &v.wave[w - 1] else {
+                panic!("wheel {w} has no cycle");
+            };
+            let first = harmonic(cycle, 1);
+            assert!((first - fundamental).abs() < 2e-3, "wheel {w}: {first}");
+            for (k, want) in [(2, second), (3, third)] {
+                let db = 20.0 * (harmonic(cycle, k) / first).log10();
+                assert!((db - want).abs() < 0.1, "wheel {w}, harmonic {k}: {db} dB");
+            }
+        }
+    }
+    assert!(!v.perc_cancel_1ft);
+    assert_eq!(
+        v.perc_normal_drawbar_drop_db,
+        (20.0 * 0.7f64.log10()) as f32
+    );
+    // What the file leaves out stays the built-in model's.
+    let d = Voicing::default();
+    assert_eq!(v.leakage, d.leakage);
+    assert_eq!(v.robbing_depth_db, d.robbing_depth_db);
+    assert_eq!(v.compartment_crosstalk, d.compartment_crosstalk);
+    assert_eq!(v.foldback_db_per_octave, d.foldback_db_per_octave);
 }
 
 /// The text in a shipped voicing file's `id`, `name` and `notes` that must not

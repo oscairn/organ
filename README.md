@@ -70,7 +70,7 @@ when either drifts from the code.
   `org.oscairn.organ.voicing`), chosen through the host's item picker
   (`oscairn.item-choice/draft-1`) and swapped into the engine while keys sound.
   The built-in Oscairn model is in the code; setBfree is in `Voicings/`; the
-  Hammond and Roland voicings are kept under `Models/` and published as
+  Hammond, Roland and Nord voicings are kept under `Models/` and published as
   separate packages; see [docs/models.md](docs/models.md).
 - **State.** A versioned, little-endian byte format (`ORG1`, version 9, one
   `u32` per parameter and the voicing model's id and hash), saved and loaded through
@@ -117,7 +117,8 @@ The architecture is real; the historical numbers behind it are not all in.
 - **TODO(historical):** `src/voicing.rs` holds the per-wheel level, the
   per-wheel leakage and the per-key taper as data tables, uniform in the
   built-in model; the shipped B-3 and C-3 files set a key taper, the
-  Roland VTW file sets a wheel level and a drawbar law, and the file format
+  Roland VTW file sets a wheel level and a drawbar law, the Nord C2D file
+  sets all of these but the leakage, and the wheel cycles, and the file format
   also carries `drawbar_law` and `foldback_db_per_octave` (docs/models.md).
   They are the replaceable voicing model.
 - **Not done:** the rotary speaker is a separate effect, `org.oscairn.rotary`,

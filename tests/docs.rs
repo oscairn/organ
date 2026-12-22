@@ -320,7 +320,13 @@ fn the_worked_example_in_models_md_is_a_valid_model() {
 #[test]
 fn the_shipped_models_table_matches_the_voicing_files() {
     let mut files: Vec<String> = Vec::new();
-    for folder in ["Voicings", "Models/hammond", "Models/korg", "Models/roland"] {
+    for folder in [
+        "Voicings",
+        "Models/hammond",
+        "Models/korg",
+        "Models/roland",
+        "Models/nord",
+    ] {
         for e in fs::read_dir(folder).unwrap_or_else(|e| panic!("{folder}/: {e}")) {
             files.push(format!(
                 "{folder}/{}/voicing.json",

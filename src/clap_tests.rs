@@ -921,7 +921,13 @@ fn recording_host(rec: &mut Recorder) -> Box<clap_host> {
 }
 
 /// The folders of the shipped voicing items, one per part.
-const PARTS: [&str; 4] = ["Voicings", "Models/hammond", "Models/korg", "Models/roland"];
+const PARTS: [&str; 5] = [
+    "Voicings",
+    "Models/hammond",
+    "Models/korg",
+    "Models/roland",
+    "Models/nord",
+];
 
 /// A plugin with `host`, listing the models in `folders`.
 fn with_models(host: &clap_host, folders: &[&str]) -> Host {
@@ -1060,7 +1066,8 @@ fn a_model_load_sets_its_parameter_defaults_and_asks_for_a_rescan() {
             "Hammond XK/SK",
             "Korg CX-3 Mellow",
             "Korg CX-3",
-            "Roland VTW"
+            "Roland VTW",
+            "Nord C2D"
         ]
     );
     assert_eq!(unsafe { params_count(h.p) }, PARAM_COUNT as u32);

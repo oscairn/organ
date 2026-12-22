@@ -162,16 +162,18 @@ built-in model 0 and -3 dB. So setBfree stays an item. It is not in the release 
 (see [Packaging](#packaging)).
 
 **Maker voicings are published as separate packages**, not as parts of the
-organ's package. The Hammond (B-3, C-3, XK/SK), Korg (CX-3) and Roland
-(VTW) voicings are kept in this repository in the same item layout, under
-`Models/hammond/`, `Models/korg/` and `Models/roland/`, and `tests/models.rs`
-reads every one of them, so they stay valid; the organ's release (`tools/release/release.conf`) does not include them.
+organ's package. The Hammond (B-3, C-3, XK/SK), Korg (CX-3), Roland (VTW) and
+Nord (C2D) voicings are kept in this repository in the same item layout, under
+`Models/hammond/`, `Models/korg/`, `Models/roland/` and `Models/nord/`, and
+`tests/models.rs` reads every one of them, so they stay
+valid; the organ's release (`tools/release/release.conf`) does not include them.
 
 Each document states only what its sources give; everything else is the
 built-in model's. The sources are in each document's `info.description`. `src/tonegen.c` and
 `src/tonegen.h` are setBfree's; the Hammond figures come from the Hammond
 XK-2 and XK-5 manuals, the Korg CX-3 figures from a study of the instrument's
-level data, and the Roland VTW figures from measurements of the voice.
+level data, the Roland VTW figures from measurements of the voice, and
+the Nord C2D figures from its OS 1.12.
 `tests/models.rs`
 checks every number below against its source, except the Korg CX-3's fitted
 arrays: the 549 levels they are fitted to are not in this repository, so it
@@ -187,10 +189,11 @@ checks only their normalization and that Mellow's top wheels are the quieter.
 | `Models/korg/Korg CX-3.ovoicing/voicing.json` | `org.oscairn.organ.korg-cx3` | Korg CX-3 | `wheel_level` and `key_taper`: fitted to the CX-3's Bright level curve; `drawbar_law`: steps 0, 2, 5, 12, 20, 38, 65, 90, 127, gain (step + 1)/128 above 0; `foldback_db_per_octave` 0; `compartment_crosstalk` 0.0048; `perc_cancel_1ft` true; `robbing_depth_db` -6.3 | From a study of the CX-3's (system version 2.00) own level data. It has a level for each key and drawbar (549); the arrays are the least-squares fit in dB of one gain per wheel and one per key, 1.9 dB rms off (flat arrays: 4.2 dB). Crosstalk is the rms of its per-wheel levels; the robbing depth is the engine curve's best fit for 2 to 10 held keys. The percussion drawbar drop is a player setting there with no default, so the built-in value stays; the document's description lists the rest. |
 | `Models/korg/Korg CX-3 Mellow.ovoicing/voicing.json` | `org.oscairn.organ.korg-cx3-mellow` | Korg CX-3 Mellow | `wheel_level` and `key_taper`: fitted to the CX-3's Mellow level curve; `drawbar_law`: steps 0, 2, 5, 12, 20, 38, 65, 90, 127, gain (step + 1)/128 above 0; `foldback_db_per_octave` 0; `compartment_crosstalk` 0.0048; `perc_cancel_1ft` true; `robbing_depth_db` -6.3 | From a study of the CX-3's (system version 2.00) own level data. It has a level for each key and drawbar (549); the arrays are the least-squares fit in dB of one gain per wheel and one per key, 2.6 dB rms off (flat arrays: 6.2 dB). Crosstalk is the rms of its per-wheel levels; the robbing depth is the engine curve's best fit for 2 to 10 held keys. The percussion drawbar drop is a player setting there with no default, so the built-in value stays; the document's description lists the rest. |
 | `Models/roland/Roland VTW.ovoicing/voicing.json` | `org.oscairn.organ.roland-vtw` | Roland VTW | `wheel_level`: the VK7Wheel set, 0.00 dB for wheels 1-12 and -4.15 dB for wheels 13-91; `drawbar_law`: the drawbar law D (0, 3, 6, 12, 21, 38, 63, 89, 127 of 127); `perc_cancel_1ft` false, `perc_normal_drawbar_drop_db` -5.36; `foldback_db_per_octave` -3.0103 | From measurements of the Roland VTW voice: the VK7Wheel set's per-wheel record levels; the drawbar law D (0, 3, 6, 12, 21, 38, 63, 89, 127 of 127), which the file's `drawbar_law` sets; each foldback octave -3 dB, which the file's `foldback_db_per_octave` sets; the 1' bar is never switched, so there is no 1' cancel; with percussion normal the other bars drop by 20 log10(34/63) = -5.36 dB against percussion off at the initial percussion level (the high-wheel end of a per-wheel drop that reaches -7.7 dB at the low wheels). Percussion sounds on the 4' or 2 2/3' wheel, as the engine's. Not expressible in the format, so the built-in values stay for them (the document's description lists them): the per-key-and-bar powers that sum per wheel, the per-wheel fineTune, the three leakage voices, the key click law, the per-wheel drop and the percussion envelope. The Roland wheel waveforms are not available, so the model uses the engine's own wheel waveforms (sine). |
+| `Models/nord/Nord C2D.ovoicing/voicing.json` | `org.oscairn.organ.nord-c2d` | Nord C2D | `drawbar_law`: 0, 3, 6, 13, 22, 39, 62, 87, 127 of 127; `wheel_level`: each wheel's level with one contact closed, over the geometric mean of the 91; `key_taper`: the 8' column, over its geometric mean; `wave`: one cycle each for wheels 1-12, 13-17, 18-24 and 25-91; `perc_cancel_1ft` false; `perc_normal_drawbar_drop_db` 20 log10(0.7) = -3.10 | The B3 organ model of the Nord C2D, OS 1.12; the Electro 6, Electro 7, Stage 4 and Organ 3 hold the same wheel levels, loading, taper and drawbar law. `perc_cancel_1ft`: a menu setting whose default the C2D manual gives as Off. The C2D tapers per key and bar and the engine has one gain per key, so the 8' column is used and the other bars differ from it by up to 15 dB on single keys. Not expressible in the format, so the built-in values stay for them (the document's description lists them): the loading per wheel, the crosstalk of the vintage modes, the key click, the percussion levels and decays, the vibrato and chorus. |
 | `ComboVoicing::vox_continental()` | (in every model) | | level 0.35, 1.0, 0.5, 0.25; pulse 0.5, 0.25, 0.5, 0.25; filter `FLUTE`; output 0.275 | In the style of a Vox Continental from public descriptions; a starting point, not a measurement. |
 | `ComboVoicing::farfisa_compact()` | (in every model) | | level 0.8, 1.0, 0.9, 0.7; pulse 0.5 all; filter `STRINGS`; output 0.132 | In the style of a Farfisa Compact from public descriptions; a starting point, not a measurement. |
 
-Roland VK/VR and Nord C2 models are still not shipped: the sources give nothing
+Roland VK/VR and Yamaha YC models are still not shipped: the sources give nothing
 for them beyond the built-in model's values (the 1' cancel), so a file would be
 the built-in model under another name. They come when their research gives
 real values.
@@ -287,7 +290,7 @@ Any JSON Schema 2020-12 validator can also check a document against
 that a wheel is listed once in `wave`).
 
 In this repository `cargo test --locked --release` (what CI runs) also reads
-every item in `Voicings/`, `Models/hammond/`, `Models/korg/` and `Models/roland/` with the
+every item in `Voicings/` and the folders under `Models/` with the
 reader and the schema (`tests/models.rs`) and checks the shipped numbers
 against their sources.
 
@@ -309,6 +312,7 @@ under `tools/release/models/`:
 - `org.oscairn.organ.hammond` (`hammond-vX.Y.Z`, from `Models/hammond/`)
 - `org.oscairn.organ.korg` (`korg-vX.Y.Z`, from `Models/korg/`)
 - `org.oscairn.organ.roland` (`roland-vX.Y.Z`, from `Models/roland/`)
+- `org.oscairn.organ.nord` (`nord-vX.Y.Z`, from `Models/nord/`)
 
 Each model package declares a soft `modelsFor` link to `org.oscairn.organ`
 (never a hard dependency) and ships a deterministic zip of `Items/org.oscairn.organ.voicing/<Name>.ovoicing/`

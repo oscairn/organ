@@ -42,7 +42,7 @@ unsafe impl Sync for OscairnHostAssets {}
 fn repo_items() -> Vec<(String, String, String)> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut out = Vec::new();
-    for part in ["Voicings", "Models/hammond", "Models/roland"] {
+    for part in ["Voicings", "Models/hammond", "Models/korg", "Models/roland"] {
         let mut dirs: Vec<_> = fs::read_dir(root.join(part))
             .unwrap()
             .map(|e| e.unwrap().path())

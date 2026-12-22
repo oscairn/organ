@@ -9,7 +9,7 @@ use oscairn_organ::dsp::Engine;
 use oscairn_organ::model::{self, Model, FIELDS};
 use oscairn_organ::params::{Params, OUT_OF_RANGE, PERC_CANCEL, PERC_DROP, ROBBING_DEPTH};
 use oscairn_organ::voicing::Voicing;
-use oscairn_organ::wheels::{fold_octaves, OutOfRange, DRAWBAR_OFFSET};
+use oscairn_organ::wheels::{fold_octaves, key_wheel, OutOfRange, DRAWBAR_OFFSET};
 use serde_json::Value;
 
 mod schema;
@@ -31,7 +31,7 @@ fn schema_problems(schema: &Value, text: &str) -> Vec<String> {
 }
 
 /// The folders voicing items are kept in: the organ's own part, then each maker's.
-const FOLDERS: [&str; 3] = ["Voicings", "Models/hammond", "Models/roland"];
+const FOLDERS: [&str; 4] = ["Voicings", "Models/hammond", "Models/korg", "Models/roland"];
 
 /// Every item document in those folders, sorted by item name.
 fn shipped() -> Vec<std::path::PathBuf> {
@@ -63,6 +63,8 @@ fn path_of(name: &str) -> std::path::PathBuf {
         "hammond-b3.json" => ("Models/hammond", "Hammond B-3"),
         "hammond-c3.json" => ("Models/hammond", "Hammond C-3"),
         "hammond-xk.json" => ("Models/hammond", "Hammond XK-SK"),
+        "korg-cx3.json" => ("Models/korg", "Korg CX-3"),
+        "korg-cx3-mellow.json" => ("Models/korg", "Korg CX-3 Mellow"),
         "roland-vtw.json" => ("Models/roland", "Roland VTW"),
         "setbfree.json" => ("Voicings", "setBfree"),
         _ => panic!("{name}"),
@@ -104,6 +106,8 @@ fn every_shipped_model_reads_and_validates_against_the_schema() {
             "Hammond B-3.ovoicing",
             "Hammond C-3.ovoicing",
             "Hammond XK-SK.ovoicing",
+            "Korg CX-3 Mellow.ovoicing",
+            "Korg CX-3.ovoicing",
             "Roland VTW.ovoicing",
             "setBfree.ovoicing"
         ]
@@ -415,6 +419,46 @@ fn the_vtw_model_uses_the_vk7wheel_levels() {
             level
         );
     }
+}
+
+/// The mean of `gains`, in dB.
+fn mean_db(gains: &[f32]) -> f64 {
+    let sum: f64 = gains.iter().map(|&g| 20.0 * (g as f64).log10()).sum();
+    sum / gains.len() as f64
+}
+
+#[test]
+fn the_cx3_models_hold_their_documented_numbers() {
+    let bright = load("korg-cx3.json").voicing;
+    let mellow = load("korg-cx3-mellow.json").voicing;
+    // The CX-3's drawbar steps; a step v above 0 gives the gain (v + 1) / 128.
+    let steps = [0, 2, 5, 12, 20, 38, 65, 90, 127];
+    for v in [&bright, &mellow] {
+        for (i, &s) in steps.iter().enumerate() {
+            let want = if s == 0 { 0.0 } else { (s + 1) as f32 / 128.0 };
+            assert_eq!(v.drawbar_law[i], want, "position {i}");
+        }
+        assert_eq!(v.foldback_db_per_octave, 0.0);
+        assert_eq!(v.compartment_crosstalk, 0.0048);
+        assert!(v.perc_cancel_1ft);
+        assert_eq!(v.robbing_depth_db, -6.3);
+        // Not given by the source: the built-in default stays.
+        assert_eq!(v.perc_normal_drawbar_drop_db, -3.0);
+        // The fit is normalized: the wheels average 0 dB, and so do the 549
+        // key and drawbar levels.
+        assert!(mean_db(&v.wheel_level).abs() < 0.001);
+        let taps: Vec<f32> = (0..61usize)
+            .flat_map(|k| DRAWBAR_OFFSET.iter().map(move |&o| (k, o)))
+            .map(|(k, o)| {
+                let w = key_wheel(36 + k as u8, o, OutOfRange::Extend);
+                v.key_taper[k] * v.wheel_level[w]
+            })
+            .collect();
+        assert!(mean_db(&taps).abs() < 0.001, "{}", mean_db(&taps));
+    }
+    // Mellow is the curve with the softer top octave.
+    let top = |v: &Voicing| mean_db(&v.wheel_level[79..]);
+    assert!(top(&mellow) < top(&bright) - 3.0);
 }
 
 /// The text in a shipped voicing file's `id`, `name` and `notes` that must not

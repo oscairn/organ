@@ -5,15 +5,17 @@ on:
     tags:
       - 'setbfree-v*'
       - 'hammond-v*'
+      - 'korg-v*'
       - 'roland-v*'
   workflow_dispatch:
     inputs:
       model:
-        description: 'Model package to build (setbfree, hammond, roland)'
+        description: 'Model package to build (setbfree, hammond, korg, roland)'
         type: choice
         options:
           - setbfree
           - hammond
+          - korg
           - roland
         default: hammond
       version:
@@ -51,6 +53,7 @@ jobs:
             case "$TAG" in
               setbfree-v*) MODEL=setbfree ;;
               hammond-v*)  MODEL=hammond ;;
+              korg-v*)     MODEL=korg ;;
               roland-v*)   MODEL=roland ;;
               *) echo "Unsupported model tag: $TAG" >&2; exit 1 ;;
             esac

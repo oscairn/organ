@@ -198,15 +198,18 @@ pub enum OutOfRange {
 /// key (folded into the manual first under `OutOfRange::Fold`), and the low
 /// and high wheel pitches `key_wheel` folds against. The Out of Range rule's
 /// own fold of a key outside the manual is part of the key, not of the ladder.
-fn key_ladder(key: u8, mode: OutOfRange) -> (i32, i32, i32) {
+/// `lowest_wheel` (1 to 13) is the lowest wheel the manual's drawbars play
+/// (`Voicing::lowest_wheel`).
+fn key_ladder(key: u8, mode: OutOfRange, lowest_wheel: u8) -> (i32, i32, i32) {
     let (lowest, highest) = (KEY_BASE as i32, KEY_BASE as i32 + KEY_COUNT as i32 - 1);
     let mut key = key as i32;
-    let (mut low, mut high) = (LADDER_LOW, LADDER_HIGH);
+    let skip = lowest_wheel as i32 - 1;
+    let (mut low, mut high) = (LADDER_LOW + skip, LADDER_HIGH);
     if key < lowest || key > highest {
         match mode {
             OutOfRange::Fold => key = fold_pitch(key, lowest, highest),
             OutOfRange::Extend => {
-                low = (key - 12).clamp(0, LADDER_LOW);
+                low = (key - 12 + skip).clamp(0, LADDER_LOW + skip);
                 high = key.max(LADDER_HIGH);
             }
         }
@@ -215,8 +218,8 @@ fn key_ladder(key: u8, mode: OutOfRange) -> (i32, i32, i32) {
 }
 
 /// The wheel key `key` (any MIDI note) taps `offset` wheels from its own.
-pub fn key_wheel(key: u8, offset: i32, mode: OutOfRange) -> usize {
-    let (key, low, high) = key_ladder(key, mode);
+pub fn key_wheel(key: u8, offset: i32, mode: OutOfRange, lowest_wheel: u8) -> usize {
+    let (key, low, high) = key_ladder(key, mode, lowest_wheel);
     pitch_wheel(fold_pitch(key + offset, low, high))
 }
 
@@ -225,8 +228,8 @@ pub fn key_wheel(key: u8, offset: i32, mode: OutOfRange) -> usize {
 /// folded, and so on. The same ladder `key_wheel` folds into, so the count and
 /// the wheel agree; the Out of Range rule's own fold of a key outside the
 /// manual is not counted, since it happens before the ladder (oscairn/organ#2).
-pub fn fold_octaves(key: u8, offset: i32, mode: OutOfRange) -> i32 {
-    let (key, low, high) = key_ladder(key, mode);
+pub fn fold_octaves(key: u8, offset: i32, mode: OutOfRange, lowest_wheel: u8) -> i32 {
+    let (key, low, high) = key_ladder(key, mode, lowest_wheel);
     let asked = key + offset;
     (asked - fold_pitch(asked, low, high)).abs() / 12
 }
@@ -258,7 +261,7 @@ pub fn fold_pitch(mut m: i32, low: i32, high: i32) -> i32 {
 
 /// The wheel a key's drawbar taps. `key` is a MIDI note, `drawbar` is 0..8.
 pub fn tap_wheel(key: u8, drawbar: usize) -> usize {
-    key_wheel(key, DRAWBAR_OFFSET[drawbar], OutOfRange::Extend)
+    key_wheel(key, DRAWBAR_OFFSET[drawbar], OutOfRange::Extend, 1)
 }
 
 /// The wheel the percussion taps for a key: the 4' wheel (second harmonic) or
@@ -269,7 +272,7 @@ pub fn perc_wheel(key: u8, third_harmonic: bool) -> usize {
     } else {
         PERC_SECOND_OFFSET
     };
-    key_wheel(key, offset, OutOfRange::Extend)
+    key_wheel(key, offset, OutOfRange::Extend, 1)
 }
 
 /// The frequency a key's drawbar actually sounds (the tapped wheel).
@@ -516,9 +519,9 @@ mod tests {
         // the wheel it names is the wheel `key_wheel` taps.
         for key in 0u8..128 {
             for (d, &dw) in DRAWBAR_OFFSET.iter().enumerate() {
-                let n = fold_octaves(key, dw, OutOfRange::Extend);
+                let n = fold_octaves(key, dw, OutOfRange::Extend, 1);
                 let asked = key as i32 + dw;
-                let got = wheel_midi(key_wheel(key, dw, OutOfRange::Extend));
+                let got = wheel_midi(key_wheel(key, dw, OutOfRange::Extend, 1));
                 assert_eq!(
                     (asked - got).abs(),
                     12 * n,
@@ -528,35 +531,35 @@ mod tests {
         }
         // Inside the ladder: no fold. The 8' of the manual's own keys, and
         // the 1' of a key low enough that it stays inside.
-        assert_eq!(fold_octaves(60, 0, OutOfRange::Extend), 0);
-        assert_eq!(fold_octaves(60, 36, OutOfRange::Extend), 0);
-        assert_eq!(fold_octaves(84, 0, OutOfRange::Extend), 0);
+        assert_eq!(fold_octaves(60, 0, OutOfRange::Extend, 1), 0);
+        assert_eq!(fold_octaves(60, 36, OutOfRange::Extend, 1), 0);
+        assert_eq!(fold_octaves(84, 0, OutOfRange::Extend, 1), 0);
         // One octave past the top wheel (MIDI 114): the 1' of key 84 asks for
         // 120, so it folds once to 108.
-        assert_eq!(fold_octaves(84, 36, OutOfRange::Extend), 1);
+        assert_eq!(fold_octaves(84, 36, OutOfRange::Extend, 1), 1);
         // Two octaves past it: the 1' of the top key asks for 132 and folds
         // to 108.
-        assert_eq!(fold_octaves(96, 36, OutOfRange::Extend), 2);
+        assert_eq!(fold_octaves(96, 36, OutOfRange::Extend, 1), 2);
         // Below the bottom wheel: the 16' of the manual's low C asks for 24,
         // the bottom wheel itself, so it does not fold.
-        assert_eq!(fold_octaves(36, -12, OutOfRange::Extend), 0);
+        assert_eq!(fold_octaves(36, -12, OutOfRange::Extend, 1), 0);
         // A key outside the manual under Extend: the ladder reaches the key,
         // and only the drawbar's own ask past the top folds (127 + 36 = 163
         // to 127, three octaves).
-        assert_eq!(fold_octaves(127, 36, OutOfRange::Extend), 3);
-        assert_eq!(fold_octaves(0, -12, OutOfRange::Extend), 1);
+        assert_eq!(fold_octaves(127, 36, OutOfRange::Extend, 1), 3);
+        assert_eq!(fold_octaves(0, -12, OutOfRange::Extend, 1), 1);
         // Under Fold the key is folded into the manual first; that fold is
         // the Out of Range rule, not the ladder, so it is not counted. Key
         // 127 becomes 91, whose 1' asks for 127 and folds twice to 103.
-        assert_eq!(fold_octaves(0, -12, OutOfRange::Fold), 0);
-        assert_eq!(fold_octaves(127, 36, OutOfRange::Fold), 2);
+        assert_eq!(fold_octaves(0, -12, OutOfRange::Fold, 1), 0);
+        assert_eq!(fold_octaves(127, 36, OutOfRange::Fold, 1), 2);
         // The count never runs past the table the engine sizes for: the
         // largest ask is MIDI 127's 1' (163) against a ladder bottom of 0.
         for key in 0u8..128 {
             for mode in [OutOfRange::Extend, OutOfRange::Fold] {
                 for (d, &dw) in DRAWBAR_OFFSET.iter().enumerate() {
                     assert!(
-                        fold_octaves(key, dw, mode) <= 13,
+                        fold_octaves(key, dw, mode, 1) <= 13,
                         "key {key} drawbar {d} {mode:?}"
                     );
                 }
@@ -587,8 +590,8 @@ mod tests {
             for (d, &dw) in DRAWBAR_OFFSET.iter().enumerate() {
                 let (o, ext, fold) = (
                     dw,
-                    key_wheel(key, dw, OutOfRange::Extend),
-                    key_wheel(key, dw, OutOfRange::Fold),
+                    key_wheel(key, dw, OutOfRange::Extend, 1),
+                    key_wheel(key, dw, OutOfRange::Fold, 1),
                 );
                 if manual.contains(&key) {
                     assert_eq!(ext, fold, "key {key} drawbar {d}");
@@ -596,7 +599,7 @@ mod tests {
                 }
                 // Fold: the same wheel as the key's octave inside the manual.
                 let inside = fold_pitch(key as i32, KEY_BASE as i32, KEY_BASE as i32 + 60) as u8;
-                assert_eq!(fold, key_wheel(inside, o, OutOfRange::Extend));
+                assert_eq!(fold, key_wheel(inside, o, OutOfRange::Extend, 1));
                 // Extend: the 8' is the key's own pitch, every drawbar is in
                 // the pitch class it asks for.
                 assert_eq!((wheel_midi(ext) - key as i32 - o).rem_euclid(12), 0);
@@ -606,9 +609,9 @@ mod tests {
             }
         }
         // Below the manual the 16' goes on down: B1's is B0.
-        assert_eq!(wheel_midi(key_wheel(35, -12, OutOfRange::Extend)), 23);
+        assert_eq!(wheel_midi(key_wheel(35, -12, OutOfRange::Extend, 1)), 23);
         // Above the generator the 1' folds down to the key's own octave.
-        assert_eq!(wheel_midi(key_wheel(127, 36, OutOfRange::Extend)), 127);
+        assert_eq!(wheel_midi(key_wheel(127, 36, OutOfRange::Extend, 1)), 127);
     }
 
     #[test]
@@ -633,5 +636,31 @@ mod tests {
         }
         // The third harmonic is higher than the second.
         assert!(wheel_freq(perc_wheel(60, true)) > wheel_freq(perc_wheel(60, false)));
+    }
+
+    #[test]
+    fn lowest_wheel_13_moves_only_the_16ft_of_the_lowest_twelve_keys() {
+        for key in KEY_BASE..KEY_BASE + KEY_COUNT as u8 {
+            for o in DRAWBAR_OFFSET {
+                let whole = key_wheel(key, o, OutOfRange::Extend, 1);
+                let want = if whole < 12 { whole + 12 } else { whole };
+                assert_eq!(key_wheel(key, o, OutOfRange::Extend, 13), want);
+                let n = fold_octaves(key, o, OutOfRange::Extend, 13);
+                assert_eq!(n == 1 && o == -12, whole < 12, "key {key} offset {o}");
+            }
+        }
+        // Every key and rule stays inside the generator and keeps its pitch class.
+        for key in 0..=127u8 {
+            for lowest in 1..=13 {
+                for o in DRAWBAR_OFFSET {
+                    let m = wheel_midi(key_wheel(key, o, OutOfRange::Extend, lowest));
+                    assert_eq!((m - key as i32 - o).rem_euclid(12), 0);
+                    // Below the manual the 16' goes on down from the bottom key's.
+                    if key < KEY_BASE && lowest == 13 && o == -12 {
+                        assert_eq!(m, key as i32);
+                    }
+                }
+            }
+        }
     }
 }

@@ -1067,7 +1067,8 @@ fn a_model_load_sets_its_parameter_defaults_and_asks_for_a_rescan() {
             "Korg CX-3 Mellow",
             "Korg CX-3",
             "Roland VTW",
-            "Nord C2D"
+            "Nord C2D",
+            "Nord Organ 3"
         ]
     );
     assert_eq!(unsafe { params_count(h.p) }, PARAM_COUNT as u32);

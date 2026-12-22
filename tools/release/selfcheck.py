@@ -370,16 +370,17 @@ def check_model_manifest(dist, manifest, conf_path, bad):
                             if n.startswith('/') or '..' in parts or '\\' in n or any(s.startswith('.') for s in parts):
                                 bad(f'manifest.library: unsafe entry {n!r}')
                                 continue
-                            if len(parts) < 3 or parts[0] != 'Voicings' or not parts[1].endswith('.ovoicing'):
-                                bad(f'manifest.library: {n!r} is not under Voicings/<Name>.ovoicing/')
+                            if len(parts) < 4 or parts[:2] != ['Items', 'org.oscairn.organ.voicing'] or not parts[2].endswith('.ovoicing'):
+                                bad(f'manifest.library: {n!r} is not under Items/org.oscairn.organ.voicing/<Name>.ovoicing/')
                                 continue
-                            items.add(f'{parts[0]}/{parts[1]}')
+                            items.add(f'{parts[0]}/{parts[1]}/{parts[2]}')
                         if not items:
                             bad('manifest.library: holds no voicing items')
                         for folder in sorted(items):
                             doc_name = f'{folder}/voicing.json'
-                            if doc_name not in names:
-                                bad(f'manifest.library: {folder} has no voicing.json')
+                            json_docs = [n for n in names if n.startswith(f'{folder}/') and n.endswith('.json')]
+                            if json_docs != [doc_name]:
+                                bad(f'manifest.library: {folder} must hold exactly one JSON document ({doc_name}), found {json_docs}')
                                 continue
                             try:
                                 doc = json.loads(z.read(doc_name))

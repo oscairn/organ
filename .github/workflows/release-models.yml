@@ -5,16 +5,18 @@ on:
     tags:
       - 'setbfree-v*'
       - 'hammond-v*'
+      - 'korg-v*'
       - 'roland-v*'
       - 'nord-v*'
   workflow_dispatch:
     inputs:
       model:
-        description: 'Model package to build (setbfree, hammond, roland, nord)'
+        description: 'Model package to build (setbfree, hammond, korg, roland, nord)'
         type: choice
         options:
           - setbfree
           - hammond
+          - korg
           - roland
           - nord
         default: hammond
@@ -53,6 +55,7 @@ jobs:
             case "$TAG" in
               setbfree-v*) MODEL=setbfree ;;
               hammond-v*)  MODEL=hammond ;;
+              korg-v*)     MODEL=korg ;;
               roland-v*)   MODEL=roland ;;
               nord-v*)     MODEL=nord ;;
               *) echo "Unsupported model tag: $TAG" >&2; exit 1 ;;

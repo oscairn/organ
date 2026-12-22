@@ -305,7 +305,7 @@ under `tools/release/models/`:
 - `org.oscairn.organ.roland` (`roland-vX.Y.Z`, from `Models/roland/`)
 
 Each model package declares a soft `modelsFor` link to `org.oscairn.organ`
-(never a hard dependency) and ships a deterministic zip of `Voicings/<Name>.ovoicing/`
+(never a hard dependency) and ships a deterministic zip of `Items/org.oscairn.organ.voicing/<Name>.ovoicing/`
 folders. Publish `org.oscairn.organ` before importing any model package so the
 packages repository already knows the `org.oscairn.organ.voicing` type.
 

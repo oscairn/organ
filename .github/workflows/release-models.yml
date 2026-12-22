@@ -6,15 +6,17 @@ on:
       - 'setbfree-v*'
       - 'hammond-v*'
       - 'roland-v*'
+      - 'nord-v*'
   workflow_dispatch:
     inputs:
       model:
-        description: 'Model package to build (setbfree, hammond, roland)'
+        description: 'Model package to build (setbfree, hammond, roland, nord)'
         type: choice
         options:
           - setbfree
           - hammond
           - roland
+          - nord
         default: hammond
       version:
         description: 'Release version for workflow_dispatch (X.Y.Z)'
@@ -52,6 +54,7 @@ jobs:
               setbfree-v*) MODEL=setbfree ;;
               hammond-v*)  MODEL=hammond ;;
               roland-v*)   MODEL=roland ;;
+              nord-v*)     MODEL=nord ;;
               *) echo "Unsupported model tag: $TAG" >&2; exit 1 ;;
             esac
           else

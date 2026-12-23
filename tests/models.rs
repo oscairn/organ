@@ -7,7 +7,9 @@ use std::path::Path;
 
 use oscairn_organ::dsp::Engine;
 use oscairn_organ::model::{self, Model, FIELDS};
-use oscairn_organ::params::{Params, OUT_OF_RANGE, PERC_CANCEL, PERC_DROP, ROBBING_DEPTH};
+use oscairn_organ::params::{
+    Params, KEY_CLICK, OUT_OF_RANGE, PERC_CANCEL, PERC_DROP, ROBBING_DEPTH,
+};
 use oscairn_organ::voicing::{Voicing, Wave};
 use oscairn_organ::wheels::{fold_octaves, key_wheel, OutOfRange, DRAWBAR_OFFSET};
 use serde_json::Value;
@@ -73,6 +75,7 @@ fn path_of(name: &str) -> std::path::PathBuf {
         "korg-cx3-mellow.json" => ("Models/korg", "Korg CX-3 Mellow"),
         "roland-vtw.json" => ("Models/roland", "Roland VTW"),
         "nord-c2d.json" => ("Models/nord", "Nord C2D"),
+        "nord-organ3.json" => ("Models/nord", "Nord Organ 3"),
         "setbfree.json" => ("Voicings", "setBfree"),
         _ => panic!("{name}"),
     };
@@ -116,6 +119,7 @@ fn every_shipped_model_reads_and_validates_against_the_schema() {
             "Korg CX-3 Mellow.ovoicing",
             "Korg CX-3.ovoicing",
             "Nord C2D.ovoicing",
+            "Nord Organ 3.ovoicing",
             "Roland VTW.ovoicing",
             "setBfree.ovoicing"
         ]
@@ -282,6 +286,10 @@ fn the_schema_and_the_reader_refuse_the_same_bad_files() {
         ("foldback_db_per_octave", (-12.5).into()),
         ("foldback_db_per_octave", 0.5.into()),
         ("foldback_db_per_octave", "-3".into()),
+        ("lowest_wheel", 0.into()),
+        ("lowest_wheel", 14.into()),
+        ("lowest_wheel", 1.5.into()),
+        ("lowest_wheel", "13".into()),
         ("unknown_field", 1.into()),
     ];
     for (key, value) in cases {
@@ -458,7 +466,7 @@ fn the_cx3_models_hold_their_documented_numbers() {
         let taps: Vec<f32> = (0..61usize)
             .flat_map(|k| DRAWBAR_OFFSET.iter().map(move |&o| (k, o)))
             .map(|(k, o)| {
-                let w = key_wheel(36 + k as u8, o, OutOfRange::Extend);
+                let w = key_wheel(36 + k as u8, o, OutOfRange::Extend, 1);
                 v.key_taper[k] * v.wheel_level[w]
             })
             .collect();
@@ -562,6 +570,86 @@ fn the_c2d_model_holds_its_cited_numbers() {
     assert_eq!(v.robbing_depth_db, d.robbing_depth_db);
     assert_eq!(v.compartment_crosstalk, d.compartment_crosstalk);
     assert_eq!(v.foldback_db_per_octave, d.foldback_db_per_octave);
+    assert_eq!(v.lowest_wheel, 13);
+}
+
+/// The Organ 3 is the C2D but for wheel 17, which plays the 18-24 cycle.
+#[test]
+fn the_organ_3_model_is_the_c2d_but_for_wheel_17() {
+    let c2d = load("nord-c2d.json").voicing;
+    let v = load("nord-organ3.json").voicing;
+    assert_eq!(v.drawbar_law, c2d.drawbar_law);
+    assert_eq!(v.wheel_level, c2d.wheel_level);
+    assert_eq!(v.key_taper, c2d.key_taper);
+    assert_eq!(v.perc_cancel_1ft, c2d.perc_cancel_1ft);
+    assert_eq!(
+        v.perc_normal_drawbar_drop_db,
+        c2d.perc_normal_drawbar_drop_db
+    );
+    assert_eq!(v.lowest_wheel, 13);
+    let cycle = |v: &Voicing, w: usize| match &v.wave[w - 1] {
+        Wave::Cycle(c) => c.clone(),
+        Wave::Sine => panic!("wheel {w} has no cycle"),
+    };
+    for w in 1..=91 {
+        let from = if w == 17 { 18 } else { w };
+        assert_eq!(cycle(&v, w), cycle(&c2d, from), "wheel {w}");
+    }
+    assert_ne!(cycle(&v, 17), cycle(&c2d, 17));
+}
+
+/// `lowest_wheel` reaches the sound, at `activate` and when a voicing is taken
+/// while a key is held: C2's 16' sounds wheel 13, an octave above wheel 1.
+#[test]
+fn lowest_wheel_folds_the_16ft_of_the_bottom_key() {
+    use oscairn_organ::wheels::wheel_freq;
+    let level = |x: &[f32], wheel: usize| {
+        let w = std::f64::consts::TAU * wheel_freq(wheel) / 48000.0;
+        let (mut re, mut im) = (0.0, 0.0);
+        for (i, &s) in x.iter().enumerate() {
+            re += s as f64 * (w * i as f64).cos();
+            im += s as f64 * (w * i as f64).sin();
+        }
+        2.0 * re.hypot(im) / x.len() as f64
+    };
+    let whole = Voicing::default();
+    let folded = Voicing {
+        lowest_wheel: 13,
+        ..Default::default()
+    };
+    let p = Params::new();
+    for d in 0..9 {
+        p.set(d, if d == 0 { 8 } else { 0 });
+    }
+    p.set(KEY_CLICK, 0);
+    for (from, to, wheel) in [
+        (&whole, None, 0),
+        (&folded, None, 12),
+        (&whole, Some(&folded), 12),
+        (&folded, Some(&whole), 0),
+    ] {
+        let mut e = Box::new(Engine::new());
+        e.activate(48000.0, from);
+        e.note_on(36, 1.0, 0);
+        let (mut l, mut r) = ([0.0f32; 128], [0.0f32; 128]);
+        e.render(&p, &mut l, &mut r);
+        if let Some(to) = to {
+            let mut prepared = Box::new(Engine::new());
+            prepared.activate(48000.0, to);
+            e.take_voicing(&mut prepared);
+        }
+        let mut out = Vec::new();
+        for _ in 0..400 {
+            e.render(&p, &mut l, &mut r);
+            out.extend_from_slice(&l);
+        }
+        let (on, off) = (level(&out[3200..], wheel), level(&out[3200..], 12 - wheel));
+        assert!(
+            on > 0.001 && off < on * 0.01,
+            "wheel {}: {on} {off}",
+            wheel + 1
+        );
+    }
 }
 
 /// The text in a shipped voicing file's `id`, `name` and `notes` that must not
@@ -777,11 +865,13 @@ fn the_foldback_attenuates_the_folded_tap_and_leaves_the_unfolded_one() {
             FOLDED_KEY,
             DRAWBAR_OFFSET[FOLDED_DRAWBAR],
             OutOfRange::Extend,
+            1,
         ),
         fold_octaves(
             FOLDED_KEY,
             DRAWBAR_OFFSET[UNFOLDED_DRAWBAR],
             OutOfRange::Extend,
+            1,
         ),
     );
     assert_eq!(

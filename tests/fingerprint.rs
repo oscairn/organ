@@ -82,10 +82,12 @@ fn default_sound_fingerprint() {
     // sin, which fills the tables), so it has its own checksum. Linux and
     // macOS match main's render on macOS; the Windows value is recorded from
     // CI's output, not compared with main on Windows.
+    // Re-recorded when key-click decay was shortened to 4 ms, band-limited
+    // (800 Hz HPF + 4.5 kHz LPF), and key-off click attenuated by 0.27x.
     let want = if cfg!(target_os = "windows") {
         10939661247669236853
     } else {
-        13354805184748844473
+        12854615765492519757
     };
     assert_eq!(checksum(&all), want);
 }
@@ -108,7 +110,7 @@ fn robbing_depth_0_renders_what_the_base_rendered() {
     let base = if cfg!(target_os = "windows") {
         2165198172086094057
     } else {
-        172901788541195481
+        7639393909508664281
     };
     assert_eq!(checksum(&all), base);
 }
@@ -134,7 +136,7 @@ fn drop_0_and_cancel_on_render_what_the_base_rendered() {
     let base = if cfg!(target_os = "windows") {
         13352364333556281797
     } else {
-        2881486935176803217
+        17213343666772224953
     };
     assert_eq!(checksum(&all), base);
 }

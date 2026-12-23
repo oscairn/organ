@@ -233,8 +233,17 @@ const SILENCE: f32 = 1e-6;
 /// constant; this is a placeholder short release.
 pub(crate) const RELEASE_S: f64 = 0.03;
 
-/// Key-click decay time constant, in seconds. TODO(historical).
-const CLICK_S: f64 = 0.02;
+/// Key-click decay time constant, in seconds (~4 ms authentic Hammond contact-bounce duration).
+const CLICK_S: f64 = 0.004;
+
+/// Key-off click amplitude relative to key-on (~-11.4 dB). Real B-3 key-off
+/// contact break carries far less energy than key-on closure.
+const CLICK_OFF_SCALE: f32 = 0.27;
+
+/// Key-click 1-pole band-pass corner frequencies, in Hz. Band-limiting turns
+/// full-bandwidth white-noise hiss into a crisp electrical/woody contact tick.
+const CLICK_HPF_HZ: f64 = 800.0;
+const CLICK_LPF_HZ: f64 = 4500.0;
 
 /// Percussion decay time constants, in seconds.
 ///
@@ -758,6 +767,11 @@ pub struct Engine {
     /// The click decay over 0..3 samples, and over four.
     click_pow: [f32; 4],
     click_coef4: f32,
+    /// Key-click 1-pole band-pass coefficients and states (~800 Hz HPF + ~4.5 kHz LPF).
+    click_hpf_a: f32,
+    click_lpf_a: f32,
+    click_lpf: f32,
+    click_hpf: f32,
     sample_rate: f64,
     /// The drawbar law in use: the gain at drawbar position 0..8 relative to
     /// position 8 (`Voicing::drawbar_law`). Read by `Derived::new` in the
@@ -853,6 +867,10 @@ impl Engine {
             rng: RNG_SEED,
             click_pow: [1.0; 4],
             click_coef4: 1.0,
+            click_hpf_a: 0.0,
+            click_lpf_a: 1.0,
+            click_lpf: 0.0,
+            click_hpf: 0.0,
             noise_click: 1.0,
             sample_click: 0.0,
             click_data: Vec::new(),
@@ -982,6 +1000,10 @@ impl Engine {
             self.click_pow[l] = self.click_coef.powi(l as i32);
         }
         self.click_coef4 = self.click_coef.powi(4);
+        self.click_hpf_a =
+            (1.0 - (-2.0 * std::f64::consts::PI * CLICK_HPF_HZ / sample_rate).exp()) as f32;
+        self.click_lpf_a =
+            (1.0 - (-2.0 * std::f64::consts::PI * CLICK_LPF_HZ / sample_rate).exp()) as f32;
         self.perc_coef[0] = (-1.0f64 / (PERC_FAST_S * sample_rate)).exp() as f32;
         self.perc_coef[1] = (-1.0f64 / (PERC_SLOW_S * sample_rate)).exp() as f32;
         self.reset();
@@ -1202,6 +1224,8 @@ impl Engine {
         self.generator = Generator::Tonewheel;
         self.gains_dirty = true;
         self.click_amp = 0.0;
+        self.click_lpf = 0.0;
+        self.click_hpf = 0.0;
         self.click_voice = [ClickVoice {
             start: 0,
             len: 0,
@@ -1362,7 +1386,7 @@ impl Engine {
                         0.0
                     };
                     if self.release[k] > 0.0 && click > 0.0 {
-                        self.add_click(click);
+                        self.add_click(click * CLICK_OFF_SCALE);
                         self.start_sampled(k, 1, click);
                     }
                     if self.sustain {
@@ -1512,12 +1536,26 @@ impl Engine {
                 c[l] *= self.click_coef4;
             }
         }
-        for (m, v) in out.iter_mut().zip(burst.as_flattened()) {
-            *m += v;
+        let mut lp = self.click_lpf;
+        let mut hp = self.click_hpf;
+        let a_lp = self.click_lpf_a;
+        let a_hp = self.click_hpf_a;
+        for (m, &v) in out.iter_mut().zip(burst.as_flattened()) {
+            lp += a_lp * (v - lp);
+            hp += a_hp * (lp - hp);
+            *m += lp - hp;
         }
         self.rng = r;
         let next = self.click_amp * self.click_coef.powi(n as i32);
-        self.click_amp = if next < SILENCE { 0.0 } else { next };
+        if next < SILENCE {
+            self.click_amp = 0.0;
+            self.click_lpf = 0.0;
+            self.click_hpf = 0.0;
+        } else {
+            self.click_amp = next;
+            self.click_lpf = lp;
+            self.click_hpf = hp;
+        }
     }
 
     /// A new key click at `gain` (from `click_gain`): its power adds to the
@@ -1565,6 +1603,8 @@ impl Engine {
         self.gain_perc_end.fill(0.0);
         self.perc_gain_active = false;
         self.click_amp = 0.0;
+        self.click_lpf = 0.0;
+        self.click_hpf = 0.0;
         self.sampled_active = false;
         self.click_voice = [ClickVoice {
             start: 0,
@@ -3234,6 +3274,55 @@ mod tests {
         e.note_off(60, 0);
         let next = render(&mut e, &p, 8);
         assert!(next.iter().any(|&x| x.abs() > 1e-4));
+    }
+
+    #[test]
+    fn key_off_click_is_attenuated_and_decays_quickly() {
+        // Isolate the pure key-on and key-off clicks by subtracting a click-off render.
+        let run = |click_level: u32| -> (Vec<f32>, Vec<f32>) {
+            let mut e = engine();
+            let p = only_drawbar(2);
+            p.set(KEY_CLICK, click_level);
+            e.note_on(60, 1.0, 0);
+            let on_seg = render(&mut e, &p, 4800); // 100 ms
+            e.note_off(60, 0);
+            let off_seg = render(&mut e, &p, 4800); // 100 ms
+            (on_seg, off_seg)
+        };
+        let (on_with, off_with) = run(6);
+        let (on_no, off_no) = run(0);
+        let on_click: Vec<f32> = on_with
+            .iter()
+            .zip(&on_no)
+            .map(|(a, b)| (a - b).abs())
+            .collect();
+        let off_click: Vec<f32> = off_with
+            .iter()
+            .zip(&off_no)
+            .map(|(a, b)| (a - b).abs())
+            .collect();
+
+        let on_peak = on_click[..240].iter().copied().fold(0.0f32, f32::max);
+        let off_peak = off_click[..240].iter().copied().fold(0.0f32, f32::max);
+        assert!(on_peak > 1e-3, "key-on click missing: {on_peak}");
+        assert!(off_peak > 1e-4, "key-off click missing: {off_peak}");
+        assert!(
+            off_peak < 0.4 * on_peak,
+            "key-off click not attenuated enough: off={off_peak} vs on={on_peak} ({:.1} dB)",
+            20.0 * (off_peak / on_peak).log10()
+        );
+
+        // After 25 ms (1200 samples at 48 kHz), both clicks should be decayed by >40 dB.
+        let on_tail = on_click[1200..].iter().copied().fold(0.0f32, f32::max);
+        let off_tail = off_click[1200..].iter().copied().fold(0.0f32, f32::max);
+        assert!(
+            on_tail < 0.01 * on_peak,
+            "key-on click did not decay within 25 ms: tail={on_tail} vs peak={on_peak}"
+        );
+        assert!(
+            off_tail < 0.01 * off_peak,
+            "key-off click did not decay within 25 ms: tail={off_tail} vs peak={off_peak}"
+        );
     }
 
     /// One second of a held C4 with only the 8' drawbar out: one steady sine.

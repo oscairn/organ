@@ -63,10 +63,12 @@ fn render_manual(voicing: &Voicing) -> u64 {
 /// Windows renders differently in the last bits (its runtime's sin fills the
 /// tables, see `tests/fingerprint.rs`), so it has its own value, recorded
 /// from CI's output.
+/// Re-recorded when key-click decay was shortened to 4 ms, band-limited
+/// (800 Hz HPF + 4.5 kHz LPF), and key-off click attenuated by 0.27x.
 const WANT: u64 = if cfg!(target_os = "windows") {
-    5816974732581308045
+    8972929939110162061
 } else {
-    9676458179771009785
+    17705754539623122637
 };
 
 #[test]

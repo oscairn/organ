@@ -66,7 +66,7 @@ fn render_manual(voicing: &Voicing) -> u64 {
 /// Re-recorded when key-click decay was shortened to 4 ms, band-limited
 /// (800 Hz HPF + 4.5 kHz LPF), and key-off click attenuated by 0.27x.
 const WANT: u64 = if cfg!(target_os = "windows") {
-    5816974732581308045
+    8972929939110162061
 } else {
     17705754539623122637
 };

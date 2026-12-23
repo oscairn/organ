@@ -13,6 +13,7 @@ state check (`oscairn-plugin-check --state-from`) can use the same files.
 - `0.1.2`: deterministic key-click RNG reset and layouts (identical state format `ORG1` version 8).
 - `0.2.3`: voicings as library items (state format `ORG1` version 9: 25 parameters + voicing model id and hash).
 - `0.2.4`: voicing type folder migrated to `Items/org.oscairn.organ.voicing` (identical state format `ORG1` version 9).
+- `0.2.5`: B-3 scanner line-box depths and Nord Organ 3 voicing (identical state format `ORG1` version 9).
 
 ## The files
 

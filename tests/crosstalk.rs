@@ -33,7 +33,7 @@ fn pair_level(rate: f64, voicing: &Voicing) -> f64 {
     // 24 + 32); its compartment partner is setBfree's wheel 81
     // (src/tonegen.c:181-191), four octaves up. Middle C's wheel (37) has no
     // partner.
-    let own = key_wheel(56, 0, OutOfRange::Extend);
+    let own = key_wheel(56, 0, OutOfRange::Extend, 1);
     assert_eq!(own, 32);
     assert_ne!(WHEEL_PAIR[own], 0, "wheel {own} has no pair");
     let partner = WHEEL_PAIR[own] as usize - 1;

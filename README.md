@@ -118,9 +118,10 @@ The architecture is real; the historical numbers behind it are not all in.
   per-wheel leakage and the per-key taper as data tables, uniform in the
   built-in model; the shipped B-3 and C-3 files set a key taper, the
   Korg CX-3 files set a wheel level, a key taper and a drawbar law, the
-  Roland VTW file sets a wheel level and a drawbar law, the Nord C2D file
-  sets a wheel level, a key taper, a drawbar law and the wheel cycles, and the
-  file format also carries `drawbar_law` and `foldback_db_per_octave`
+  Roland VTW file sets a wheel level and a drawbar law, the Nord C2D and
+  Organ 3 files set a wheel level, a key taper, a drawbar law, the wheel cycles
+  and the lowest wheel, and the file format also carries `drawbar_law`,
+  `foldback_db_per_octave` and `lowest_wheel`
   (docs/models.md). They are the replaceable voicing model.
 - **Not done:** the rotary speaker is a separate effect, `org.oscairn.rotary`,
   in the [oscairn/effects](https://github.com/oscairn/effects) repository, not

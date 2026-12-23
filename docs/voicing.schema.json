@@ -81,7 +81,8 @@
     "perc_normal_drawbar_drop_db": { "description": "The Percussion Drawbar Drop parameter's default, dB.", "type": "number", "minimum": -6, "maximum": 0 },
     "robbing_depth_db": { "description": "The Robbing Depth parameter's default, dB; 0 is none.", "type": "number", "minimum": -12, "maximum": 0 },
     "drawbar_law": { "description": "The gain at drawbar position 0 to 8 relative to position 8: 9 numbers, 0 to 1, the first 0, the last 1, never decreasing.", "type": "array", "minItems": 9, "maxItems": 9, "items": { "type": "number", "minimum": 0, "maximum": 1 } },
-    "foldback_db_per_octave": { "description": "The attenuation of the generator's ladder fold, in dB per octave folded; 0 is none. The Out of Range parameter's Fold is not attenuated.", "type": "number", "minimum": -12, "maximum": 0 }
+    "foldback_db_per_octave": { "description": "The attenuation of the generator's ladder fold, in dB per octave folded; 0 is none. The Out of Range parameter's Fold is not attenuated.", "type": "number", "minimum": -12, "maximum": 0 },
+    "lowest_wheel": { "description": "The lowest wheel the drawbars play; a tap below it folds up an octave. 1 is the whole generator, 13 repeats wheels 13-24 for the 16' bar on the lowest twelve keys.", "type": "integer", "minimum": 1, "maximum": 13 }
   },
   "$defs": {
     "combo": {

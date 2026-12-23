@@ -663,6 +663,9 @@ pub struct Engine {
     /// The voicing's attenuation of the ladder fold, in dB per octave
     /// (`Voicing::foldback_db_per_octave`); `build_fold_gain` reads it.
     foldback_db_per_octave: f32,
+    /// The lowest wheel the drawbars play (`Voicing::lowest_wheel`);
+    /// `build_taps` and `build_fold_gain` read it.
+    lowest_wheel: u8,
     /// The wheel each key's drawbar taps.
     tap: [[usize; TAPS]; KEYS],
     held: KeySet,
@@ -789,6 +792,7 @@ impl Engine {
             gain_drawbars: [0.0; TAPS],
             fold_gain: [[1.0; TAPS]; KEYS],
             foldback_db_per_octave: 0.0,
+            lowest_wheel: 1,
             tap: [[0; TAPS]; KEYS],
             held: 0,
             sustain: false,
@@ -860,6 +864,7 @@ impl Engine {
         self.compartment_crosstalk = voicing.compartment_crosstalk;
         self.drawbar_law = voicing.drawbar_law;
         self.foldback_db_per_octave = voicing.foldback_db_per_octave;
+        self.lowest_wheel = voicing.lowest_wheel;
         self.resample_clicks(voicing);
         self.any_leakage = voicing.leakage.iter().any(|&l| l != 0.0);
         self.leak.fill(0.0);
@@ -1073,7 +1078,8 @@ impl Engine {
         self.compartment_crosstalk = other.compartment_crosstalk;
         self.drawbar_law = other.drawbar_law;
         self.foldback_db_per_octave = other.foldback_db_per_octave;
-        self.build_fold_gain();
+        self.lowest_wheel = other.lowest_wheel;
+        self.build_taps();
         swap(&mut self.click_data, &mut other.click_data);
         swap(&mut self.click_clip, &mut other.click_clip);
         for v in self.click_voice.iter_mut() {
@@ -1424,11 +1430,11 @@ impl Engine {
         for k in 0..KEYS {
             let key = KEY_LOW + k as u8;
             for (d, &offset) in DRAWBAR_OFFSET.iter().enumerate() {
-                self.tap[k][d] = key_wheel(key, offset, mode);
+                self.tap[k][d] = key_wheel(key, offset, mode, self.lowest_wheel);
             }
             self.perc_tap[k] = [
-                key_wheel(key, PERC_SECOND_OFFSET, mode),
-                key_wheel(key, PERC_THIRD_OFFSET, mode),
+                key_wheel(key, PERC_SECOND_OFFSET, mode, self.lowest_wheel),
+                key_wheel(key, PERC_THIRD_OFFSET, mode, self.lowest_wheel),
             ];
             self.perc_inc[k][0] = self.wheel_inc[self.perc_tap[k][0]];
             self.perc_inc[k][1] = self.wheel_inc[self.perc_tap[k][1]];
@@ -1458,7 +1464,7 @@ impl Engine {
         for (k, fold) in self.fold_gain.iter_mut().enumerate() {
             let key = KEY_LOW + k as u8;
             for (d, &offset) in DRAWBAR_OFFSET.iter().enumerate() {
-                let octaves = fold_octaves(key, offset, mode) as usize;
+                let octaves = fold_octaves(key, offset, mode, self.lowest_wheel) as usize;
                 fold[d] = by_octave[octaves.min(MAX_FOLD_OCTAVES)];
             }
         }

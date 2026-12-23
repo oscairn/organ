@@ -354,6 +354,10 @@ pub struct Voicing<'a> {
     /// Fold (a key outside the manual playing the nearest octave inside,
     /// `OutOfRange::Fold`) is a different thing and is not attenuated.
     pub foldback_db_per_octave: f32,
+    /// The lowest wheel the drawbars play, 1 to 13: a tap below it folds up an
+    /// octave. 1 is the whole generator; 13 repeats wheels 13-24 for the 16'
+    /// bar on the manual's lowest twelve keys.
+    pub lowest_wheel: u8,
 }
 
 impl<'a> Default for Voicing<'a> {
@@ -377,6 +381,7 @@ impl<'a> Default for Voicing<'a> {
             robbing_depth_db: -9.0,
             drawbar_law: DRAWBAR_LAW_LINEAR,
             foldback_db_per_octave: 0.0,
+            lowest_wheel: 1,
         }
     }
 }

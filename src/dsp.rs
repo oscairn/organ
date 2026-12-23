@@ -254,15 +254,23 @@ const PERC_NORMAL: f32 = 0.6;
 /// figure, the service manual's exact value is not reproduced here.
 const SCANNER_HZ: f64 = 6.9;
 
-/// Scanner delay line size, in samples. The maximum swept delay must stay
-/// below this.
-pub(crate) const DELAY_SIZE: usize = 256;
-/// Scanner delay at the centre of the sweep, in samples.
-const DELAY_BASE: f32 = 2.0;
-/// Scanner sweep depth for V1, V2, V3, in samples.
-///
-/// TODO(historical): the scanner's sweep depths; placeholders.
-const VIB_DEPTH: [f32; 3] = [1.0, 2.0, 4.0];
+/// Scanner delay line size, in samples. The longest scanner delay (18 line
+/// sections, 0.805 ms, plus `DELAY_BASE`) stays below this up to 600 kHz.
+pub(crate) const DELAY_SIZE: usize = 512;
+/// Delay of the line's input tap, in samples, so the delay is always positive.
+const DELAY_BASE: f32 = 1.0;
+/// Delay of one section of the B-3's line box, in seconds: `sqrt(L C)` with
+/// L = 500 mH and C = 0.004 uF (Werner, Dunkel and Germain, "A Computational
+/// Model of the Hammond Organ Vibrato/Chorus using Wave Digital Filters",
+/// DAFx-16, 2016, Table 1).
+const LINE_SECTION_S: f64 = 44.721_36e-6;
+/// The line sections before each of the scanner's nine terminals, for V1/C1,
+/// V2/C2 and V3/C3 (the same paper, Table 2, counted from the line's input).
+const SCANNER_TAPS: [[u8; 9]; 3] = [
+    [0, 1, 2, 3, 4, 5, 6, 7, 8],
+    [0, 1, 2, 4, 6, 8, 10, 11, 12],
+    [0, 1, 3, 6, 9, 12, 15, 17, 18],
+];
 /// Dry/wet mix for C1, C2, C3.
 ///
 /// TODO(historical): the chorus mixes; placeholders.
@@ -300,6 +308,25 @@ fn db_to_gain(db: f32) -> f32 {
     10f32.powf(db / 20.0)
 }
 
+/// The delay in samples at each of the scanner's 16 positions for depth
+/// `depth` (0-2), and the first again. One turn goes up the nine terminals
+/// and back down (the same paper, Fig. 1).
+fn scanner_delays(depth: usize, sample_rate: f64) -> [f32; 17] {
+    std::array::from_fn(|i| {
+        let sections = SCANNER_TAPS[depth][if i > 8 { 16 - i } else { i }];
+        DELAY_BASE + (sections as f64 * LINE_SECTION_S * sample_rate) as f32
+    })
+}
+
+/// The scanner's delay in samples at `phase` (2^32 is one turn), linear
+/// between two positions.
+#[inline]
+fn scanner_delay(delays: &[f32; 17], phase: u32) -> f32 {
+    let i = (phase >> 28) as usize;
+    let frac = (phase & 0x0fff_ffff) as f32 / (1u32 << 28) as f32;
+    delays[i] + frac * (delays[i + 1] - delays[i])
+}
+
 /// The render-time view of the parameters: the per-drawbar tap gains, the
 /// output volume, the scanner mode, and the percussion decay, harmonic and
 /// source.
@@ -309,7 +336,8 @@ fn db_to_gain(db: f32) -> f32 {
 struct Derived {
     gain: [f32; TAPS],
     volume: f32,
-    vib_depth: f32,
+    /// The scanner's delay at each position, `None` while it is off.
+    scanner: Option<[f32; 17]>,
     chorus_mix: f32,
     perc_coef: f32,
     perc_harmonic: usize,
@@ -328,7 +356,7 @@ struct Derived {
 }
 
 impl Derived {
-    fn new(params: &Params, perc_coef: [f32; 2], law: &[f32; 9]) -> Self {
+    fn new(params: &Params, perc_coef: [f32; 2], law: &[f32; 9], sample_rate: f64) -> Self {
         let drawbars = params.drawbars();
         let mut gain = [0.0f32; TAPS];
         for d in 0..TAPS {
@@ -361,13 +389,9 @@ impl Derived {
         // Modes 1-3 are the scanner's vibrato, 4-6 the scanner's chorus, 7 the
         // transistor generator's pitch vibrato. Mode 7 leaves the scanner dry.
         let mode = params.get(VIBRATO).min(7) as usize;
-        let vib_depth = if (1..=3).contains(&mode) {
-            VIB_DEPTH[mode - 1]
-        } else if (4..=6).contains(&mode) {
-            VIB_DEPTH[mode - 4]
-        } else {
-            0.0
-        };
+        let scanner = (1..=6)
+            .contains(&mode)
+            .then(|| scanner_delays((mode - 1) % 3, sample_rate));
         let chorus_mix = if (4..=6).contains(&mode) {
             CHORUS_MIX[mode - 4]
         } else {
@@ -380,7 +404,7 @@ impl Derived {
         Derived {
             gain,
             volume: params.volume(),
-            vib_depth,
+            scanner,
             chorus_mix,
             perc_coef: if params.get(crate::params::PERC_DECAY) == 0 {
                 perc_coef[0]
@@ -1728,7 +1752,7 @@ impl Engine {
             self.robbing_held = 0;
             return;
         }
-        let mut d = Derived::new(params, self.perc_coef, &self.drawbar_law);
+        let mut d = Derived::new(params, self.perc_coef, &self.drawbar_law, self.sample_rate);
         // A generator change resets the transistor generator's phases and
         // filter; a drawbar move rebuilds the held keys' wheel gains.
         self.sync_generator(&d);
@@ -1750,7 +1774,7 @@ impl Engine {
                 let t = self.events[self.event_head];
                 self.event_head += 1;
                 if self.apply(t, params) {
-                    d = Derived::new(params, self.perc_coef, &self.drawbar_law);
+                    d = Derived::new(params, self.perc_coef, &self.drawbar_law, self.sample_rate);
                     self.sync_drawbars(&d);
                     self.sync_voicing(params.get(crate::params::VOICING).min(1) as usize);
                     self.sync_out_of_range(d.out_of_range);
@@ -1913,17 +1937,14 @@ impl Engine {
             // Scanner: a delay line swept at the scanner rate, on the summed
             // signal once, as on the real organ.
             for (i, &m) in out.iter().enumerate() {
-                let lfo = self.table[(lfo_phase >> PHASE_SHIFT) as usize];
-                lfo_phase = lfo_phase.wrapping_add(lfo_inc);
                 self.delay[delay_pos] = m;
                 delay_quiet = if m == 0.0 {
                     delay_quiet.saturating_add(1)
                 } else {
                     0
                 };
-                let o = if d.vib_depth > 0.0 {
-                    let dly = DELAY_BASE + d.vib_depth * lfo;
-                    let read = delay_pos as f32 - dly;
+                let o = if let Some(delays) = &d.scanner {
+                    let read = delay_pos as f32 - scanner_delay(delays, lfo_phase);
                     let i0 = read.floor();
                     let frac = read - i0;
                     let i0 = i0 as isize as usize;
@@ -1938,6 +1959,7 @@ impl Engine {
                 } else {
                     m
                 };
+                lfo_phase = lfo_phase.wrapping_add(lfo_inc);
                 delay_pos = (delay_pos + 1) & (DELAY_SIZE - 1);
                 let o = o * OUT_SCALE * d.volume * rob;
                 // The gain moves toward its target per sample, never in a step
@@ -3028,27 +3050,6 @@ mod tests {
         re * re + im * im
     }
 
-    /// Estimate the delay of `wet` behind `dry`, in samples, for each window.
-    fn delay_track(dry: &[f32], wet: &[f32], win: usize, max_lag: usize) -> Vec<f32> {
-        let mut out = Vec::new();
-        let mut start = 0;
-        while start + win + max_lag < wet.len() {
-            let mut best = (f64::MIN, 0usize);
-            for lag in 0..=max_lag {
-                let mut acc = 0.0f64;
-                for i in 0..win {
-                    acc += wet[start + i] as f64 * dry[start + i + lag] as f64;
-                }
-                if acc > best.0 {
-                    best = (acc, lag);
-                }
-            }
-            out.push(best.1 as f32);
-            start += win;
-        }
-        out
-    }
-
     fn only_drawbar(d: usize) -> Params {
         let p = Params::new();
         for i in 0..9 {
@@ -3235,77 +3236,139 @@ mod tests {
         assert!(next.iter().any(|&x| x.abs() > 1e-4));
     }
 
+    /// One second of a held C4 with only the 8' drawbar out: one steady sine.
+    fn scanner_render(mode: u32, rate: f64) -> Vec<f32> {
+        let mut e = Engine::new();
+        e.activate(rate, &Voicing::default());
+        let p = only_drawbar(2);
+        p.set(KEY_CLICK, 0);
+        p.set(VIBRATO, mode);
+        e.note_on(60, 1.0, 0);
+        render(&mut e, &p, rate as usize)
+    }
+
+    /// How far `wet` lags `dry`, in seconds, every millisecond from 0.1 s on:
+    /// the phase difference of the two at `freq`, each over a 15 ms window.
+    fn lag_track(dry: &[f32], wet: &[f32], freq: f64, rate: f64) -> Vec<f64> {
+        use std::f64::consts::TAU;
+        let win = (4.0 * rate / freq).round() as usize;
+        let phase = |x: &[f32], start: usize| {
+            let (mut re, mut im) = (0.0, 0.0);
+            for (i, &v) in x[start..start + win].iter().enumerate() {
+                let hann = 0.5 - 0.5 * (TAU * i as f64 / win as f64).cos();
+                let w = TAU * freq * i as f64 / rate;
+                re += v as f64 * hann * w.cos();
+                im -= v as f64 * hann * w.sin();
+            }
+            im.atan2(re)
+        };
+        (100..)
+            .map(|ms| (ms as f64 * rate / 1000.0).round() as usize)
+            .take_while(|&start| start + win < wet.len())
+            .map(|start| (phase(dry, start) - phase(wet, start)).rem_euclid(TAU) / (TAU * freq))
+            .collect()
+    }
+
+    fn span(t: &[f64]) -> f64 {
+        t.iter().cloned().fold(f64::MIN, f64::max) - t.iter().cloned().fold(f64::MAX, f64::min)
+    }
+
+    /// The largest pitch shift of a lag track, in cents, over 4 ms steps.
+    fn peak_cents(t: &[f64]) -> f64 {
+        t.windows(5)
+            .map(|w| 1200.0 * (1.0 + (w[4] - w[0]).abs() / 0.004).log2())
+            .fold(0.0, f64::max)
+    }
+
     #[test]
-    fn scanner_rate_and_depth_show_up_in_the_rendered_audio() {
-        // Measure the delay of the wet signal behind the dry signal. It is
-        // swept at the scanner rate, and the sweep is deeper for V3 than V1.
-        let dry = {
-            let mut e = engine();
-            let p = only_drawbar(2);
-            e.note_on(60, 1.0, 0);
-            render(&mut e, &p, 48000)
-        };
-        let track = |mode: u32| {
-            let mut e = engine();
-            let p = only_drawbar(2);
-            p.set(VIBRATO, mode);
-            e.note_on(60, 1.0, 0);
-            let l = render(&mut e, &p, 48000);
-            delay_track(&dry, &l, 256, 8)
-        };
-        let v1 = track(1);
-        let v3 = track(3);
-        assert!(v1.len() > 10 && v3.len() == v1.len(), "no delay track");
-        let span = |t: &Vec<f32>| {
-            let lo = t.iter().cloned().fold(f32::MAX, f32::min);
-            let hi = t.iter().cloned().fold(f32::MIN, f32::max);
-            hi - lo
-        };
-        assert!(span(&v1) > 0.0, "V1 does not sweep");
-        // The measured lag is quantised to whole samples, so compare the
-        // mean absolute deviation from the median rather than the span. The
-        // 256-sample window averages the sweep, so the quantised track only
-        // resolves the sweep's extremes; V3's extremes are outside the
-        // 0..8 lag search of this measurement, so the track saturates.
-        let dev = |t: &Vec<f32>| {
-            let mut s = t.clone();
-            s.sort_by(|a, b| a.partial_cmp(b).unwrap());
-            let med = s[s.len() / 2];
-            t.iter().map(|x| (x - med).abs()).sum::<f32>() / t.len() as f32
-        };
-        assert!(dev(&v1) > 0.0, "V1 does not sweep");
-        assert!(
-            dev(&v3) >= dev(&v1) * 0.5,
-            "V3 is not deeper than V1: {} vs {}",
-            dev(&v3),
-            dev(&v1)
-        );
-        // The sweep repeats at the scanner rate: the track at t and at
-        // t + 1/6.9 s is the same, and at t + 1/(4*6.9) s it is not.
-        let step: f64 = 48000.0 / 6.9 / 256.0;
-        let n = v1.len();
-        let shift = step.round() as usize;
-        assert!(shift > 0 && shift < n, "scanner rate out of range");
-        // The first 40 windows are the note-on transient; the sweep is only
-        // measurable once the key click has decayed.
-        let same = (40..n - shift).all(|i| (v1[i] - v1[i + shift]).abs() <= 1.0);
-        assert!(
-            same,
-            "scanner does not repeat at 6.9 Hz: {:?}",
-            &v1[..v1.len().min(40)]
-        );
-        // A quarter period is 6.8 windows, which rounds to 7; the track is
-        // quantised, so compare the mean level in the first and second half of
-        // a cycle instead of single samples.
-        let half = (step / 2.0).round() as usize;
-        assert!(half > 0 && half < n, "scanner rate out of range");
-        let mean = |t: &[f32]| t.iter().sum::<f32>() / t.len() as f32;
-        let a = mean(&v1[40..40 + half]);
-        let b = mean(&v1[40 + half..40 + 2 * half]);
-        assert!(
-            (a - b).abs() > 0.0,
-            "scanner does not move within a cycle: {a} vs {b}"
-        );
+    fn scanner_delay_stays_inside_the_line_for_the_whole_turn() {
+        // 192 and 384 kHz too: the delay is a time, so it grows with the rate.
+        for rate in [44100.0, 48000.0, 96000.0, 192000.0, 384000.0] {
+            let p = Params::new();
+            let mut spans = Vec::new();
+            for mode in 1..=6 {
+                p.set(VIBRATO, mode);
+                let d = Derived::new(&p, [0.0; 2], &[0.0; 9], rate);
+                let delays = d.scanner.expect("the scanner is on");
+                let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+                for phase in (0..=u32::MAX).step_by(1 << 14).chain([u32::MAX]) {
+                    let dly = scanner_delay(&delays, phase);
+                    lo = lo.min(dly);
+                    hi = hi.max(dly);
+                }
+                assert!(lo > 0.0, "mode {mode} at {rate}: delay {lo}");
+                // The read interpolates towards the next older sample.
+                assert!(
+                    hi + 1.0 < DELAY_SIZE as f32,
+                    "mode {mode} at {rate}: delay {hi}"
+                );
+                spans.push((hi - lo) as f64 / rate * 1e3);
+            }
+            for (got, want) in spans.iter().zip([0.358, 0.537, 0.805].iter().cycle()) {
+                assert!((got - want).abs() < 0.001, "{rate}: {got} ms, not {want}");
+            }
+        }
+    }
+
+    #[test]
+    fn vibrato_depth_is_the_line_box_and_the_audio_has_no_jumps() {
+        let freq = wheel_freq(crate::wheels::tap_wheel(60, 2));
+        for rate in [44100.0, 48000.0, 96000.0] {
+            let dry = scanner_render(0, rate);
+            let step = |x: &[f32]| {
+                x[rate as usize / 10..]
+                    .windows(2)
+                    .map(|w| (w[1] - w[0]).abs())
+                    .fold(0.0, f32::max)
+            };
+            // One, two and three sections per position at 16 positions and
+            // 6.9 turns a second: 8.5, 17 and 25.5 cents each way.
+            for (mode, ms, cents) in [(1, 0.358, 8.53), (2, 0.537, 17.0), (3, 0.805, 25.4)] {
+                let wet = scanner_render(mode, rate);
+                let lag = lag_track(&dry, &wet, freq, rate);
+                // The window rounds off the two turning points.
+                let got = span(&lag) * 1e3;
+                assert!(
+                    got > 0.88 * ms && got < 1.02 * ms,
+                    "V{mode} at {rate}: {got} ms, not {ms}"
+                );
+                let got = peak_cents(&lag);
+                assert!(
+                    (got / cents - 1.0).abs() < 0.05,
+                    "V{mode} at {rate}: {got} cents, not {cents}"
+                );
+                // The steepest step of a sine shifted by at most 1.5 % in
+                // pitch; reading past the write position steps far more.
+                assert!(
+                    step(&wet) < 1.03 * step(&dry),
+                    "V{mode} at {rate}: a jump of {} against {}",
+                    step(&wet),
+                    step(&dry)
+                );
+                // It repeats every turn (145 ms) and not every half turn.
+                let off = |n: usize| {
+                    lag.windows(n + 1)
+                        .map(|w| (w[n] - w[0]).abs())
+                        .fold(0.0, f64::max)
+                };
+                assert!(off(145) < 0.02 * off(72), "V{mode} does not run at 6.9 Hz");
+            }
+        }
+    }
+
+    #[test]
+    fn chorus_modulation_grows_from_c1_to_c3() {
+        let freq = wheel_freq(crate::wheels::tap_wheel(60, 2));
+        for rate in [44100.0, 48000.0, 96000.0] {
+            let dry = scanner_render(0, rate);
+            let spans: Vec<f64> = (4..=6)
+                .map(|mode| span(&lag_track(&dry, &scanner_render(mode, rate), freq, rate)))
+                .collect();
+            assert!(
+                spans[0] > 1e-5 && spans[0] < spans[1] && spans[1] < spans[2],
+                "at {rate}: {spans:?}"
+            );
+        }
     }
 
     #[test]

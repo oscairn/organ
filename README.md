@@ -55,8 +55,9 @@ when either drifts from the code.
   percussion follows the key's release. A
   sound picks the source: the wheel (in phase with it, the default) or a
   separate oscillator restarting at phase 0.
-- **Vibrato/chorus.** A delay line swept at the scanner rate (6.9 Hz), V1-V3
-  depths, C1-C3 = the vibrato signal mixed with the dry signal.
+- **Vibrato/chorus.** A delay line swept at the scanner rate (6.9 Hz) through
+  the B-3 line box's taps for V1-V3 (0.36, 0.54 and 0.80 ms deep), C1-C3 = the
+  vibrato signal mixed with the dry signal.
 - **Note release.** A short release instead of a hard gate, a key-off click,
   and a cutoff that stops every envelope at silence (no denormal tail).
 - **Events.** Note and parameter events are applied at their sample offset, not
@@ -112,8 +113,13 @@ The architecture is real; the historical numbers behind it are not all in.
   wheels, not checked against the B-3's exact table.
 - **TODO(historical):** percussion decay times (0.9 s fast, 3.0 s slow) and
   soft/normal levels (0.3/0.6) are placeholders, not service-manual values.
-- **TODO(historical):** the scanner rate (6.9 Hz), the V1-V3 sweep depths and
-  the C1-C3 mixes are placeholders.
+- **Real:** the V1-V3 sweep depths: the line box's 44.7 us per section
+  (500 mH, 0.004 uF) and the sections the scanner's terminals tap, from Werner,
+  Dunkel and Germain, "A Computational Model of the Hammond Organ
+  Vibrato/Chorus using Wave Digital Filters", DAFx-16, 2016, Tables 1 and 2.
+- **TODO(historical):** the scanner rate (6.9 Hz) and the C1-C3 mixes are
+  placeholders. The line box's level loss and lowpass along the line are not
+  modelled.
 - **TODO(historical):** `src/voicing.rs` holds the per-wheel level, the
   per-wheel leakage and the per-key taper as data tables, uniform in the
   built-in model; the shipped B-3 and C-3 files set a key taper, the

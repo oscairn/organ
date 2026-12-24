@@ -682,7 +682,9 @@ unsafe extern "C" fn plugin_process(
             }
             // Every event carries its sample offset; the engine applies it at
             // that offset, not at the start of the block.
-            let time = unsafe { (*header).time };
+            // An offset past the block (against the CLAP spec) is the block's
+            // last sample: left as it is, it would hold up every event after it.
+            let time = unsafe { (*header).time }.min(proc.frames_count.saturating_sub(1));
             let ty = unsafe { (*header).type_ };
             if ty == CLAP_EVENT_NOTE_ON {
                 let e = unsafe { &*(header as *const clap_event_note) };
@@ -1213,11 +1215,14 @@ static TAIL_EXT: clap_plugin_tail = clap_plugin_tail {
     get: Some(tail_get),
 };
 
-unsafe extern "C" fn tail_get(_p: *const clap_plugin) -> u32 {
-    // The release (0.41 s to the cutoff) plus the scanner delay line (512
-    // samples) must be allowed to finish after the last key is released, so
-    // the tail is nonzero for as long as a note can still be sounding.
-    (crate::dsp::RELEASE_S + crate::dsp::DELAY_SIZE as f64 / 48000.0).ceil() as u32
+unsafe extern "C" fn tail_get(p: *const clap_plugin) -> u32 {
+    // In samples. The release to its cutoff (`RELEASE_S` is its time constant,
+    // so 0.41 s), the segment it ends in, and the scanner delay line must be
+    // allowed to finish after the last key is released.
+    use crate::dsp::{DELAY_SIZE, MAX_SEG, RELEASE_S, SILENCE};
+    let rate = Instance::from_raw(p).active_rate.unwrap_or(48000.0);
+    let release = RELEASE_S * -(SILENCE as f64).ln() * rate;
+    release.ceil() as u32 + (MAX_SEG + DELAY_SIZE) as u32
 }
 
 static RENDER_EXT: clap_plugin_render = clap_plugin_render {

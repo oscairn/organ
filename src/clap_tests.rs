@@ -90,6 +90,17 @@ unsafe extern "C" fn out_push(
     true
 }
 
+/// Takes every event and keeps the keys of the NOTE_ENDs in the `Vec` at `ctx`.
+unsafe extern "C" fn out_ends(
+    list: *const clap_output_events,
+    e: *const clap_event_header,
+) -> bool {
+    if (*e).type_ == CLAP_EVENT_NOTE_END {
+        (&mut *((*list).ctx as *mut Vec<i16>)).push((*(e as *const clap_event_note)).key);
+    }
+    true
+}
+
 /// One plugin made, activated and processing, as the host does.
 struct Host {
     p: *const clap_plugin,
@@ -118,7 +129,21 @@ impl Host {
     }
 
     /// Run one `process` call of `frames` with `events`; the left channel.
-    fn block(&mut self, frames: usize, mut events: Vec<Ev>) -> Vec<f32> {
+    fn block(&mut self, frames: usize, events: Vec<Ev>) -> Vec<f32> {
+        self.block_ends(frames, events, &mut Vec::new())
+    }
+
+    /// The keys of every NOTE_END in `seconds` of audio with no input.
+    fn ends(&mut self, seconds: f64) -> Vec<i16> {
+        let mut ends = Vec::new();
+        for _ in 0..(seconds * self.sr) as usize / BLOCK {
+            self.block_ends(BLOCK, Vec::new(), &mut ends);
+        }
+        ends
+    }
+
+    /// `block`, with the key of every NOTE_END added to `ends`.
+    fn block_ends(&mut self, frames: usize, mut events: Vec<Ev>, ends: &mut Vec<i16>) -> Vec<f32> {
         let mut l = vec![0.0f32; frames];
         let mut r = vec![0.0f32; frames];
         let mut chans = [l.as_mut_ptr(), r.as_mut_ptr()];
@@ -135,8 +160,8 @@ impl Host {
             get: Some(in_get),
         };
         let outs = clap_output_events {
-            ctx: std::ptr::null_mut(),
-            try_push: Some(out_push),
+            ctx: ends as *mut Vec<i16> as *mut c_void,
+            try_push: Some(out_ends),
         };
         let proc = clap_process {
             steady_time: -1,
@@ -1657,4 +1682,58 @@ fn tonewheel_model_compat_param_is_hidden_readonly_and_preserves_legacy_states()
     v8[4..8].copy_from_slice(&8u32.to_le_bytes());
     assert!(load_state(&h, &v8));
     assert_eq!(value(&h, TONEWHEEL_MODEL), 0.0);
+}
+
+#[test]
+fn the_tail_is_in_samples_and_covers_the_whole_release() {
+    for sr in [44100.0, 48000.0, 96000.0] {
+        for vibrato in [0.0, 6.0] {
+            let mut h = Host::at(sr);
+            let tail = unsafe { tail_get(h.p) } as usize;
+            let mut events = drawbars("888888888");
+            events.push(param(VIBRATO, vibrato));
+            events.extend([36, 60, 96].map(|k| on(k, 0)));
+            h.run(0.5, events);
+            let out = h.run(1.0, [36, 60, 96].map(|k| off(k, 0)).into());
+            let last = out.iter().rposition(|&x| x != 0.0).unwrap() + 1;
+            assert!(last <= tail, "{sr} Hz: sounds {last} samples, tail {tail}");
+            // Not a loose bound either: within the scanner line and two blocks.
+            assert!(tail - last < 1024, "{sr} Hz: {last} samples, tail {tail}");
+        }
+    }
+}
+
+#[test]
+fn a_pedal_lifted_under_every_key_ends_every_note() {
+    // At most 32 NOTE_ENDs left a block; the other notes stayed held in the
+    // host for good.
+    let mut h = Host::new();
+    let inst = Instance::from_raw(h.p);
+    h.block(BLOCK, (0..128).map(|k| on(k, 0)).collect());
+    inst.engine.sustain(true, 0);
+    h.block(BLOCK, (0..128).map(|k| off(k, 0)).collect());
+    let mut ends = h.ends(1.0);
+    assert!(ends.is_empty(), "the pedal holds every note: {ends:?}");
+    inst.engine.sustain(false, 0);
+    ends = h.ends(1.0);
+    ends.sort_unstable();
+    assert_eq!(ends, (0..128).collect::<Vec<i16>>());
+}
+
+#[test]
+fn an_event_past_the_block_does_not_hold_up_the_queue() {
+    let mut h = Host::new();
+    let inst = Instance::from_raw(h.p);
+    // The second event is on time but queued behind the late one.
+    h.block(BLOCK, vec![on(60, u32::MAX), on(64, 0)]);
+    assert_eq!(inst.engine.held_count(), 2, "an event is still waiting");
+    h.block(
+        BLOCK,
+        vec![off(60, BLOCK as u32), off(64, BLOCK as u32 - 1)],
+    );
+    assert_eq!(inst.engine.held_count(), 0, "a note-off is still waiting");
+    // An empty block has no last sample; its events wait for the next one.
+    h.block(0, vec![on(67, 5)]);
+    h.block(BLOCK, Vec::new());
+    assert_eq!(inst.engine.held_count(), 1);
 }

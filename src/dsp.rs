@@ -68,7 +68,7 @@ const _: () = assert!(NW >= ALL_WHEELS && NW.is_multiple_of(16));
 const GROUP: usize = 16;
 /// Longest segment rendered with one gain ramp. A release (30 ms) drawn as
 /// straight lines over 128 samples is within 0.1% of the exponential.
-const MAX_SEG: usize = 128;
+pub(crate) const MAX_SEG: usize = 128;
 /// Points in a band-limited wheel table. The table is read with linear
 /// interpolation; 256 points keep the error of a sine below 1.2e-4.
 const TABLE_POINTS: usize = 256;
@@ -225,7 +225,7 @@ fn blep(s: f32) -> f32 {
 /// Envelope and phase values below this are set to zero instead of being
 /// multiplied again, so a resting voice costs nothing and leaves no denormal
 /// tail.
-const SILENCE: f32 = 1e-6;
+pub(crate) const SILENCE: f32 = 1e-6;
 
 /// Key release time constant, in seconds.
 ///
@@ -286,7 +286,9 @@ const SCANNER_TAPS: [[u8; 9]; 3] = [
 const CHORUS_MIX: [f32; 3] = [0.33, 0.5, 0.67];
 
 const MAX_EVENTS: usize = 256;
-const MAX_ENDED: usize = 32;
+/// One entry per key: every key can reach silence in the same block (a pedal
+/// lifted under a big chord), and each one owes the host a NOTE_END.
+const MAX_ENDED: usize = KEYS;
 
 /// setBfree's key compression table in dB by number of keys held
 /// (`initKeyCompTable`, src/tonegen.c:1885-1914): 0 dB at 0-1 keys, the
@@ -1359,7 +1361,14 @@ impl Engine {
                     } else {
                         PERC_NORMAL
                     };
-                    self.perc[k] = level * velocity as f32;
+                    // A host's NaN or negative velocity is no percussion, and
+                    // an infinite one full level: neither may enter the state.
+                    let velocity = if velocity > 0.0 {
+                        velocity.min(1.0) as f32
+                    } else {
+                        0.0
+                    };
+                    self.perc[k] = level * velocity;
                     self.perc_s[k] = 0.0;
                     self.perc_c[k] =
                         self.perc_c0[k][(params.get(crate::params::PERC_HARMONIC) != 0) as usize];
@@ -3249,6 +3258,32 @@ mod tests {
             "tail still sounding"
         );
         assert!(!e.take_ended().is_empty(), "no NOTE_END");
+    }
+
+    #[test]
+    fn a_bad_velocity_never_enters_the_percussion_state() {
+        for (velocity, want) in [
+            (f64::NAN, 0.0),
+            (f64::NEG_INFINITY, 0.0),
+            (-1.0, 0.0),
+            (f64::INFINITY, PERC_NORMAL),
+        ] {
+            for source in [0, 1] {
+                let mut e = engine();
+                let p = only_drawbar(2);
+                p.set(PERC_ENABLE, 1);
+                p.set(PERC_LEVEL, 1);
+                p.set(crate::params::PERC_SOURCE, source);
+                e.note_on(60, velocity, 0);
+                let out = render(&mut e, &p, 1);
+                assert!(out.iter().all(|x| x.is_finite()), "velocity {velocity}");
+                let perc = e.perc[60 - KEY_LOW as usize];
+                assert!(
+                    (perc - want).abs() < 1e-3,
+                    "velocity {velocity}: percussion level {perc}, want {want}"
+                );
+            }
+        }
     }
 
     #[test]

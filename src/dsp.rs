@@ -68,7 +68,7 @@ const _: () = assert!(NW >= ALL_WHEELS && NW.is_multiple_of(16));
 const GROUP: usize = 16;
 /// Longest segment rendered with one gain ramp. A release (30 ms) drawn as
 /// straight lines over 128 samples is within 0.1% of the exponential.
-const MAX_SEG: usize = 128;
+pub(crate) const MAX_SEG: usize = 128;
 /// Points in a band-limited wheel table. The table is read with linear
 /// interpolation; 256 points keep the error of a sine below 1.2e-4.
 const TABLE_POINTS: usize = 256;
@@ -225,7 +225,7 @@ fn blep(s: f32) -> f32 {
 /// Envelope and phase values below this are set to zero instead of being
 /// multiplied again, so a resting voice costs nothing and leaves no denormal
 /// tail.
-const SILENCE: f32 = 1e-6;
+pub(crate) const SILENCE: f32 = 1e-6;
 
 /// Key release time constant, in seconds.
 ///
@@ -286,7 +286,9 @@ const SCANNER_TAPS: [[u8; 9]; 3] = [
 const CHORUS_MIX: [f32; 3] = [0.33, 0.5, 0.67];
 
 const MAX_EVENTS: usize = 256;
-const MAX_ENDED: usize = 32;
+/// One entry per key: every key can reach silence in the same block (a pedal
+/// lifted under a big chord), and each one owes the host a NOTE_END.
+const MAX_ENDED: usize = KEYS;
 
 /// setBfree's key compression table in dB by number of keys held
 /// (`initKeyCompTable`, src/tonegen.c:1885-1914): 0 dB at 0-1 keys, the
@@ -609,6 +611,9 @@ pub struct Engine {
     combo_bank: [[ComboBank; MAX_BANKS]; 2],
     /// The number of banks each voicing uses.
     combo_banks: [usize; 2],
+    /// The transistor generator is the one rendering, so events keep its gain
+    /// sums. While it is not, they are stale.
+    combo_on: bool,
     /// The bank each footage reads, per voicing.
     footage_bank: [[usize; FOOTAGES]; 2],
     /// The voicing's per-footage level, before the drawbars, per voicing.
@@ -777,6 +782,9 @@ pub struct Engine {
     /// position 8 (`Voicing::drawbar_law`). Read by `Derived::new` in the
     /// render path, so it is a plain array, never a `Vec`.
     drawbar_law: [f32; 9],
+    /// The wheel and percussion passes' per-sample lane sums. Kept here so a
+    /// short segment clears only its own samples, not all `MAX_SEG`.
+    acc: [[f32; 4]; MAX_SEG],
 }
 
 const RNG_SEED: [u32; 4] = [0x1234_5678, 0x9E37_79B9, 0x7F4A_7C15, 0x2545_F491];
@@ -796,6 +804,7 @@ impl Engine {
             class_inc: [0; 12],
             combo_bank: std::array::from_fn(|_| std::array::from_fn(|_| ComboBank::new())),
             combo_banks: [0; 2],
+            combo_on: false,
             footage_bank: [[0; FOOTAGES]; 2],
             combo_level: [[0.0; FOOTAGES]; 2],
             footage_level: [0.0; FOOTAGES],
@@ -891,6 +900,7 @@ impl Engine {
             robbing_gain: 1.0,
             robbing_target: 1.0,
             robbing_coef: 0.0,
+            acc: [[0.0; 4]; MAX_SEG],
         }
     }
 
@@ -1351,6 +1361,7 @@ impl Engine {
                     self.add_click(click);
                     self.start_sampled(k, 0, click);
                 }
+                let had_perc = self.perc[k] > 0.0;
                 let perc_on = tonewheel && params.get(PERC_ENABLE) != 0;
                 let trigger_single = params.get(PERC_TRIGGER) == 0;
                 if perc_on && (!trigger_single || was_empty) {
@@ -1359,15 +1370,24 @@ impl Engine {
                     } else {
                         PERC_NORMAL
                     };
-                    self.perc[k] = level * velocity as f32;
+                    // A host's NaN or negative velocity is no percussion, and
+                    // an infinite one full level: neither may enter the state.
+                    let velocity = if velocity > 0.0 {
+                        velocity.min(1.0) as f32
+                    } else {
+                        0.0
+                    };
+                    self.perc[k] = level * velocity;
                     self.perc_s[k] = 0.0;
                     self.perc_c[k] =
                         self.perc_c0[k][(params.get(crate::params::PERC_HARMONIC) != 0) as usize];
                 }
-                if was_held {
-                    // A re-press may start percussion and change the 1' tap.
+                if (self.perc[k] > 0.0) != had_perc && self.release[k] > 0.0 {
+                    // Percussion that starts now takes the 1' tap out of the
+                    // sum the key is in, held or releasing.
                     self.gains_dirty = true;
-                } else {
+                }
+                if !was_held {
                     // Reads the release level the key leaves the releasing sum at.
                     self.move_key(k, true);
                 }
@@ -1615,6 +1635,18 @@ impl Engine {
         }; CLICK_VOICES];
     }
 
+    /// Keep the transistor generator's gain sums only while it renders. Each
+    /// generator's sums go stale while the other one renders, so a change
+    /// rebuilds them: here, since the parameter can change inside a block,
+    /// before `sync_generator` sees it.
+    fn sync_combo(&mut self, d: &Derived) {
+        let on = d.generator == Generator::Transistor;
+        if on != self.combo_on {
+            self.combo_on = on;
+            self.gains_dirty = true;
+        }
+    }
+
     /// The transistor generator: a shared divider bank. Each footage of a key
     /// is a pitch (16' = k-12, 8' = k, 4' = k+12, 2' = k+24 in the bank's
     /// numbering), and each pitch's phase is its pitch class's top counter
@@ -1796,6 +1828,7 @@ impl Engine {
         // A generator change resets the transistor generator's phases and
         // filter; a drawbar move rebuilds the held keys' wheel gains.
         self.sync_generator(&d);
+        self.sync_combo(&d);
         self.sync_drawbars(&d);
         self.sync_voicing(params.get(crate::params::VOICING).min(1) as usize);
         self.sync_out_of_range(d.out_of_range);
@@ -1815,6 +1848,7 @@ impl Engine {
                 self.event_head += 1;
                 if self.apply(t, params) {
                     d = Derived::new(params, self.perc_coef, &self.drawbar_law, self.sample_rate);
+                    self.sync_combo(&d);
                     self.sync_drawbars(&d);
                     self.sync_voicing(params.get(crate::params::VOICING).min(1) as usize);
                     self.sync_out_of_range(d.out_of_range);
@@ -1950,11 +1984,13 @@ impl Engine {
                     );
                     // The transistor generator's releasing gains leave with
                     // the key, at the level the segment ramped them to.
-                    for f in 0..FOOTAGES {
-                        let p = combo_key(k) + 12 * f;
-                        let xr = self.footage_level[f] * self.key_taper[k] * r1;
-                        self.combo_bank[self.voicing][self.footage_bank[self.voicing][f]]
-                            .pool(p, xr, false, false);
+                    if self.combo_on {
+                        for f in 0..FOOTAGES {
+                            let p = combo_key(k) + 12 * f;
+                            let xr = self.footage_level[f] * self.key_taper[k] * r1;
+                            self.combo_bank[self.voicing][self.footage_bank[self.voicing][f]]
+                                .pool(p, xr, false, false);
+                        }
                     }
                     self.release[k] = 0.0;
                     self.sounding &= !(1 << k);
@@ -2079,8 +2115,8 @@ impl Engine {
     ) {
         let n = out.len();
         let decay = coef.powi(n as i32);
-        let mut acc = [[0.0f32; 4]; MAX_SEG];
-        let acc = &mut acc[..n];
+        let acc = &mut self.acc[..n];
+        acc.fill([0.0; 4]);
         for group in keys.chunks(GROUP) {
             // Gather through a flat array: lanes indexed at run time would keep
             // the working set in memory instead of registers.
@@ -2174,7 +2210,14 @@ impl Engine {
     /// Events change the sums in place: a block with sixty-one note events at
     /// sixty-one offsets renders sixty-one segments.
     fn move_key(&mut self, k: usize, on: bool) {
-        if on {
+        // `build_gains` is due before the next segment and builds both
+        // generators' sums from the keys.
+        if self.gains_dirty {
+            return;
+        }
+        if !self.combo_on {
+            // Not rendering: its sums are not kept.
+        } else if on {
             if self.release[k] > 0.0 {
                 let (taps, xr) = self.combo_taps(k, self.key_taper[k] * self.release[k]);
                 for f in 0..FOOTAGES {
@@ -2187,16 +2230,13 @@ impl Engine {
                 let bank = self.footage_bank[self.voicing][f];
                 self.combo_bank[self.voicing][bank].pool(taps[f], x[f], true, true);
             }
-        } else if !self.gains_dirty {
+        } else {
             let (taps, x) = self.combo_taps(k, self.key_taper[k]);
             for f in 0..FOOTAGES {
                 let bank = self.footage_bank[self.voicing][f];
                 self.combo_bank[self.voicing][bank].pool(taps[f], x[f], false, true);
                 self.combo_bank[self.voicing][bank].pool(taps[f], x[f], true, false);
             }
-        }
-        if self.gains_dirty {
-            return;
         }
         let (taps, x) = self.key_taps(k, 1.0);
         let xt = self.compartment_crosstalk;
@@ -2250,6 +2290,10 @@ impl Engine {
             }
         }
         (self.gain_held, self.held_refs, self.gain_rel, self.rel_refs) = (h, hr, r, rr);
+        self.gains_dirty = false;
+        if !self.combo_on {
+            return;
+        }
         // Only the voicing in use is rebuilt; the other one's sums are stale
         // until it is selected, and `sync_voicing` marks the gains dirty then.
         let v = self.voicing;
@@ -2272,7 +2316,6 @@ impl Engine {
                 }
             }
         }
-        self.gains_dirty = false;
     }
 
     /// Advance every wheel `out.len()` samples and write `sum(wheel * gain)`
@@ -2309,8 +2352,8 @@ impl Engine {
             &self.gain_perc,
             &self.gain_perc_end,
         );
-        let mut acc = [[0.0f32; 4]; MAX_SEG];
-        let acc = &mut acc[..n];
+        let acc = &mut self.acc[..n];
+        acc.fill([0.0; 4]);
         let quad = |a: &[f32; NW], i: usize| F4::load(a[i..i + 4].try_into().unwrap());
         let leak = &self.leak;
         let any_leakage = self.any_leakage;
@@ -2380,8 +2423,8 @@ impl Engine {
             &self.gain_perc,
             &self.gain_perc_end,
         );
-        let mut acc = [[0.0f32; 4]; MAX_SEG];
-        let acc = &mut acc[..n];
+        let acc = &mut self.acc[..n];
+        acc.fill([0.0; 4]);
         let any_leakage = self.any_leakage;
         let is_table = &self.is_table;
         for b in (0..NW).step_by(GROUP) {
@@ -3249,6 +3292,93 @@ mod tests {
             "tail still sounding"
         );
         assert!(!e.take_ended().is_empty(), "no NOTE_END");
+    }
+
+    #[test]
+    fn a_bad_velocity_never_enters_the_percussion_state() {
+        for (velocity, want) in [
+            (f64::NAN, 0.0),
+            (f64::NEG_INFINITY, 0.0),
+            (-1.0, 0.0),
+            (f64::INFINITY, PERC_NORMAL),
+        ] {
+            for source in [0, 1] {
+                let mut e = engine();
+                let p = only_drawbar(2);
+                p.set(PERC_ENABLE, 1);
+                p.set(PERC_LEVEL, 1);
+                p.set(crate::params::PERC_SOURCE, source);
+                e.note_on(60, velocity, 0);
+                let out = render(&mut e, &p, 1);
+                assert!(out.iter().all(|x| x.is_finite()), "velocity {velocity}");
+                let perc = e.perc[60 - KEY_LOW as usize];
+                assert!(
+                    (perc - want).abs() < 1e-3,
+                    "velocity {velocity}: percussion level {perc}, want {want}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn events_leave_the_gain_sums_a_rebuild_gives() {
+        // Events change the sums in place, and only the rendering generator's
+        // are kept. After every block they must be what the keys add up to:
+        // keys struck again while held or releasing, percussion that starts
+        // on one, and the generator changing inside a block.
+        fn sums(e: &Engine) -> (Vec<u8>, Vec<f32>) {
+            let (mut refs, mut gains) = (Vec::new(), Vec::new());
+            if e.combo_on {
+                for b in &e.combo_bank[e.voicing] {
+                    refs.extend(b.held_refs.iter().chain(&b.rel_refs));
+                    gains.extend(b.gain_held.iter().chain(&b.gain_rel));
+                }
+            } else {
+                refs.extend(e.held_refs.iter().chain(&e.rel_refs));
+                gains.extend(e.gain_held.iter().chain(&e.gain_rel));
+            }
+            (refs, gains)
+        }
+        let mut e = engine();
+        let p = Params::new();
+        for d in 0..TAPS {
+            p.set(d, 8);
+        }
+        p.set(PERC_TRIGGER, 1);
+        // Off, so the 1' tap is lost key by key, to the key's own percussion.
+        p.set(crate::params::PERC_CANCEL, 0);
+        let (mut rng, mut checked) = (1u32, [0; 2]);
+        let mut rnd = |n: u32| {
+            rng ^= rng << 13;
+            rng ^= rng >> 17;
+            rng ^= rng << 5;
+            rng % n
+        };
+        for block in 0..2000 {
+            for time in [0, 9, 31, 50] {
+                let key = 48 + rnd(12) as u8;
+                match rnd(24) {
+                    0 => e.param(crate::params::GENERATOR as u32, rnd(2) as f64, time),
+                    1 => e.param(PERC_ENABLE as u32, rnd(2) as f64, time),
+                    2 => e.sustain(rnd(2) == 0, time),
+                    3..=12 => e.note_on(key, 1.0, time),
+                    _ => e.note_off(key, time),
+                }
+            }
+            render(&mut e, &p, 64);
+            if e.gains_dirty {
+                continue;
+            }
+            let (refs, gains) = sums(&e);
+            e.build_gains();
+            let (want_refs, want) = sums(&e);
+            assert_eq!(refs, want_refs, "block {block}");
+            for (a, b) in gains.iter().zip(&want) {
+                assert!((a - b).abs() < 1e-5, "block {block}: gain {a}, want {b}");
+            }
+            checked[e.combo_on as usize] += 1;
+        }
+        assert!(checked.iter().all(|&n| n > 200), "{checked:?}");
     }
 
     #[test]

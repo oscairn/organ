@@ -87,6 +87,35 @@ not measured with this build.
    the synthetic worst block, 61 note events at 61 offsets, is 114-138 µs.
    Notes at the same offset share a segment.
 
+## Note events on the A53
+
+`cargo run --release --example bench` plays the B-3 model with every drawbar
+out, percussion and chorus C3, 128-frame blocks at 48 kHz. The worst block is
+the one where twenty keys change over two held low keys, forty note events at
+forty offsets. FANTOM-07, the Oscairn host running beside it, µs per block:
+
+| | idle | 10 keys held, worst | 20+2 keys, mean | 20+2 keys, worst |
+| --- | --- | --- | --- | --- |
+| before (0.2.6) | 0.3 | 24.5-24.6 | 45-49 | 320-348 |
+| after | 0.3 | 24.3-24.4 | 42-44 | 152-153 |
+
+What a note event no longer does:
+
+- Striking a key that is still held rebuilt every key's gains. The key is in
+  the held sum already, so only percussion that starts on it now rebuilds.
+- Every event kept the transistor generator's gain sums, also while the
+  tonewheel generator played. They are kept only while it renders, and a
+  generator change rebuilds both generators' sums. Before, a change inside a
+  block played the rest of that block with stale release levels.
+- Each segment cleared a full 128-sample scratch buffer; it now clears only
+  its own samples.
+
+Against 0.2.6 the same notes differ by at most -103 dB below the peak (float
+rounding: the sums are rebuilt less often), except the rest of a block after
+a generator change inside it, as above. Testing for silent wheel groups in
+lanes instead of one gain at a time was tried and dropped: a block of 61 note
+events gained 3%, but the held chord lost 10% on the A53.
+
 ## What changes in the sound, and why it is inaudible
 
 Measured with `src/bin/refdump.rs` (a 1.5 M-frame sequence with all

@@ -39,7 +39,11 @@
 use crate::simd::F4;
 use std::sync::atomic::Ordering;
 
-use crate::params::{Params, KEY_CLICK, PERC_ENABLE, PERC_LEVEL, PERC_TRIGGER, VIBRATO};
+use crate::params::{
+    Params, KEY_CLICK, OVERDRIVE, PERC_ENABLE, PERC_LEVEL, PERC_TRIGGER, ROTARY_BYPASS,
+    ROTARY_SPEED, VIBRATO,
+};
+use crate::realism::{BusbarClickDsp, LeslieDsp, TubeAmpDsp};
 use crate::voicing::{Voicing, Wave, FOOTAGES};
 use crate::wheels::{
     fold_octaves, fold_pitch, key_wheel, source_wheel, wheel_freq, OutOfRange, ALL_WHEELS,
@@ -364,6 +368,12 @@ struct Derived {
     footage: [f32; FOOTAGES],
     /// The loudness robbing depth in dB (0 = off), from the parameter.
     robbing_depth_db: f32,
+    /// Tube amp overdrive amount (0..1), from the parameter.
+    overdrive: f32,
+    /// Whether the built-in Leslie rotary speaker is enabled.
+    rotary_on: bool,
+    /// Built-in Leslie rotary speaker speed (0 = Slow, 1 = Fast, 2 = Brake).
+    rotary_speed: u32,
 }
 
 impl Derived {
@@ -436,6 +446,9 @@ impl Derived {
                 crate::params::ROBBING_DEPTH,
                 params.get(crate::params::ROBBING_DEPTH),
             ) as f32,
+            overdrive: crate::params::raw_value(OVERDRIVE, params.get(OVERDRIVE)) as f32,
+            rotary_on: params.get(ROTARY_BYPASS) != 0,
+            rotary_speed: params.get(ROTARY_SPEED).min(2),
         }
     }
 }
@@ -456,6 +469,8 @@ fn click_gain(params: &Params) -> f32 {
 enum Event {
     NoteOn { key: u8, velocity: f64 },
     NoteOff { key: u8 },
+    NoteChoke { key: u8 },
+    ChokeAll,
     Param { id: u32, value: f64 },
     Sustain { on: bool },
 }
@@ -785,6 +800,12 @@ pub struct Engine {
     /// The wheel and percussion passes' per-sample lane sums. Kept here so a
     /// short segment clears only its own samples, not all `MAX_SEG`.
     acc: [[f32; 4]; MAX_SEG],
+    /// Per-busbar silver-palladium key-click contact bounce & transformer sag.
+    busbar_click: BusbarClickDsp,
+    /// AO-28 / 6550 asymmetric tube amp overdrive & bass-driven PSU sag.
+    tube_amp: TubeAmpDsp,
+    /// Leslie 122/147 rotary speaker cabinet & dual-mic stereo realism.
+    leslie: LeslieDsp,
 }
 
 const RNG_SEED: [u32; 4] = [0x1234_5678, 0x9E37_79B9, 0x7F4A_7C15, 0x2545_F491];
@@ -901,6 +922,9 @@ impl Engine {
             robbing_target: 1.0,
             robbing_coef: 0.0,
             acc: [[0.0; 4]; MAX_SEG],
+            busbar_click: BusbarClickDsp::new(),
+            tube_amp: TubeAmpDsp::new(),
+            leslie: LeslieDsp::new(),
         }
     }
 
@@ -917,6 +941,10 @@ impl Engine {
         self.drawbar_law = voicing.drawbar_law;
         self.foldback_db_per_octave = voicing.foldback_db_per_octave;
         self.lowest_wheel = voicing.lowest_wheel;
+        self.busbar_click
+            .configure(sample_rate, voicing.key_click_model);
+        self.tube_amp.configure(sample_rate, voicing.amp);
+        self.leslie.configure(sample_rate, voicing.rotary);
         self.resample_clicks(voicing);
         self.any_leakage = voicing.leakage.iter().any(|&l| l != 0.0);
         self.leak.fill(0.0);
@@ -1135,6 +1163,9 @@ impl Engine {
         self.drawbar_law = other.drawbar_law;
         self.foldback_db_per_octave = other.foldback_db_per_octave;
         self.lowest_wheel = other.lowest_wheel;
+        self.busbar_click.take_config(&other.busbar_click);
+        self.tube_amp.take_config(&other.tube_amp);
+        self.leslie.take_config(&other.leslie);
         self.build_taps();
         swap(&mut self.click_data, &mut other.click_data);
         swap(&mut self.click_clip, &mut other.click_clip);
@@ -1264,6 +1295,9 @@ impl Engine {
         self.robbing_gain = 1.0;
         self.robbing_target = 1.0;
         self.robbing_held = 0;
+        self.busbar_click.reset();
+        self.tube_amp.reset();
+        self.leslie.reset();
     }
 
     /// Test-only: the loudness robbing gain the last render ended with (the
@@ -1296,6 +1330,25 @@ impl Engine {
         self.push(Timed {
             time,
             ev: Event::NoteOff { key },
+        });
+    }
+
+    /// Queue a per-key choke at `time` samples into the next block. Releases
+    /// the key immediately even if the sustain pedal (CC64) is held.
+    pub fn note_choke(&mut self, key: u8, time: u32) {
+        self.push(Timed {
+            time,
+            ev: Event::NoteChoke { key },
+        });
+    }
+
+    /// Queue an all-notes choke at `time` samples into the next block (CLAP
+    /// wildcard `NOTE_CHOKE` with `key == -1`, MIDI CC 120 All Sound Off, or
+    /// MIDI CC 123 All Notes Off). Clears sustain and releases every held key.
+    pub fn choke_all(&mut self, time: u32) {
+        self.push(Timed {
+            time,
+            ev: Event::ChokeAll,
         });
     }
 
@@ -1360,6 +1413,17 @@ impl Engine {
                 if click > 0.0 {
                     self.add_click(click);
                     self.start_sampled(k, 0, click);
+                    if self.busbar_click.is_enabled() {
+                        let dbs = params.drawbars();
+                        let mut db_lin = [0.0f32; 9];
+                        for (i, &v) in dbs.iter().enumerate() {
+                            db_lin[i] = self.drawbar_law[v as usize];
+                        }
+                        let kc_lvl = params.get(KEY_CLICK) as f32
+                            / crate::params::INFO[KEY_CLICK].max as f32;
+                        self.busbar_click
+                            .trigger(k, &db_lin, kc_lvl, false, &mut self.rng[0]);
+                    }
                 }
                 let had_perc = self.perc[k] > 0.0;
                 let perc_on = tonewheel && params.get(PERC_ENABLE) != 0;
@@ -1408,6 +1472,17 @@ impl Engine {
                     if self.release[k] > 0.0 && click > 0.0 {
                         self.add_click(click * CLICK_OFF_SCALE);
                         self.start_sampled(k, 1, click);
+                        if self.busbar_click.is_enabled() {
+                            let dbs = params.drawbars();
+                            let mut db_lin = [0.0f32; 9];
+                            for (i, &v) in dbs.iter().enumerate() {
+                                db_lin[i] = self.drawbar_law[v as usize];
+                            }
+                            let kc_lvl = params.get(KEY_CLICK) as f32
+                                / crate::params::INFO[KEY_CLICK].max as f32;
+                            self.busbar_click
+                                .trigger(k, &db_lin, kc_lvl, true, &mut self.rng[0]);
+                        }
                     }
                     if self.sustain {
                         // The pedal holds the note: the release starts when it
@@ -1417,6 +1492,27 @@ impl Engine {
                         self.held &= !(1 << k);
                         self.move_key(k, false);
                     }
+                }
+            }
+            Event::NoteChoke { key } => {
+                let Some(k) = Self::key_index(key) else {
+                    return false;
+                };
+                self.sustained &= !(1 << k);
+                if self.held & (1 << k) != 0 {
+                    self.held &= !(1 << k);
+                    self.move_key(k, false);
+                }
+            }
+            Event::ChokeAll => {
+                self.sustain = false;
+                self.sustained = 0;
+                let mut bits = self.held;
+                self.held = 0;
+                while bits != 0 {
+                    let k = bits.trailing_zeros() as usize;
+                    bits &= bits - 1;
+                    self.move_key(k, false);
                 }
             }
             Event::Sustain { on } => {
@@ -1595,6 +1691,8 @@ impl Engine {
             && self.sounding == 0
             && self.click_amp == 0.0
             && !self.sampled_active
+            && self.busbar_click.is_quiet()
+            && self.leslie.is_quiet()
             && self.delay_quiet >= DELAY_SIZE as u32
             && self.event_head == self.event_count
     }
@@ -1817,6 +1915,8 @@ impl Engine {
                 .lfo_phase
                 .wrapping_add(self.lfo_inc.wrapping_mul(frames as u32));
             self.delay_pos = (self.delay_pos + frames) % DELAY_SIZE;
+            self.leslie
+                .advance_silent(frames, params.get(ROTARY_SPEED).min(2));
             // No key is held, so the robbing gain is back at its 0 dB value;
             // silence hides the step.
             self.robbing_gain = 1.0;
@@ -2009,6 +2109,9 @@ impl Engine {
             if self.sampled_active {
                 self.sampled_click_pass(out);
             }
+            if !self.busbar_click.is_quiet() {
+                self.busbar_click.process(out);
+            }
 
             // Scanner: a delay line swept at the scanner rate, on the summed
             // signal once, as on the real organ.
@@ -2042,8 +2145,19 @@ impl Engine {
                 // (src/tonegen.c:3170-3177: setBfree slews its table over one
                 // buffer).
                 rob = rob_target + (rob - rob_target) * rob_coef;
-                left[pos + i] = o;
-                right[pos + i] = o;
+                let o = if d.overdrive > 1e-4 {
+                    self.tube_amp.process_sample(o, d.overdrive)
+                } else {
+                    o
+                };
+                if d.rotary_on {
+                    let (l, r) = self.leslie.process_sample(o, d.rotary_speed);
+                    left[pos + i] = l;
+                    right[pos + i] = r;
+                } else {
+                    left[pos + i] = o;
+                    right[pos + i] = o;
+                }
             }
             pos = end;
         }

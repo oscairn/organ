@@ -12,6 +12,7 @@ const BLOCK: usize = 128;
 enum Ev {
     Note(clap_event_note),
     Param(clap_event_param_value),
+    Midi(clap_event_midi),
 }
 
 impl Ev {
@@ -19,8 +20,36 @@ impl Ev {
         match self {
             Ev::Note(e) => &e.header,
             Ev::Param(e) => &e.header,
+            Ev::Midi(e) => &e.header,
         }
     }
+}
+
+fn choke(key: i16, time: u32) -> Ev {
+    Ev::Note(clap_event_note {
+        header: header(
+            CLAP_EVENT_NOTE_CHOKE,
+            std::mem::size_of::<clap_event_note>(),
+            time,
+        ),
+        note_id: -1,
+        port_index: 0,
+        channel: 0,
+        key,
+        velocity: 0.0,
+    })
+}
+
+fn midi_cc(cc: u8, val: u8, time: u32) -> Ev {
+    Ev::Midi(clap_event_midi {
+        header: header(
+            CLAP_EVENT_MIDI,
+            std::mem::size_of::<clap_event_midi>(),
+            time,
+        ),
+        port_index: 0,
+        data: [0xB0, cc, val],
+    })
 }
 
 fn header(ty: u16, size: usize, time: u32) -> clap_event_header {
@@ -1085,10 +1114,14 @@ fn a_model_load_sets_its_parameter_defaults_and_asks_for_a_rescan() {
         names,
         [
             "Oscairn",
+            "60s Combo Organ",
             "setBfree",
+            "1959 Vintage B-3 + Leslie 122",
+            "Clean Studio A-100",
             "Hammond B-3",
             "Hammond C-3",
             "Hammond XK/SK",
+            "Rock C-3 + Leslie 147",
             "Korg CX-3 Mellow",
             "Korg CX-3",
             "Roland VTW",
@@ -1420,7 +1453,7 @@ fn a_state_gets_the_exact_item_then_the_same_id_then_the_built_in_model() {
     h.block(BLOCK, vec![param(PERC_DROP, -1.0)]);
     let saved = save_state(&h);
     let saved_with = |id: &str, sha: &str| {
-        let params = &saved[..8 + 4 * state::V8_PARAMS];
+        let params = &saved[..8 + 4 * state::V10_PARAMS];
         [
             params,
             &(id.len() as u32).to_le_bytes(),
@@ -1461,8 +1494,13 @@ fn a_state_gets_the_exact_item_then_the_same_id_then_the_built_in_model() {
 
     // A state from 0.1.x names the id and no hash: the item, nothing reported.
     rec.logs.clear();
-    let mut v8 = saved_with("org.oscairn.organ.hammond-b3", "");
-    v8.truncate(v8.len() - 4);
+    let v8_id = b"org.oscairn.organ.hammond-b3";
+    let mut v8 = [
+        &saved[..8 + 4 * state::V8_PARAMS],
+        &(v8_id.len() as u32).to_le_bytes(),
+        v8_id.as_slice(),
+    ]
+    .concat();
     v8[4..8].copy_from_slice(&8u32.to_le_bytes());
     assert!(load_state(&h, &v8));
     assert_eq!(
@@ -1736,4 +1774,67 @@ fn an_event_past_the_block_does_not_hold_up_the_queue() {
     h.block(0, vec![on(67, 5)]);
     h.block(BLOCK, Vec::new());
     assert_eq!(inst.engine.held_count(), 1);
+}
+
+#[test]
+fn wildcard_note_choke_releases_sustain_and_ends_every_note() {
+    // Regression test for oscairn#959: wildcard NOTE_CHOKE (key == -1) during
+    // fast setlist switching must clear CC64 sustain and choke all voices.
+    let mut h = Host::new();
+    let inst = Instance::from_raw(h.p);
+    h.block(
+        BLOCK,
+        vec![midi_cc(64, 127, 0), on(60, 0), on(64, 0), on(67, 0)],
+    );
+    // Note-offs while sustain is held leave all three keys sounding.
+    h.block(BLOCK, vec![off(60, 0), off(64, 0), off(67, 0)]);
+    assert_eq!(inst.engine.held_count(), 3);
+    // Wildcard NOTE_CHOKE (key == -1) clears sustain and releases all keys.
+    h.block(BLOCK, vec![choke(-1, 0)]);
+    assert_eq!(inst.engine.held_count(), 0);
+    let mut ends = h.ends(1.0);
+    ends.sort_unstable();
+    assert_eq!(ends, vec![60, 64, 67]);
+    assert!(
+        inst.engine.is_silent(),
+        "engine must reach silence after choke"
+    );
+}
+
+#[test]
+fn per_key_note_choke_releases_key_even_under_sustain() {
+    let mut h = Host::new();
+    let inst = Instance::from_raw(h.p);
+    h.block(BLOCK, vec![midi_cc(64, 127, 0), on(60, 0), on(64, 0)]);
+    h.block(BLOCK, vec![off(60, 0), off(64, 0)]);
+    assert_eq!(inst.engine.held_count(), 2);
+    // Per-key NOTE_CHOKE releases key 60 even though CC64 sustain is down;
+    // key 64 stays sustained.
+    h.block(BLOCK, vec![choke(60, 0)]);
+    assert_eq!(inst.engine.held_count(), 1);
+    assert_eq!(h.ends(1.0), vec![60]);
+    // Lifting sustain ends key 64.
+    h.block(BLOCK, vec![midi_cc(64, 0, 0)]);
+    assert_eq!(inst.engine.held_count(), 0);
+    assert_eq!(h.ends(1.0), vec![64]);
+}
+
+#[test]
+fn midi_cc_120_and_123_release_all_notes_even_under_sustain() {
+    for cc in [120u8, 123u8] {
+        let mut h = Host::new();
+        let inst = Instance::from_raw(h.p);
+        h.block(
+            BLOCK,
+            vec![midi_cc(64, 127, 0), on(48, 0), on(55, 0), on(60, 0)],
+        );
+        h.block(BLOCK, vec![off(48, 0)]);
+        assert_eq!(inst.engine.held_count(), 3);
+        h.block(BLOCK, vec![midi_cc(cc, 0, 0)]);
+        assert_eq!(inst.engine.held_count(), 0, "CC {cc} left keys held");
+        let mut ends = h.ends(1.0);
+        ends.sort_unstable();
+        assert_eq!(ends, vec![48, 55, 60], "CC {cc} missed NOTE_ENDs");
+        assert!(inst.engine.is_silent(), "CC {cc} did not reach silence");
+    }
 }

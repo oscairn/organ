@@ -272,6 +272,290 @@ impl ClickBank for MemoryClickBank {
     }
 }
 
+/// Per-busbar silver-palladium key-click contact bounce and matching-transformer
+/// transient sag model (oscairn/organ#2).
+///
+/// Real Hammond manuals have 9 independent silver-palladium contacts per key
+/// that bounce over ~0.3-1.2 ms at slightly staggered times, exciting the
+/// AO-28 matching transformer with a woody harmonic burst and a brief inductive
+/// sag. All parameters are data-driven in the voicing model; `contact_bounce == 0.0`
+/// (the built-in default) disables this stage for bit-exact backwards compatibility.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct KeyClickModel {
+    /// Level of the per-busbar contact bounce burst (0.0 = off, 1.0 = authentic B-3).
+    pub contact_bounce: f32,
+    /// Staggered contact closure spread across the 9 busbars, in milliseconds (0.1..=3.0).
+    pub bounce_spread_ms: f32,
+    /// Matching transformer bandpass resonance centre frequency, in Hz (400..=6000).
+    pub transformer_hz: f32,
+    /// Matching transformer bandpass quality factor Q (0.3..=6.0).
+    pub transformer_q: f32,
+    /// Inductive transformer transient sag depth when multiple contacts close (0.0..=0.5).
+    pub transformer_sag: f32,
+}
+
+impl Default for KeyClickModel {
+    fn default() -> Self {
+        KeyClickModel {
+            contact_bounce: 0.0,
+            bounce_spread_ms: 0.9,
+            transformer_hz: 2400.0,
+            transformer_q: 1.2,
+            transformer_sag: 0.0,
+        }
+    }
+}
+
+impl KeyClickModel {
+    /// Classic 1959 Hammond B-3 silver-palladium 9-busbar contact bounce and AO-28 sag.
+    pub const fn vintage_b3() -> Self {
+        KeyClickModel {
+            contact_bounce: 1.05,
+            bounce_spread_ms: 0.95,
+            transformer_hz: 2350.0,
+            transformer_q: 1.25,
+            transformer_sag: 0.12,
+        }
+    }
+
+    /// Tighter, cleaner contact bounce for a studio A-100 or newer console.
+    pub const fn clean_a100() -> Self {
+        KeyClickModel {
+            contact_bounce: 0.72,
+            bounce_spread_ms: 0.55,
+            transformer_hz: 2850.0,
+            transformer_q: 1.05,
+            transformer_sag: 0.05,
+        }
+    }
+}
+
+/// Default 9-point smooth 6550/AO-28 tube saturation curve over input `[0.0, 2.0]`
+/// in steps of 0.25. Strictly non-decreasing; gently compresses above 0.5 and
+/// saturates smoothly toward 1.0.
+pub const DEFAULT_SHAPER_CURVE: [f32; 9] =
+    [0.0, 0.246, 0.478, 0.676, 0.825, 0.918, 0.968, 0.991, 1.0];
+
+/// Tube amplifier (AO-28 preamp + 6550 power stage) asymmetric overdrive and
+/// bass-driven power-supply sag model (oscairn/organ#2).
+///
+/// All curves and corner frequencies are numeric data in the voicing model.
+/// `drive == 0.0` (the built-in default) bypasses the stage completely.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AmpModel {
+    /// Default overdrive amount (0.0 = clean bypass, 1.0 = full rock grit).
+    /// Sets the default of the `Overdrive` parameter.
+    pub drive: f32,
+    /// Asymmetric tube bias (0.0 = symmetric odd harmonics, 1.0 = rich 2nd-harmonic warmth).
+    pub asymmetry: f32,
+    /// Bass-driven power-supply voltage sag depth (0.0 = stiff, 1.0 = deep bloom on big chords).
+    pub sag: f32,
+    /// Pre-grid highpass/emphasis frequency in Hz (100..=2000) to keep low bass tight.
+    pub pre_emphasis_hz: f32,
+    /// Post-tube transformer/speaker lowpass roll-off in Hz (1500..=12000).
+    pub tone_lpf_hz: f32,
+    /// 9-point positive-half transfer curve over `[0.0, 2.0]` in steps of 0.25.
+    pub shaper_curve: [f32; 9],
+}
+
+impl Default for AmpModel {
+    fn default() -> Self {
+        AmpModel {
+            drive: 0.0,
+            asymmetry: 0.35,
+            sag: 0.35,
+            pre_emphasis_hz: 320.0,
+            tone_lpf_hz: 5200.0,
+            shaper_curve: DEFAULT_SHAPER_CURVE,
+        }
+    }
+}
+
+impl AmpModel {
+    /// Warm 6550 push-pull tube warmth of a Leslie 122 driven by an AO-28 preamp.
+    pub const fn leslie_122_tube() -> Self {
+        AmpModel {
+            drive: 0.28,
+            asymmetry: 0.48,
+            sag: 0.42,
+            pre_emphasis_hz: 280.0,
+            tone_lpf_hz: 4600.0,
+            shaper_curve: [0.0, 0.248, 0.482, 0.684, 0.835, 0.925, 0.972, 0.992, 1.0],
+        }
+    }
+
+    /// Punchier, brighter rock overdrive of a hard-driven Leslie 147.
+    pub const fn leslie_147_rock() -> Self {
+        AmpModel {
+            drive: 0.62,
+            asymmetry: 0.38,
+            sag: 0.55,
+            pre_emphasis_hz: 380.0,
+            tone_lpf_hz: 6400.0,
+            shaper_curve: [0.0, 0.255, 0.505, 0.725, 0.880, 0.955, 0.988, 0.997, 1.0],
+        }
+    }
+
+    /// Clean, high-headroom studio console preamp.
+    pub const fn clean_studio() -> Self {
+        AmpModel {
+            drive: 0.12,
+            asymmetry: 0.22,
+            sag: 0.18,
+            pre_emphasis_hz: 240.0,
+            tone_lpf_hz: 7200.0,
+            shaper_curve: DEFAULT_SHAPER_CURVE,
+        }
+    }
+}
+
+/// Default 8-point directional polar gain curve of a Leslie phenolic horn mouth
+/// around 0..315 degrees in 45-degree steps: strong forward beam at 0 deg,
+/// softer side spill, diffuse rear counterweight bleed at 180 deg.
+pub const DEFAULT_HORN_POLAR_CURVE: [f32; 8] = [1.35, 1.12, 0.76, 0.54, 0.46, 0.56, 0.80, 1.16];
+
+/// Acoustic Leslie rotary speaker cabinet & dual-mic model (oscairn/organ#2).
+///
+/// Models the 800 Hz horn/drum crossover, independent horn & heavy bass-drum
+/// spin-up/coast-down inertia, asymmetric Doppler + horn-mouth directional
+/// polar pattern, plywood cabinet resonance, wooden early reflections, and
+/// adjustable dual-mic stereo spacing. All curves are numeric data in the
+/// voicing model; `enabled == false` (the built-in default) bypasses the stage.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RotaryModel {
+    /// Whether the rotary speaker is enabled by default. Sets `Rotary Speaker` parameter default.
+    pub enabled: bool,
+    /// Horn/drum Linkwitz-Riley acoustic crossover frequency in Hz (200..=2000).
+    pub crossover_hz: f32,
+    /// Horn Chorale (slow) rotation speed in Hz (0.2..=2.0).
+    pub horn_slow_hz: f32,
+    /// Horn Tremolo (fast) rotation speed in Hz (3.0..=10.0).
+    pub horn_fast_hz: f32,
+    /// Bass drum Chorale (slow) rotation speed in Hz (0.2..=2.0).
+    pub drum_slow_hz: f32,
+    /// Bass drum Tremolo (fast) rotation speed in Hz (3.0..=10.0).
+    pub drum_fast_hz: f32,
+    /// Horn acceleration time constant in seconds (0.1..=5.0).
+    pub horn_accel_s: f32,
+    /// Horn deceleration time constant in seconds (0.1..=5.0).
+    pub horn_decel_s: f32,
+    /// Bass drum acceleration time constant in seconds (0.2..=8.0).
+    pub drum_accel_s: f32,
+    /// Bass drum deceleration time constant in seconds (0.2..=8.0).
+    pub drum_decel_s: f32,
+    /// Horn Doppler modulation depth scalar (0.0..=2.0).
+    pub horn_doppler: f32,
+    /// Bass drum Doppler modulation depth scalar (0.0..=2.0).
+    pub drum_doppler: f32,
+    /// 8-point horn directional polar gain curve around 0..315 deg in 45-deg steps (0.0..=2.0).
+    pub horn_polar_curve: [f32; 8],
+    /// Horn on-axis brightness lowpass corner frequency in Hz (1000..=8000).
+    pub horn_bright_hz: f32,
+    /// Horn band output level relative to unity (0.0..=2.0).
+    pub horn_level: f32,
+    /// Bass drum band output level relative to unity (0.0..=2.0).
+    pub drum_level: f32,
+    /// Dual-mic distance from the cabinet louvers (0.1 = close, 2.0 = room).
+    pub mic_distance: f32,
+    /// Stereo microphone angular separation around the cabinet in degrees (0..=180).
+    pub mic_angle_deg: f32,
+    /// Plywood cabinet body resonance centre frequency in Hz (80..=400).
+    pub cabinet_resonance_hz: f32,
+    /// Plywood cabinet body resonance boost in dB (0.0..=9.0).
+    pub cabinet_resonance_db: f32,
+    /// Wooden cabinet early reflections wet amount (0.0..=1.0).
+    pub cabinet_air: f32,
+}
+
+impl Default for RotaryModel {
+    fn default() -> Self {
+        RotaryModel::direct()
+    }
+}
+
+impl RotaryModel {
+    /// Direct / DI output with the rotary speaker bypassed.
+    pub const fn direct() -> Self {
+        RotaryModel {
+            enabled: false,
+            crossover_hz: 800.0,
+            horn_slow_hz: 0.80,
+            horn_fast_hz: 6.70,
+            drum_slow_hz: 0.68,
+            drum_fast_hz: 5.80,
+            horn_accel_s: 0.75,
+            horn_decel_s: 1.05,
+            drum_accel_s: 2.10,
+            drum_decel_s: 2.80,
+            horn_doppler: 1.0,
+            drum_doppler: 0.55,
+            horn_polar_curve: DEFAULT_HORN_POLAR_CURVE,
+            horn_bright_hz: 3200.0,
+            horn_level: 1.0,
+            drum_level: 1.0,
+            mic_distance: 0.65,
+            mic_angle_deg: 120.0,
+            cabinet_resonance_hz: 145.0,
+            cabinet_resonance_db: 2.5,
+            cabinet_air: 0.30,
+        }
+    }
+
+    /// Classic warm wood-cabinet Leslie 122 (jazz / gospel standard).
+    pub const fn leslie_122() -> Self {
+        RotaryModel {
+            enabled: true,
+            crossover_hz: 800.0,
+            horn_slow_hz: 0.78,
+            horn_fast_hz: 6.65,
+            drum_slow_hz: 0.66,
+            drum_fast_hz: 5.75,
+            horn_accel_s: 0.78,
+            horn_decel_s: 1.15,
+            drum_accel_s: 2.25,
+            drum_decel_s: 3.00,
+            horn_doppler: 1.0,
+            drum_doppler: 0.55,
+            horn_polar_curve: [1.34, 1.12, 0.78, 0.56, 0.48, 0.58, 0.82, 1.16],
+            horn_bright_hz: 3100.0,
+            horn_level: 0.98,
+            drum_level: 1.06,
+            mic_distance: 0.72,
+            mic_angle_deg: 120.0,
+            cabinet_resonance_hz: 138.0,
+            cabinet_resonance_db: 2.8,
+            cabinet_air: 0.34,
+        }
+    }
+
+    /// Brighter, closer-miked rock Leslie 147 (punchier horn presence & faster spin-up).
+    pub const fn leslie_147() -> Self {
+        RotaryModel {
+            enabled: true,
+            crossover_hz: 820.0,
+            horn_slow_hz: 0.84,
+            horn_fast_hz: 6.95,
+            drum_slow_hz: 0.72,
+            drum_fast_hz: 6.00,
+            horn_accel_s: 0.62,
+            horn_decel_s: 0.92,
+            drum_accel_s: 1.85,
+            drum_decel_s: 2.45,
+            horn_doppler: 1.15,
+            drum_doppler: 0.62,
+            horn_polar_curve: [1.42, 1.18, 0.74, 0.50, 0.42, 0.52, 0.78, 1.22],
+            horn_bright_hz: 4400.0,
+            horn_level: 1.14,
+            drum_level: 1.00,
+            mic_distance: 0.48,
+            mic_angle_deg: 135.0,
+            cabinet_resonance_hz: 162.0,
+            cabinet_resonance_db: 2.2,
+            cabinet_air: 0.24,
+        }
+    }
+}
+
 /// The voicing model.
 ///
 /// The default is today's placeholders: every wheel a sine, no leakage, a flat
@@ -358,6 +642,13 @@ pub struct Voicing<'a> {
     /// octave. 1 is the whole generator; 13 repeats wheels 13-24 for the 16'
     /// bar on the manual's lowest twelve keys.
     pub lowest_wheel: u8,
+    /// Per-busbar silver-palladium key-click contact bounce and matching
+    /// transformer transient sag model.
+    pub key_click_model: KeyClickModel,
+    /// Tube amp (AO-28 / 6550) asymmetric overdrive and power-supply sag model.
+    pub amp: AmpModel,
+    /// Leslie rotary speaker cabinet, crossover, polar pattern and dual-mic model.
+    pub rotary: RotaryModel,
 }
 
 impl<'a> Default for Voicing<'a> {
@@ -382,6 +673,9 @@ impl<'a> Default for Voicing<'a> {
             drawbar_law: DRAWBAR_LAW_LINEAR,
             foldback_db_per_octave: 0.0,
             lowest_wheel: 1,
+            key_click_model: KeyClickModel::default(),
+            amp: AmpModel::default(),
+            rotary: RotaryModel::default(),
         }
     }
 }

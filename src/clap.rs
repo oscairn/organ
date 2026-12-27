@@ -263,6 +263,9 @@ impl Instance {
     /// offset. The value is recorded as reported once the engine has applied
     /// it, so it is not echoed back.
     fn host_param(&mut self, id: clap_id, value: f64, time: u32) {
+        if !value.is_finite() {
+            return;
+        }
         // The host-parameter bitmask is a u32 (`1u32 << id`), so an id of 32
         // or more would wrap the shift; `PARAM_COUNT` stays below 32
         // (src/params.rs, `parameter_ids_do_not_move`).
@@ -627,6 +630,9 @@ unsafe extern "C" fn plugin_activate(
     _min: u32,
     _max: u32,
 ) -> bool {
+    if !sample_rate.is_finite() || sample_rate <= 0.0 {
+        return false;
+    }
     let inst = Instance::from_raw(p);
     // Not processing: a model prepared for the old rate is dropped, and the
     // engine is built with the loaded model.
@@ -674,50 +680,52 @@ unsafe extern "C" fn plugin_process(
     let events = proc.in_events;
     if !events.is_null() {
         let in_events = unsafe { &*events };
-        let count = in_events.size.unwrap()(events);
-        for i in 0..count {
-            let header = (in_events.get.unwrap())(events, i);
-            if header.is_null() {
-                continue;
-            }
-            // Every event carries its sample offset; the engine applies it at
-            // that offset, not at the start of the block.
-            // An offset past the block (against the CLAP spec) is the block's
-            // last sample: left as it is, it would hold up every event after it.
-            let time = unsafe { (*header).time }.min(proc.frames_count.saturating_sub(1));
-            let ty = unsafe { (*header).type_ };
-            if ty == CLAP_EVENT_NOTE_ON {
-                let e = unsafe { &*(header as *const clap_event_note) };
-                if (0..128).contains(&e.key) {
-                    inst.note_on(
-                        e.key as u8,
-                        e.velocity,
-                        time,
-                        (e.note_id, e.port_index, e.channel),
-                    );
+        if let (Some(size), Some(get)) = (in_events.size, in_events.get) {
+            let count = size(events);
+            for i in 0..count {
+                let header = get(events, i);
+                if header.is_null() {
+                    continue;
                 }
-            } else if ty == CLAP_EVENT_NOTE_OFF || ty == CLAP_EVENT_NOTE_CHOKE {
-                let e = unsafe { &*(header as *const clap_event_note) };
-                if (0..128).contains(&e.key) {
-                    inst.engine.note_off(e.key as u8, time);
-                }
-            } else if ty == CLAP_EVENT_PARAM_VALUE {
-                let e = unsafe { &*(header as *const clap_event_param_value) };
-                inst.host_param(e.param_id, e.value, time);
-            } else if ty == CLAP_EVENT_MIDI {
-                let e = unsafe { &*(header as *const clap_event_midi) };
-                let status = e.data[0] & 0xF0;
-                let key = e.data[1] & 0x7F;
-                if status == 0x90 && e.data[2] > 0 {
-                    let addr = (-1, e.port_index as i16, (e.data[0] & 0x0F) as i16);
-                    inst.note_on(key, e.data[2] as f64 / 127.0, time, addr);
-                } else if status == 0x80 || (status == 0x90 && e.data[2] == 0) {
-                    inst.engine.note_off(key, time);
-                } else if status == 0xB0 && e.data[1] == 64 {
-                    // Sustain pedal. Other MIDI CCs are not handled:
-                    // TODO(historical): no CC for volume, rotary or the
-                    // percussion; the organ has no other MIDI control.
-                    inst.engine.sustain(e.data[2] >= 64, time);
+                // Every event carries its sample offset; the engine applies it at
+                // that offset, not at the start of the block.
+                // An offset past the block (against the CLAP spec) is the block's
+                // last sample: left as it is, it would hold up every event after it.
+                let time = unsafe { (*header).time }.min(proc.frames_count.saturating_sub(1));
+                let ty = unsafe { (*header).type_ };
+                if ty == CLAP_EVENT_NOTE_ON {
+                    let e = unsafe { &*(header as *const clap_event_note) };
+                    if (0..128).contains(&e.key) {
+                        inst.note_on(
+                            e.key as u8,
+                            e.velocity,
+                            time,
+                            (e.note_id, e.port_index, e.channel),
+                        );
+                    }
+                } else if ty == CLAP_EVENT_NOTE_OFF || ty == CLAP_EVENT_NOTE_CHOKE {
+                    let e = unsafe { &*(header as *const clap_event_note) };
+                    if (0..128).contains(&e.key) {
+                        inst.engine.note_off(e.key as u8, time);
+                    }
+                } else if ty == CLAP_EVENT_PARAM_VALUE {
+                    let e = unsafe { &*(header as *const clap_event_param_value) };
+                    inst.host_param(e.param_id, e.value, time);
+                } else if ty == CLAP_EVENT_MIDI {
+                    let e = unsafe { &*(header as *const clap_event_midi) };
+                    let status = e.data[0] & 0xF0;
+                    let key = e.data[1] & 0x7F;
+                    if status == 0x90 && e.data[2] > 0 {
+                        let addr = (-1, e.port_index as i16, (e.data[0] & 0x0F) as i16);
+                        inst.note_on(key, e.data[2] as f64 / 127.0, time, addr);
+                    } else if status == 0x80 || (status == 0x90 && e.data[2] == 0) {
+                        inst.engine.note_off(key, time);
+                    } else if status == 0xB0 && e.data[1] == 64 {
+                        // Sustain pedal. Other MIDI CCs are not handled:
+                        // TODO(historical): no CC for volume, rotary or the
+                        // percussion; the organ has no other MIDI control.
+                        inst.engine.sustain(e.data[2] >= 64, time);
+                    }
                 }
             }
         }
@@ -746,33 +754,34 @@ unsafe extern "C" fn plugin_process(
     // the host last set is reported once.
     if !proc.out_events.is_null() {
         let out_events = unsafe { &*proc.out_events };
-        let try_push = out_events.try_push.unwrap();
-        for i in 0..PARAM_COUNT {
-            if let Some(value) = inst.take_param_change(i) {
-                let ev = clap_event_param_value {
-                    header: clap_event_header {
-                        size: std::mem::size_of::<clap_event_param_value>() as u32,
-                        time: 0,
-                        space_id: CLAP_CORE_EVENT_SPACE_ID,
-                        type_: CLAP_EVENT_PARAM_VALUE,
-                        flags: 0,
-                    },
-                    param_id: i as clap_id,
-                    cookie: std::ptr::null_mut(),
-                    note_id: -1,
-                    port_index: -1,
-                    channel: -1,
-                    key: -1,
-                    value,
-                };
-                let _ = try_push(out_events, &ev.header as *const clap_event_header);
+        if let Some(try_push) = out_events.try_push {
+            for i in 0..PARAM_COUNT {
+                if let Some(value) = inst.take_param_change(i) {
+                    let ev = clap_event_param_value {
+                        header: clap_event_header {
+                            size: std::mem::size_of::<clap_event_param_value>() as u32,
+                            time: 0,
+                            space_id: CLAP_CORE_EVENT_SPACE_ID,
+                            type_: CLAP_EVENT_PARAM_VALUE,
+                            flags: 0,
+                        },
+                        param_id: i as clap_id,
+                        cookie: std::ptr::null_mut(),
+                        note_id: -1,
+                        port_index: -1,
+                        channel: -1,
+                        key: -1,
+                        value,
+                    };
+                    let _ = try_push(out_events, &ev.header as *const clap_event_header);
+                }
             }
+            // NOTE_END: every note-on that has ended is reported, including each
+            // note-on of a key that was struck more than once.
+            inst.for_each_note_end(|ev| {
+                let _ = try_push(out_events, &ev.header as *const clap_event_header);
+            });
         }
-        // NOTE_END: every note-on that has ended is reported, including each
-        // note-on of a key that was struck more than once.
-        inst.for_each_note_end(|ev| {
-            let _ = try_push(out_events, &ev.header as *const clap_event_header);
-        });
     }
     // Nothing held, nothing releasing, an empty delay line: let the host sleep
     // the plugin until the next event.
@@ -784,6 +793,9 @@ unsafe extern "C" fn plugin_process(
 }
 
 fn set_param(inst: &mut Instance, id: clap_id, value: f64) {
+    if !value.is_finite() {
+        return;
+    }
     if id < PARAM_COUNT as u32 && id != TONEWHEEL_MODEL as u32 {
         let raw = crate::params::clamp_raw(id as usize, value);
         inst.params.set(id as usize, raw);
@@ -1002,16 +1014,17 @@ unsafe extern "C" fn params_flush(
     out: *const clap_output_events,
 ) {
     let inst = Instance::from_raw(p);
-    if in_.is_null() {
-        return;
-    }
-    let in_events = unsafe { &*in_ };
-    let count = (in_events.size.unwrap())(in_);
-    for i in 0..count {
-        let header = (in_events.get.unwrap())(in_, i);
-        if !header.is_null() && unsafe { (*header).type_ } == CLAP_EVENT_PARAM_VALUE {
-            let e = unsafe { &*(header as *const clap_event_param_value) };
-            set_param(inst, e.param_id, e.value);
+    if !in_.is_null() {
+        let in_events = unsafe { &*in_ };
+        if let (Some(size), Some(get)) = (in_events.size, in_events.get) {
+            let count = size(in_);
+            for i in 0..count {
+                let header = get(in_, i);
+                if !header.is_null() && unsafe { (*header).type_ } == CLAP_EVENT_PARAM_VALUE {
+                    let e = unsafe { &*(header as *const clap_event_param_value) };
+                    set_param(inst, e.param_id, e.value);
+                }
+            }
         }
     }
     // Parameter flush output: the host learns the current value of every
@@ -1020,7 +1033,9 @@ unsafe extern "C" fn params_flush(
         return;
     }
     let out_events = unsafe { &*out };
-    let try_push = out_events.try_push.unwrap();
+    let Some(try_push) = out_events.try_push else {
+        return;
+    };
     for i in 0..PARAM_COUNT {
         if let Some(value) = inst.take_param_change(i) {
             let ev = clap_event_param_value {
@@ -1064,7 +1079,9 @@ unsafe extern "C" fn state_save(p: *const clap_plugin, stream: *const clap_ostre
     };
     let buf = state::save(&raw, model_id, model_sha);
     let out = unsafe { &*stream };
-    let write = out.write.unwrap();
+    let Some(write) = out.write else {
+        return false;
+    };
     let written = unsafe { write(stream, buf.as_ptr() as *const c_void, buf.len() as u64) };
     written == buf.len() as i64
 }
@@ -1076,7 +1093,9 @@ unsafe extern "C" fn state_load(p: *const clap_plugin, stream: *const clap_istre
     let inst = Instance::from_raw(p);
     let mut buf = [0u8; state::MAX_STATE_SIZE];
     let in_ = unsafe { &*stream };
-    let read = in_.read.unwrap();
+    let Some(read) = in_.read else {
+        return false;
+    };
     // An older state is shorter; a stream may also return less than asked.
     let mut len = 0usize;
     while len < buf.len() {

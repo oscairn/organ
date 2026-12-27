@@ -8,6 +8,7 @@ pub mod clap;
 pub mod dsp;
 pub mod model;
 pub mod params;
+pub mod realism;
 mod simd;
 pub mod state;
 pub mod voicing;

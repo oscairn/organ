@@ -7,7 +7,7 @@
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
-pub const PARAM_COUNT: usize = 25;
+pub const PARAM_COUNT: usize = 28;
 
 pub const DRAWBAR_BASE: usize = 0;
 pub const PERC_ENABLE: usize = 9;
@@ -54,6 +54,15 @@ pub const PERC_DROP: usize = 23;
 // picker, so this parameter does not drive the engine. Kept at id 24 so 0.1.x
 // saved states pass Oscairn's parameter-compatibility promise (RFC 0043).
 pub const TONEWHEEL_MODEL: usize = 24;
+// Tube amp (AO-28 / 6550) overdrive amount, 0..1 (oscairn/organ#2). Default 0
+// so states saved before it existed and Voicing::default() stay clean.
+pub const OVERDRIVE: usize = 25;
+// Built-in Leslie rotary speaker bypass: 0 = Off, 1 = On (oscairn/organ#2).
+// Default 0 so states saved before it existed and Voicing::default() stay dry.
+pub const ROTARY_BYPASS: usize = 26;
+// Built-in Leslie rotary speaker speed: 0 = Slow (Chorale), 1 = Fast (Tremolo),
+// 2 = Brake (Stop) (oscairn/organ#2).
+pub const ROTARY_SPEED: usize = 27;
 
 pub const VOLUME_MAX: u32 = 1_000_000;
 pub const VIBRATO_MODES: u32 = 7; // V1-V3, C1-C3, 7 = the transistor's pitch vibrato (0 = off)
@@ -245,6 +254,30 @@ pub const INFO: [ParamInfo; PARAM_COUNT] = [
         default: 0,
         stepped: true,
     },
+    ParamInfo {
+        id: OVERDRIVE as u32,
+        name: "Overdrive",
+        min: 0.0,
+        max: 1.0,
+        default: 0,
+        stepped: false,
+    },
+    ParamInfo {
+        id: ROTARY_BYPASS as u32,
+        name: "Rotary Speaker",
+        min: 0.0,
+        max: 1.0,
+        default: 0,
+        stepped: true,
+    },
+    ParamInfo {
+        id: ROTARY_SPEED as u32,
+        name: "Rotary Speed",
+        min: 0.0,
+        max: 2.0,
+        default: 0,
+        stepped: true,
+    },
 ];
 
 /// The live parameter block. Written by the main thread, read by the audio
@@ -336,6 +369,9 @@ mod tests {
         assert_eq!(INFO[PERC_CANCEL].name, "Percussion 1' Cancel");
         assert_eq!(INFO[PERC_DROP].name, "Percussion Drawbar Drop");
         assert_eq!(INFO[TONEWHEEL_MODEL].name, "Tonewheel Model");
+        assert_eq!(INFO[OVERDRIVE].name, "Overdrive");
+        assert_eq!(INFO[ROTARY_BYPASS].name, "Rotary Speaker");
+        assert_eq!(INFO[ROTARY_SPEED].name, "Rotary Speed");
         // The host-parameter bitmask in src/clap.rs is a u32 (`1u32 << id`),
         // so every id must stay below 32.
         // The bound is constant on purpose: the test keeps it visible with its message.
@@ -343,7 +379,7 @@ mod tests {
             PARAM_COUNT <= 32,
             "PARAM_COUNT {PARAM_COUNT} does not fit the u32 host bitmask"
         );
-        assert_eq!(PARAM_COUNT, 25);
+        assert_eq!(PARAM_COUNT, 28);
     }
 
     #[test]

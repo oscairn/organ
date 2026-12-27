@@ -82,7 +82,60 @@
     "robbing_depth_db": { "description": "The Robbing Depth parameter's default, dB; 0 is none.", "type": "number", "minimum": -12, "maximum": 0 },
     "drawbar_law": { "description": "The gain at drawbar position 0 to 8 relative to position 8: 9 numbers, 0 to 1, the first 0, the last 1, never decreasing.", "type": "array", "minItems": 9, "maxItems": 9, "items": { "type": "number", "minimum": 0, "maximum": 1 } },
     "foldback_db_per_octave": { "description": "The attenuation of the generator's ladder fold, in dB per octave folded; 0 is none. The Out of Range parameter's Fold is not attenuated.", "type": "number", "minimum": -12, "maximum": 0 },
-    "lowest_wheel": { "description": "The lowest wheel the drawbars play; a tap below it folds up an octave. 1 is the whole generator, 13 repeats wheels 13-24 for the 16' bar on the lowest twelve keys.", "type": "integer", "minimum": 1, "maximum": 13 }
+    "lowest_wheel": { "description": "The lowest wheel the drawbars play; a tap below it folds up an octave. 1 is the whole generator, 13 repeats wheels 13-24 for the 16' bar on the lowest twelve keys.", "type": "integer", "minimum": 1, "maximum": 13 },
+    "key_click_model": {
+      "description": "Per-busbar silver-palladium key-click contact bounce and matching-transformer sag parameters.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "contact_bounce": { "type": "number", "minimum": 0, "maximum": 2 },
+        "bounce_spread_ms": { "type": "number", "minimum": 0.1, "maximum": 3 },
+        "transformer_hz": { "type": "number", "minimum": 400, "maximum": 6000 },
+        "transformer_q": { "type": "number", "minimum": 0.3, "maximum": 6 },
+        "transformer_sag": { "type": "number", "minimum": 0, "maximum": 0.5 }
+      }
+    },
+    "amp": {
+      "description": "Tube amp (AO-28 / 6550) asymmetric overdrive, power-supply sag and 9-point transfer curve.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "drive": { "type": "number", "minimum": 0, "maximum": 1 },
+        "asymmetry": { "type": "number", "minimum": 0, "maximum": 1 },
+        "sag": { "type": "number", "minimum": 0, "maximum": 1 },
+        "pre_emphasis_hz": { "type": "number", "minimum": 100, "maximum": 2000 },
+        "tone_lpf_hz": { "type": "number", "minimum": 1500, "maximum": 12000 },
+        "shaper_curve": { "type": "array", "minItems": 9, "maxItems": 9, "items": { "type": "number", "minimum": 0, "maximum": 1 } }
+      }
+    },
+    "rotary": {
+      "description": "Leslie rotary speaker cabinet, crossover, polar pattern, cabinet resonance and dual-mic model.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "crossover_hz": { "type": "number", "minimum": 200, "maximum": 2000 },
+        "horn_slow_hz": { "type": "number", "minimum": 0.2, "maximum": 2 },
+        "horn_fast_hz": { "type": "number", "minimum": 3, "maximum": 10 },
+        "drum_slow_hz": { "type": "number", "minimum": 0.2, "maximum": 2 },
+        "drum_fast_hz": { "type": "number", "minimum": 3, "maximum": 10 },
+        "horn_accel_s": { "type": "number", "minimum": 0.1, "maximum": 5 },
+        "horn_decel_s": { "type": "number", "minimum": 0.1, "maximum": 5 },
+        "drum_accel_s": { "type": "number", "minimum": 0.2, "maximum": 8 },
+        "drum_decel_s": { "type": "number", "minimum": 0.2, "maximum": 8 },
+        "horn_doppler": { "type": "number", "minimum": 0, "maximum": 2 },
+        "drum_doppler": { "type": "number", "minimum": 0, "maximum": 2 },
+        "horn_polar_curve": { "type": "array", "minItems": 8, "maxItems": 8, "items": { "type": "number", "minimum": 0, "maximum": 2 } },
+        "horn_bright_hz": { "type": "number", "minimum": 1000, "maximum": 8000 },
+        "horn_level": { "type": "number", "minimum": 0, "maximum": 2 },
+        "drum_level": { "type": "number", "minimum": 0, "maximum": 2 },
+        "mic_distance": { "type": "number", "minimum": 0.1, "maximum": 2 },
+        "mic_angle_deg": { "type": "number", "minimum": 0, "maximum": 180 },
+        "cabinet_resonance_hz": { "type": "number", "minimum": 80, "maximum": 400 },
+        "cabinet_resonance_db": { "type": "number", "minimum": 0, "maximum": 9 },
+        "cabinet_air": { "type": "number", "minimum": 0, "maximum": 1 }
+      }
+    }
   },
   "$defs": {
     "combo": {

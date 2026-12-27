@@ -24,14 +24,14 @@
 use crate::params::{INFO, PARAM_COUNT};
 
 pub const MAGIC: [u8; 4] = *b"ORG1";
-pub const VERSION: u32 = 9;
+pub const VERSION: u32 = 10;
 /// The longest model id a state holds (`model.rs` allows 128 bytes).
 pub const MAX_ID: usize = 128;
 /// The longest model hash a state holds: 64 hex digits.
 pub const MAX_SHA: usize = 64;
-/// The largest state: the parameters (including the retired slot 24 word in
-/// versions 8 and 9), the longest id and the longest hash.
-pub const MAX_STATE_SIZE: usize = 4 + 4 + 4 * V8_PARAMS + 4 + MAX_ID + 4 + MAX_SHA;
+/// The largest state: the parameters (including the retired slot 24 word and
+/// overdrive/rotary params in version 10), the longest id and the longest hash.
+pub const MAX_STATE_SIZE: usize = 4 + 4 + 4 * V10_PARAMS + 4 + MAX_ID + 4 + MAX_SHA;
 /// Parameters in a version 1 state.
 const V1_PARAMS: usize = 16;
 /// Parameters in a version 2 state (no Key Click).
@@ -46,9 +46,12 @@ const V5_PARAMS: usize = 21;
 const V6_PARAMS: usize = 22;
 /// Parameters in a version 7 state (no voicing model).
 const V7_PARAMS: usize = 24;
-/// Parameter words in a version 8 or 9 state: all 25 parameters (including the
+/// Parameter words in a version 8 or 9 state: 25 parameters (including the
 /// hidden compatibility parameter 24, `TONEWHEEL_MODEL`).
 pub const V8_PARAMS: usize = 25;
+/// Parameter words in a version 10 state: all 28 parameters (adds Overdrive,
+/// Rotary Speaker, Rotary Speed).
+pub const V10_PARAMS: usize = 28;
 
 /// Serialize the parameters and the voicing model's id (at most `MAX_ID`
 /// bytes; a longer one is cut at a character boundary) and hash (at most
@@ -96,7 +99,8 @@ pub fn load(bytes: &[u8]) -> Option<([u32; PARAM_COUNT], Option<SavedModel>)> {
         5 => V5_PARAMS,
         6 => V6_PARAMS,
         7 => V7_PARAMS,
-        8 | VERSION => V8_PARAMS,
+        8 | 9 => V8_PARAMS,
+        VERSION => V10_PARAMS,
         _ => return None,
     };
     if bytes.len() < 8 + 4 * count {
@@ -327,7 +331,7 @@ mod tests {
     #[test]
     fn a_bad_model_id_is_refused_and_a_long_one_is_cut() {
         let good = save(&[0; PARAM_COUNT], "abc", "");
-        let at = 8 + 4 * V8_PARAMS;
+        let at = 8 + 4 * V10_PARAMS;
         let mut long = good.clone();
         long[at..at + 4].copy_from_slice(&(MAX_ID as u32 + 1).to_le_bytes());
         long.extend(vec![b'a'; MAX_ID]);
@@ -345,11 +349,19 @@ mod tests {
     #[test]
     fn a_version_8_state_loads_with_its_id_and_no_hash() {
         // The 0.1.x layout: 25 parameter words (including hidden compat param 24) and an id, nothing after it.
-        let mut params = [0; PARAM_COUNT];
-        params[crate::params::TONEWHEEL_MODEL] = 3;
-        let mut buf = save(&params, "org.oscairn.organ.setbfree", "");
-        buf[4..8].copy_from_slice(&8u32.to_le_bytes());
-        buf.truncate(buf.len() - 4);
+        let mut buf = Vec::from(MAGIC);
+        buf.extend(8u32.to_le_bytes());
+        for i in 0..V8_PARAMS {
+            let v = if i == crate::params::TONEWHEEL_MODEL {
+                3u32
+            } else {
+                0u32
+            };
+            buf.extend(v.to_le_bytes());
+        }
+        let id = b"org.oscairn.organ.setbfree";
+        buf.extend((id.len() as u32).to_le_bytes());
+        buf.extend_from_slice(id);
         let (got, model) = load(&buf).expect("version 8 state rejected");
         assert_eq!(got[crate::params::TONEWHEEL_MODEL], 3);
         assert_eq!(

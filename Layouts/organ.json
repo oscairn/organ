@@ -53,6 +53,16 @@
         {"element": "switch", "label": "1' Cancel", "parameter": {"id": 22}, "visible": {"parameter": {"id": 18}, "value": 0}, "place": {"x": 6, "y": 0, "w": 6, "h": 1}},
         {"element": "knob", "label": "Drawbar Drop", "parameter": {"id": 23}, "visible": {"parameter": {"id": 18}, "value": 0}, "place": {"x": 12, "y": 0, "w": 6, "h": 1}}
       ]
+    },
+    {
+      "id": "rotary",
+      "title": "Amp & Rotary",
+      "elements": [
+        {"element": "label", "text": "Tube Amp & Leslie Rotary"},
+        {"element": "knob", "label": "Overdrive", "parameter": {"id": 25}, "place": {"x": 0, "y": 0, "w": 6, "h": 1}},
+        {"element": "switch", "label": "Rotary Speaker", "parameter": {"id": 26}, "place": {"x": 6, "y": 0, "w": 6, "h": 1}},
+        {"element": "list", "label": "Rotary Speed", "parameter": {"id": 27}, "place": {"x": 12, "y": 0, "w": 6, "h": 1}}
+      ]
     }
   ]
 }

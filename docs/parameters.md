@@ -90,6 +90,9 @@ has. See [models.md](models.md).
 | 22 | Percussion 1' Cancel | 0 | 1 | 1 | yes | 0 `Off`, 1 `On` | percussion | Yes (`perc_cancel_1ft`) | With On, the 1' drawbar is silent on every key while Percussion is on, as on a B-3. With Off it sounds. A state from before this parameter existed loads On. |
 | 23 | Percussion Drawbar Drop | -6 | 0 | -3 | no | dB, shown as `-3.0 dB` | percussion | Yes (`perc_normal_drawbar_drop_db`) | How far every drawbar drops while Percussion is on at level `Normal`, in dB. Percussion's own level is untouched; at `Soft` the drawbars are not lowered. 0 is no drop. A state from before this parameter existed loads at -3. |
 | 24 | Tonewheel Model | 0 | 63 | 0 | yes | legacy model index (hidden, read-only) | none | No | Hidden read-only compatibility parameter retained so 0.1.x saved states pass parameter-compatibility checks; voicing selection uses the `voicing` item picker (`oscairn.item-choice/draft-1`). |
+| 25 | Overdrive | 0 | 1 | 0 | no | 0% to 100% | rotary | Yes (`amp.drive`) | Tube amp (AO-28 / 6550) asymmetric overdrive and bass-driven power-supply sag depth. 0% bypasses the tube stage. |
+| 26 | Rotary Speaker | 0 | 1 | 0 | yes | 0 `Off`, 1 `On` | rotary | Yes (`rotary.enabled`) | Enables or bypasses the built-in Leslie rotary speaker cabinet, crossover, polar beaming and dual-mic stereo simulation. |
+| 27 | Rotary Speed | 0 | 2 | 0 | yes | 0 `Slow`, 1 `Fast`, 2 `Brake` | rotary | No | Leslie rotary speaker speed target: Chorale (slow), Tremolo (fast) or Brake (stop), with independent horn and bass-drum inertia ramps. |
 
 ## Parameters that have a model field
 
@@ -102,6 +105,8 @@ Four parameters take their default from the loaded voicing model
 | Robbing Depth (21) | `robbing_depth_db` |
 | Percussion 1' Cancel (22) | `perc_cancel_1ft` |
 | Percussion Drawbar Drop (23) | `perc_normal_drawbar_drop_db` |
+| Overdrive (25) | `amp.drive` |
+| Rotary Speaker (26) | `rotary.enabled` |
 
 When a model is chosen via the host's picker (`oscairn.item-choice/draft-1`),
 these four are set to the model's values, their defaults become the model's,

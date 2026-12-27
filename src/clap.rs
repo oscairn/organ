@@ -703,10 +703,17 @@ unsafe extern "C" fn plugin_process(
                             (e.note_id, e.port_index, e.channel),
                         );
                     }
-                } else if ty == CLAP_EVENT_NOTE_OFF || ty == CLAP_EVENT_NOTE_CHOKE {
+                } else if ty == CLAP_EVENT_NOTE_OFF {
                     let e = unsafe { &*(header as *const clap_event_note) };
                     if (0..128).contains(&e.key) {
                         inst.engine.note_off(e.key as u8, time);
+                    }
+                } else if ty == CLAP_EVENT_NOTE_CHOKE {
+                    let e = unsafe { &*(header as *const clap_event_note) };
+                    if e.key == -1 {
+                        inst.engine.choke_all(time);
+                    } else if (0..128).contains(&e.key) {
+                        inst.engine.note_choke(e.key as u8, time);
                     }
                 } else if ty == CLAP_EVENT_PARAM_VALUE {
                     let e = unsafe { &*(header as *const clap_event_param_value) };
@@ -720,11 +727,12 @@ unsafe extern "C" fn plugin_process(
                         inst.note_on(key, e.data[2] as f64 / 127.0, time, addr);
                     } else if status == 0x80 || (status == 0x90 && e.data[2] == 0) {
                         inst.engine.note_off(key, time);
-                    } else if status == 0xB0 && e.data[1] == 64 {
-                        // Sustain pedal. Other MIDI CCs are not handled:
-                        // TODO(historical): no CC for volume, rotary or the
-                        // percussion; the organ has no other MIDI control.
-                        inst.engine.sustain(e.data[2] >= 64, time);
+                    } else if status == 0xB0 {
+                        match e.data[1] {
+                            64 => inst.engine.sustain(e.data[2] >= 64, time),
+                            120 | 123 => inst.engine.choke_all(time),
+                            _ => {}
+                        }
                     }
                 }
             }
@@ -912,6 +920,7 @@ fn choice_names(id: clap_id) -> Option<[&'static str; 2]> {
         VOICING => ["Vox Continental", "Farfisa Compact"],
         OUT_OF_RANGE => ["Extend", "Fold"],
         PERC_CANCEL => ["Off", "On"],
+        ROTARY_BYPASS => ["Off", "On"],
         _ => return None,
     })
 }
@@ -926,13 +935,15 @@ unsafe extern "C" fn params_value_to_text(
     if out.is_null() || cap == 0 {
         return false;
     }
-    let text = if id == crate::params::VOLUME as u32 {
+    let text = if id == crate::params::VOLUME as u32 || id == crate::params::OVERDRIVE as u32 {
         format!("{:.0}%", value * 100.0)
     } else if let Some(names) = choice_names(id) {
         names[(value.round() as usize).min(1)].to_string()
     } else if id == crate::params::VIBRATO as u32 {
         ["Off", "V1", "V2", "V3", "C1", "C2", "C3", "Pitch"][(value.round() as usize).min(7)]
             .to_string()
+    } else if id == crate::params::ROTARY_SPEED as u32 {
+        ["Slow", "Fast", "Brake"][(value.round() as usize).min(2)].to_string()
     } else if (id as usize) < PARAM_COUNT && !crate::params::INFO[id as usize].stepped {
         // The continuous parameters past Volume are levels in dB.
         format!("{value:.1} dB")
@@ -963,7 +974,7 @@ unsafe extern "C" fn params_text_to_value(
         return false;
     };
     let text = text.trim();
-    let value = if id == crate::params::VOLUME as u32 {
+    let value = if id == crate::params::VOLUME as u32 || id == crate::params::OVERDRIVE as u32 {
         // "70%", "70", "0.7" are all accepted; a bare number is a fraction.
         let Some(rest) = text.strip_suffix('%') else {
             return text
@@ -991,6 +1002,12 @@ unsafe extern "C" fn params_text_to_value(
             .iter()
             .position(|n| *n == lower)
         {
+            Some(i) => i as f64,
+            None => return false,
+        }
+    } else if id == crate::params::ROTARY_SPEED as u32 {
+        let lower = text.to_ascii_lowercase();
+        match ["slow", "fast", "brake"].iter().position(|n| *n == lower) {
             Some(i) => i as f64,
             None => return false,
         }

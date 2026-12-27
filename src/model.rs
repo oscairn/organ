@@ -16,9 +16,12 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value};
 
 use crate::params::{
-    clamp_raw, INFO, OUT_OF_RANGE, PARAM_COUNT, PERC_CANCEL, PERC_DROP, ROBBING_DEPTH,
+    clamp_raw, INFO, OUT_OF_RANGE, OVERDRIVE, PARAM_COUNT, PERC_CANCEL, PERC_DROP, ROBBING_DEPTH,
+    ROTARY_BYPASS,
 };
-use crate::voicing::{ComboVoicing, FilterShape, Voicing, Wave, FOOTAGES};
+use crate::voicing::{
+    AmpModel, ComboVoicing, FilterShape, KeyClickModel, RotaryModel, Voicing, Wave, FOOTAGES,
+};
 use crate::wheels::{OutOfRange, WHEEL_COUNT};
 
 /// The most models an instance lists, the built-in one included.
@@ -39,7 +42,7 @@ pub const MAX_FILE_BYTES: usize = 1 << 20;
 pub const MAX_CYCLE: usize = 4096;
 
 /// Every field a file may have, in the order docs/models.md lists them.
-pub const FIELDS: [&str; 17] = [
+pub const FIELDS: [&str; 20] = [
     "format",
     "version",
     "info",
@@ -57,6 +60,9 @@ pub const FIELDS: [&str; 17] = [
     "drawbar_law",
     "foldback_db_per_octave",
     "lowest_wheel",
+    "key_click_model",
+    "amp",
+    "rotary",
 ];
 
 /// The id of the built-in model, the one the plugin has without any file.
@@ -81,17 +87,27 @@ const INFO_MEMBERS: [&str; 9] = [
 ];
 
 /// The parameters a model gives a default to, one per field: Out of Range,
-/// Robbing Depth, Percussion 1' Cancel and Percussion Drawbar Drop.
-pub const MODEL_PARAMETERS: [usize; 4] = [OUT_OF_RANGE, ROBBING_DEPTH, PERC_CANCEL, PERC_DROP];
+/// Robbing Depth, Percussion 1' Cancel, Percussion Drawbar Drop, Overdrive and
+/// Rotary Speaker.
+pub const MODEL_PARAMETERS: [usize; 6] = [
+    OUT_OF_RANGE,
+    ROBBING_DEPTH,
+    PERC_CANCEL,
+    PERC_DROP,
+    OVERDRIVE,
+    ROTARY_BYPASS,
+];
 
 /// Every parameter's default under `voicing`: the parameter table's, with the
-/// four of `MODEL_PARAMETERS` from the voicing's fields.
+/// six of `MODEL_PARAMETERS` from the voicing's fields.
 pub fn parameter_defaults(voicing: &Voicing) -> [u32; PARAM_COUNT] {
     let mut d = INFO.map(|info| info.default);
     d[OUT_OF_RANGE] = (voicing.out_of_range == OutOfRange::Fold) as u32;
     d[ROBBING_DEPTH] = clamp_raw(ROBBING_DEPTH, voicing.robbing_depth_db as f64);
     d[PERC_CANCEL] = voicing.perc_cancel_1ft as u32;
     d[PERC_DROP] = clamp_raw(PERC_DROP, voicing.perc_normal_drawbar_drop_db as f64);
+    d[OVERDRIVE] = clamp_raw(OVERDRIVE, voicing.amp.drive as f64);
+    d[ROTARY_BYPASS] = voicing.rotary.enabled as u32;
     d
 }
 
@@ -365,6 +381,15 @@ pub fn parse(text: &str) -> Result<Model, String> {
         }
         v.lowest_wheel = wheel as u8;
     }
+    if let Some(x) = obj.get("key_click_model") {
+        v.key_click_model = parse_key_click_model(x)?;
+    }
+    if let Some(x) = obj.get("amp") {
+        v.amp = parse_amp_model(x)?;
+    }
+    if let Some(x) = obj.get("rotary") {
+        v.rotary = parse_rotary_model(x)?;
+    }
     Ok(Model {
         id,
         name,
@@ -506,6 +531,186 @@ fn drawbar_law(x: &Value) -> Result<[f32; 9], String> {
         }
     }
     Ok(law)
+}
+
+/// Per-busbar key-click contact bounce and matching-transformer sag.
+fn parse_key_click_model(x: &Value) -> Result<KeyClickModel, String> {
+    let e = x.as_object().ok_or("`key_click_model` is not an object")?;
+    only(
+        e,
+        &[
+            "contact_bounce",
+            "bounce_spread_ms",
+            "transformer_hz",
+            "transformer_q",
+            "transformer_sag",
+        ],
+        "key_click_model",
+    )?;
+    let mut m = KeyClickModel::default();
+    if let Some(v) = e.get("contact_bounce") {
+        m.contact_bounce = number(v, "key_click_model.contact_bounce", 0.0, 2.0)? as f32;
+    }
+    if let Some(v) = e.get("bounce_spread_ms") {
+        m.bounce_spread_ms = number(v, "key_click_model.bounce_spread_ms", 0.1, 3.0)? as f32;
+    }
+    if let Some(v) = e.get("transformer_hz") {
+        m.transformer_hz = number(v, "key_click_model.transformer_hz", 400.0, 6000.0)? as f32;
+    }
+    if let Some(v) = e.get("transformer_q") {
+        m.transformer_q = number(v, "key_click_model.transformer_q", 0.3, 6.0)? as f32;
+    }
+    if let Some(v) = e.get("transformer_sag") {
+        m.transformer_sag = number(v, "key_click_model.transformer_sag", 0.0, 0.5)? as f32;
+    }
+    Ok(m)
+}
+
+/// Tube amp (AO-28 / 6550) asymmetric overdrive and power-supply sag.
+fn parse_amp_model(x: &Value) -> Result<AmpModel, String> {
+    let e = x.as_object().ok_or("`amp` is not an object")?;
+    only(
+        e,
+        &[
+            "drive",
+            "asymmetry",
+            "sag",
+            "pre_emphasis_hz",
+            "tone_lpf_hz",
+            "shaper_curve",
+        ],
+        "amp",
+    )?;
+    let mut m = AmpModel::default();
+    if let Some(v) = e.get("drive") {
+        m.drive = number(v, "amp.drive", 0.0, 1.0)? as f32;
+    }
+    if let Some(v) = e.get("asymmetry") {
+        m.asymmetry = number(v, "amp.asymmetry", 0.0, 1.0)? as f32;
+    }
+    if let Some(v) = e.get("sag") {
+        m.sag = number(v, "amp.sag", 0.0, 1.0)? as f32;
+    }
+    if let Some(v) = e.get("pre_emphasis_hz") {
+        m.pre_emphasis_hz = number(v, "amp.pre_emphasis_hz", 100.0, 2000.0)? as f32;
+    }
+    if let Some(v) = e.get("tone_lpf_hz") {
+        m.tone_lpf_hz = number(v, "amp.tone_lpf_hz", 1500.0, 12000.0)? as f32;
+    }
+    if let Some(v) = e.get("shaper_curve") {
+        let curve = numbers::<9>(v, "amp.shaper_curve", 0.0, 1.0)?;
+        for i in 1..9 {
+            if curve[i] < curve[i - 1] {
+                return Err(format!(
+                    "`amp.shaper_curve[{i}]` is {}: below `amp.shaper_curve[{}]` ({})",
+                    curve[i],
+                    i - 1,
+                    curve[i - 1]
+                ));
+            }
+        }
+        m.shaper_curve = curve;
+    }
+    Ok(m)
+}
+
+/// Leslie rotary speaker cabinet, crossover, polar pattern and dual-mic model.
+fn parse_rotary_model(x: &Value) -> Result<RotaryModel, String> {
+    let e = x.as_object().ok_or("`rotary` is not an object")?;
+    only(
+        e,
+        &[
+            "enabled",
+            "crossover_hz",
+            "horn_slow_hz",
+            "horn_fast_hz",
+            "drum_slow_hz",
+            "drum_fast_hz",
+            "horn_accel_s",
+            "horn_decel_s",
+            "drum_accel_s",
+            "drum_decel_s",
+            "horn_doppler",
+            "drum_doppler",
+            "horn_polar_curve",
+            "horn_bright_hz",
+            "horn_level",
+            "drum_level",
+            "mic_distance",
+            "mic_angle_deg",
+            "cabinet_resonance_hz",
+            "cabinet_resonance_db",
+            "cabinet_air",
+        ],
+        "rotary",
+    )?;
+    let mut m = RotaryModel::default();
+    if let Some(v) = e.get("enabled") {
+        m.enabled = v
+            .as_bool()
+            .ok_or(format!("`rotary.enabled` is {v}: true or false"))?;
+    }
+    if let Some(v) = e.get("crossover_hz") {
+        m.crossover_hz = number(v, "rotary.crossover_hz", 200.0, 2000.0)? as f32;
+    }
+    if let Some(v) = e.get("horn_slow_hz") {
+        m.horn_slow_hz = number(v, "rotary.horn_slow_hz", 0.2, 2.0)? as f32;
+    }
+    if let Some(v) = e.get("horn_fast_hz") {
+        m.horn_fast_hz = number(v, "rotary.horn_fast_hz", 3.0, 10.0)? as f32;
+    }
+    if let Some(v) = e.get("drum_slow_hz") {
+        m.drum_slow_hz = number(v, "rotary.drum_slow_hz", 0.2, 2.0)? as f32;
+    }
+    if let Some(v) = e.get("drum_fast_hz") {
+        m.drum_fast_hz = number(v, "rotary.drum_fast_hz", 3.0, 10.0)? as f32;
+    }
+    if let Some(v) = e.get("horn_accel_s") {
+        m.horn_accel_s = number(v, "rotary.horn_accel_s", 0.1, 5.0)? as f32;
+    }
+    if let Some(v) = e.get("horn_decel_s") {
+        m.horn_decel_s = number(v, "rotary.horn_decel_s", 0.1, 5.0)? as f32;
+    }
+    if let Some(v) = e.get("drum_accel_s") {
+        m.drum_accel_s = number(v, "rotary.drum_accel_s", 0.2, 8.0)? as f32;
+    }
+    if let Some(v) = e.get("drum_decel_s") {
+        m.drum_decel_s = number(v, "rotary.drum_decel_s", 0.2, 8.0)? as f32;
+    }
+    if let Some(v) = e.get("horn_doppler") {
+        m.horn_doppler = number(v, "rotary.horn_doppler", 0.0, 2.0)? as f32;
+    }
+    if let Some(v) = e.get("drum_doppler") {
+        m.drum_doppler = number(v, "rotary.drum_doppler", 0.0, 2.0)? as f32;
+    }
+    if let Some(v) = e.get("horn_polar_curve") {
+        m.horn_polar_curve = numbers::<8>(v, "rotary.horn_polar_curve", 0.0, 2.0)?;
+    }
+    if let Some(v) = e.get("horn_bright_hz") {
+        m.horn_bright_hz = number(v, "rotary.horn_bright_hz", 1000.0, 8000.0)? as f32;
+    }
+    if let Some(v) = e.get("horn_level") {
+        m.horn_level = number(v, "rotary.horn_level", 0.0, 2.0)? as f32;
+    }
+    if let Some(v) = e.get("drum_level") {
+        m.drum_level = number(v, "rotary.drum_level", 0.0, 2.0)? as f32;
+    }
+    if let Some(v) = e.get("mic_distance") {
+        m.mic_distance = number(v, "rotary.mic_distance", 0.1, 2.0)? as f32;
+    }
+    if let Some(v) = e.get("mic_angle_deg") {
+        m.mic_angle_deg = number(v, "rotary.mic_angle_deg", 0.0, 180.0)? as f32;
+    }
+    if let Some(v) = e.get("cabinet_resonance_hz") {
+        m.cabinet_resonance_hz = number(v, "rotary.cabinet_resonance_hz", 80.0, 400.0)? as f32;
+    }
+    if let Some(v) = e.get("cabinet_resonance_db") {
+        m.cabinet_resonance_db = number(v, "rotary.cabinet_resonance_db", 0.0, 9.0)? as f32;
+    }
+    if let Some(v) = e.get("cabinet_air") {
+        m.cabinet_air = number(v, "rotary.cabinet_air", 0.0, 1.0)? as f32;
+    }
+    Ok(m)
 }
 
 /// One transistor voicing: every member stated.

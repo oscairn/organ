@@ -113,6 +113,9 @@ fn every_shipped_model_reads_and_validates_against_the_schema() {
     assert_eq!(
         names,
         [
+            "1959 Vintage B-3 + Leslie 122.ovoicing",
+            "60s Combo Organ.ovoicing",
+            "Clean Studio A-100.ovoicing",
             "Hammond B-3.ovoicing",
             "Hammond C-3.ovoicing",
             "Hammond XK-SK.ovoicing",
@@ -120,6 +123,7 @@ fn every_shipped_model_reads_and_validates_against_the_schema() {
             "Korg CX-3.ovoicing",
             "Nord C2D.ovoicing",
             "Nord Organ 3.ovoicing",
+            "Rock C-3 + Leslie 147.ovoicing",
             "Roland VTW.ovoicing",
             "setBfree.ovoicing"
         ]

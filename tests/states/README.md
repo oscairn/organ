@@ -16,6 +16,7 @@ state check (`oscairn-plugin-check --state-from`) can use the same files.
 - `0.2.5`: B-3 scanner line-box depths and Nord Organ 3 voicing (identical state format `ORG1` version 9).
 - `0.2.6`: 4 ms band-limited key click and quieter key-off click (identical state format `ORG1` version 9).
 - `0.2.7`: tail unit, note-end, late-event, and NaN-velocity fixes (identical state format `ORG1` version 9).
+- `0.2.8`: CLAP RT boundary hardening (identical state format `ORG1` version 9).
 
 ## The files
 

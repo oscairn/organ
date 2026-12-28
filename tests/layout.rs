@@ -51,13 +51,17 @@ fn check_layout(name: &str, schema: &Value) -> Vec<String> {
                 let max_v = element.get("maxVersion").and_then(Value::as_u64);
                 pickers.push((id.to_string(), ty.to_string(), max_v));
             }
-            for reference in [
+            let mut refs: Vec<&Value> = [
                 element.get("parameter"),
                 element.get("visible").and_then(|v| v.get("parameter")),
             ]
             .into_iter()
             .flatten()
-            {
+            .collect();
+            if let Some(params) = element.get("parameters").and_then(Value::as_array) {
+                refs.extend(params.iter());
+            }
+            for reference in refs {
                 match reference.get("id").and_then(Value::as_u64) {
                     Some(id) => {
                         named.insert(id);

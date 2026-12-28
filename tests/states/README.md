@@ -17,6 +17,7 @@ state check (`oscairn-plugin-check --state-from`) can use the same files.
 - `0.2.6`: 4 ms band-limited key click and quieter key-off click (identical state format `ORG1` version 9).
 - `0.2.7`: tail unit, note-end, late-event, and NaN-velocity fixes (identical state format `ORG1` version 9).
 - `0.2.8`: CLAP RT boundary hardening (identical state format `ORG1` version 9).
+- `0.3.0`: busbar key-click, 6550 tube overdrive, and Leslie 122/147 realism overhaul.
 
 ## The files
 

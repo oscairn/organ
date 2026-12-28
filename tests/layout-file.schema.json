@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "oscairn:layout-file:1",
   "title": "An Oscairn plugin layout file",
-  "description": "A plugin's screen as data (RFC 0048, docs/layout-file.md): one versioned file per screen mode, declaring pages of elements that bind the plugin's parameters by module, oscairn.ui field and index. The schema is strict: a field it does not define is refused. It covers the file's shape; resolving a parameter reference (and the {i} row templating), a table or row a visibility rule names, and a place fitting the grid need the plugin's real parameters or cross-checks, so the reference implementation core/control/src/layout.cpp enforces all of it at install.",
+  "description": "A plugin's screen as data (RFC 0048, docs/layout-file.md): one versioned file per screen mode, declaring pages of elements that bind the plugin's parameters by module, oscairn.ui field and index. The schema is strict: a field it does not define is refused. It covers the file's shape; resolving a parameter reference (and the {i} row templating), a table or row a visibility rule names, and a place fitting the grid need the plugin's real parameters or cross-checks, so the reference implementation core/layout/rust/src/lib.rs enforces all of it at install. A reference may name a parameter that is hidden now (CLAP_PARAM_IS_HIDDEN): its control, and a page of such controls alone, is not drawn while it is.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -16,7 +16,11 @@
       "const": "oscairn.layout"
     },
     "version": {
-      "const": 1
+      "enum": [
+        1,
+        2
+      ],
+      "description": "1, or 2 for nested pages, the tabs block and the widget and selection elements (RFC 0051)."
     },
     "screen": {
       "type": "object",
@@ -84,29 +88,54 @@
         "type": "string"
       }
     },
+    "tabs": {
+      "description": "Where each level of pages puts its tabs (RFC 0051 step 3); a level without a placement, or a file without the block, gets the host's. No more levels than the pages have (the check counts them).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "levels": {
+          "type": "array",
+          "maxItems": 3,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "placement": {
+                "enum": [
+                  "top",
+                  "bottom",
+                  "left",
+                  "right",
+                  "host"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
     "pages": {
       "type": "array",
       "minItems": 1,
+      "maxItems": 16,
       "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "elements"
-        ],
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "title": {
-            "type": "string"
-          },
-          "elements": {
-            "type": "array",
-            "minItems": 1,
-            "items": {
-              "$ref": "#/$defs/element"
-            }
-          }
+        "$ref": "#/$defs/page"
+      }
+    }
+  },
+  "if": {
+    "properties": {
+      "version": {
+        "const": 1
+      }
+    }
+  },
+  "then": {
+    "properties": {
+      "tabs": false,
+      "pages": {
+        "items": {
+          "$ref": "#/$defs/page1"
         }
       }
     }
@@ -214,11 +243,19 @@
             "drawbar",
             "switch",
             "list",
+            "patch-jack",
+            "stepper",
+            "button",
+            "range",
+            "keyboard",
+            "led",
             "label",
             "image",
             "view",
             "table",
             "detail",
+            "widget",
+            "selection",
             "item-picker"
           ]
         },
@@ -227,38 +264,6 @@
         },
         "id": {
           "type": "string"
-        },
-        "type": {
-          "type": "string"
-        },
-        "none": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 32
-        },
-        "maxVersion": {
-          "type": "integer",
-          "minimum": 0
-        },
-        "filter": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "field",
-            "param"
-          ],
-          "properties": {
-            "field": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 32
-            },
-            "param": {
-              "type": "integer",
-              "minimum": 0,
-              "maximum": 4294967295
-            }
-          }
         },
         "text": {
           "type": "string"
@@ -284,6 +289,18 @@
         "parameter": {
           "$ref": "#/$defs/parameter"
         },
+        "high": {
+          "$ref": "#/$defs/parameter"
+        },
+        "learn": {
+          "type": "boolean"
+        },
+        "icon": {
+          "enum": [
+            "power",
+            "edit"
+          ]
+        },
         "visible": {
           "$ref": "#/$defs/visible"
         },
@@ -307,13 +324,521 @@
           "type": "array",
           "minItems": 1,
           "items": {
-            "$ref": "#/$defs/element"
+            "$ref": "#/$defs/element",
+            "properties": {
+              "element": {
+                "not": {
+                  "enum": [
+                    "selection",
+                    "led"
+                  ]
+                }
+              }
+            }
           }
         },
         "place": {
           "$ref": "#/$defs/place"
+        },
+        "component": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]+$",
+          "maxLength": 256,
+          "description": "A widget's exported component."
+        },
+        "api": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295,
+          "description": "The widget API version the widget was written for (RFC 0051)."
+        },
+        "parameters": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "$ref": "#/$defs/parameter"
+          },
+          "description": "A widget's bound parameters, in the order of its values."
+        },
+        "knobs": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "array",
+            "maxItems": 128,
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 127
+            }
+          },
+          "description": "A widget's screen-knob parameters per entry of its shared selection (#736): indices into its parameters, at most 128 each."
+        },
+        "data": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "A widget's plugin-computed feeds, by name."
+        },
+        "fallback": {
+          "description": "What a widget draws in its place where it cannot be drawn: one element, or a list of them.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/fallback"
+            },
+            {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 128,
+              "items": {
+                "$ref": "#/$defs/fallback"
+              }
+            }
+          ]
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64,
+          "description": "A selection's number of entries (RFC 0051, #716)."
+        },
+        "selection": {
+          "type": "string",
+          "description": "A widget's shared selection: the id of a selection or table on its page."
+        },
+        "type": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^(?!oscairn[. ])(?![\\s\\S]*[^a-z0-9.-])[a-z0-9-]+(?:[.][a-z0-9-]+)+$",
+          "description": "An item type's reverse-DNS ID; Oscairn's own oscairn. types are not pickers (RFC 0052)."
+        },
+        "none": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "default": "Oscairn",
+          "description": "The built-in choice's name, default Oscairn (RFC 0052; the check enforces the byte limit)."
+        },
+        "maxVersion": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295,
+          "default": 0,
+          "description": "The highest item document version read; 0 or absent means any (RFC 0052)."
+        },
+        "filter": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "field",
+            "param"
+          ],
+          "properties": {
+            "field": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32,
+              "pattern": "^(?![\\s\\S]*[^a-z0-9-])[a-z0-9-]+$"
+            },
+            "param": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295,
+              "description": "A stepped parameter's CLAP ID (RFC 0052)."
+            }
+          },
+          "description": "Show items whose fits.<field> contains the current plain value of this stepped parameter."
+        },
+        "groups": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "label",
+              "first"
+            ],
+            "properties": {
+              "label": {
+                "type": "string",
+                "minLength": 1
+              },
+              "first": {
+                "type": "integer",
+                "description": "The parameter's value the group begins at."
+              }
+            }
+          },
+          "description": "A patch-jack's groups of what can be plugged in, in ascending order of first (#906)."
+        },
+        "dead": {
+          "type": "integer",
+          "description": "A patch-jack's dead-patch value: plugged in with no signal, drawn as a muted filled dot (#906)."
+        },
+        "feed": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The plugin-computed feed whose first number lights an led, from 0 to 1 (#906)."
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "element": {
+                "const": "stepper"
+              }
+            },
+            "required": [
+              "element"
+            ]
+          },
+          "then": {
+            "required": [
+              "parameter"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "element": {
+                "const": "button"
+              }
+            },
+            "required": [
+              "element"
+            ]
+          },
+          "then": {
+            "required": [
+              "parameter"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "element": {
+                "const": "keyboard"
+              }
+            },
+            "required": [
+              "element"
+            ]
+          },
+          "then": {
+            "required": [
+              "place"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "element": {
+                "const": "range"
+              }
+            },
+            "required": [
+              "element"
+            ]
+          },
+          "then": {
+            "required": [
+              "parameter",
+              "high"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "element": {
+                "enum": [
+                  "knob",
+                  "slider",
+                  "drawbar",
+                  "switch",
+                  "list"
+                ]
+              }
+            },
+            "required": [
+              "element"
+            ]
+          },
+          "then": {
+            "required": [
+              "parameter"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "element": {
+                "enum": [
+                  "view"
+                ]
+              }
+            },
+            "required": [
+              "element"
+            ]
+          },
+          "then": {
+            "required": [
+              "name"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "element": {
+                "enum": [
+                  "image"
+                ]
+              }
+            },
+            "required": [
+              "element"
+            ]
+          },
+          "then": {
+            "required": [
+              "source"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "element": {
+                "const": "widget"
+              }
+            },
+            "required": [
+              "element"
+            ]
+          },
+          "then": {
+            "required": [
+              "source",
+              "component",
+              "api",
+              "place",
+              "fallback"
+            ],
+            "properties": {
+              "source": {
+                "type": "string",
+                "maxLength": 256,
+                "pattern": "^widgets(?:/(?!(?:[cC][oO][nN]|[pP][rR][nN]|[aA][uU][xX]|[nN][uU][lL]|[cC][oO][mM][1-9]|[lL][pP][tT][1-9]) *(?:[./]|$))[^/\\\\:\\u0000]*[^/\\\\:\\u0000. ])+$",
+                "description": "A .slint file under its layout folder's widgets/, of plain names only."
+              },
+              "text": false,
+              "name": false,
+              "rows": false,
+              "from": false,
+              "parameter": false,
+              "high": false,
+              "icon": false,
+              "columns": false,
+              "elements": false,
+              "count": false
+            },
+            "dependentRequired": {
+              "knobs": [
+                "selection"
+              ]
+            },
+            "allOf": [
+              {
+                "properties": {
+                  "source": {
+                    "pattern": "\\.slint$"
+                  }
+                }
+              }
+            ]
+          },
+          "else": {
+            "properties": {
+              "component": false,
+              "api": false,
+              "parameters": false,
+              "knobs": false,
+              "data": false,
+              "fallback": false,
+              "selection": false
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "element": {
+                "const": "selection"
+              }
+            },
+            "required": [
+              "element"
+            ]
+          },
+          "then": {
+            "required": [
+              "id",
+              "count"
+            ],
+            "properties": {
+              "text": false,
+              "name": false,
+              "rows": false,
+              "from": false,
+              "parameter": false,
+              "high": false,
+              "icon": false,
+              "columns": false,
+              "elements": false,
+              "source": false
+            }
+          },
+          "else": {
+            "properties": {
+              "count": false
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "element": {
+                "const": "item-picker"
+              }
+            },
+            "required": [
+              "element"
+            ]
+          },
+          "then": {
+            "required": [
+              "id",
+              "type"
+            ],
+            "properties": {
+              "id": {
+                "minLength": 1,
+                "maxLength": 32,
+                "pattern": "^(?![\\s\\S]*[^a-z0-9-])[a-z0-9-]+$"
+              },
+              "text": false,
+              "name": false,
+              "rows": false,
+              "from": false,
+              "parameter": false,
+              "high": false,
+              "icon": false,
+              "columns": false,
+              "elements": false,
+              "source": false,
+              "component": false,
+              "api": false,
+              "parameters": false,
+              "knobs": false,
+              "data": false,
+              "selection": false,
+              "fallback": false,
+              "count": false
+            }
+          },
+          "else": {
+            "properties": {
+              "type": false,
+              "none": false,
+              "maxVersion": false,
+              "filter": false
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "element": {
+                "const": "patch-jack"
+              }
+            },
+            "required": [
+              "element"
+            ]
+          },
+          "then": {
+            "required": [
+              "parameter"
+            ],
+            "properties": {
+              "id": false,
+              "text": false,
+              "source": false,
+              "name": false,
+              "rows": false,
+              "from": false,
+              "high": false,
+              "learn": false,
+              "icon": false,
+              "columns": false,
+              "elements": false
+            }
+          },
+          "else": {
+            "properties": {
+              "groups": false,
+              "dead": false
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "element": {
+                "const": "led"
+              }
+            },
+            "required": [
+              "element"
+            ]
+          },
+          "then": {
+            "required": [
+              "feed",
+              "place"
+            ],
+            "properties": {
+              "id": false,
+              "text": false,
+              "source": false,
+              "name": false,
+              "rows": false,
+              "from": false,
+              "parameter": false,
+              "high": false,
+              "learn": false,
+              "icon": false,
+              "columns": false,
+              "elements": false
+            }
+          },
+          "else": {
+            "properties": {
+              "feed": false
+            }
+          }
+        }
+      ]
     },
     "place": {
       "type": "object",
@@ -341,6 +866,215 @@
           "type": "integer",
           "minimum": 1
         }
+      }
+    },
+    "page": {
+      "description": "A first-level page: elements, or pages of its own (docs/layout-file.md \"Pages\").",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "titleFromModule": {
+          "description": "Title the page by the last part of the module path of its first parameter that is not hidden, falling back to title (docs/layout-file.md \"Pages\").",
+          "type": "boolean",
+          "default": false
+        },
+        "elements": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/element"
+          }
+        },
+        "pages": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "items": {
+            "$ref": "#/$defs/page2"
+          }
+        },
+        "knobs": {
+          "$ref": "#/$defs/knobs"
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "elements"
+          ]
+        },
+        {
+          "required": [
+            "pages"
+          ],
+          "properties": {
+            "knobs": false
+          }
+        }
+      ]
+    },
+    "page2": {
+      "description": "A second-level page: elements, or pages of its own.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "titleFromModule": {
+          "description": "Title the page by the last part of the module path of its first parameter that is not hidden, falling back to title (docs/layout-file.md \"Pages\").",
+          "type": "boolean",
+          "default": false
+        },
+        "elements": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/element"
+          }
+        },
+        "pages": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "items": {
+            "$ref": "#/$defs/page3"
+          }
+        },
+        "knobs": {
+          "$ref": "#/$defs/knobs"
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "elements"
+          ]
+        },
+        {
+          "required": [
+            "pages"
+          ],
+          "properties": {
+            "knobs": false
+          }
+        }
+      ]
+    },
+    "page3": {
+      "description": "A page of elements only: a third-level page (three levels at most), or any page of a version 1 file.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "titleFromModule": {
+          "description": "Title the page by the last part of the module path of its first parameter that is not hidden, falling back to title (docs/layout-file.md \"Pages\").",
+          "type": "boolean",
+          "default": false
+        },
+        "elements": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/element"
+          }
+        },
+        "knobs": {
+          "$ref": "#/$defs/knobs"
+        }
+      },
+      "required": [
+        "elements"
+      ]
+    },
+    "knobs": {
+      "description": "What the screen knobs play while the page shows, first to last (#473).",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 64,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "parameter"
+        ],
+        "properties": {
+          "parameter": {
+            "$ref": "#/$defs/parameter"
+          },
+          "label": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "fallback": {
+      "description": "An element of a widget's fallback: one control, label or view.",
+      "$ref": "#/$defs/element",
+      "required": [
+        "element"
+      ],
+      "properties": {
+        "element": {
+          "enum": [
+            "knob",
+            "slider",
+            "drawbar",
+            "switch",
+            "list",
+            "patch-jack",
+            "stepper",
+            "button",
+            "range",
+            "label",
+            "view"
+          ]
+        }
+      }
+    },
+    "element1": {
+      "description": "An element of a version 1 file: no widget, no selection.",
+      "$ref": "#/$defs/element",
+      "properties": {
+        "element": {
+          "not": {
+            "enum": [
+              "widget",
+              "selection"
+            ]
+          }
+        },
+        "elements": {
+          "items": {
+            "$ref": "#/$defs/element1"
+          }
+        }
+      }
+    },
+    "page1": {
+      "description": "A page of a version 1 file.",
+      "$ref": "#/$defs/page3",
+      "properties": {
+        "elements": {
+          "items": {
+            "$ref": "#/$defs/element1"
+          }
+        },
+        "knobs": false
       }
     }
   }

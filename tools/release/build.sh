@@ -41,7 +41,7 @@ case $want in
 esac
 clap=$build/release/$lib
 cp "$clap" "$out/$NAME-$platform.clap"
-# The layout files ship beside the build (docs/layout-file.md): the host reads Layouts/ next to the .clap.
+# The layout files and widgets ship beside the build (docs/layout-file.md): the host reads Layouts/ next to the .clap.
 mkdir -p "$out/Layouts"
-cp Layouts/*.json "$out/Layouts/"
+cp -R Layouts/. "$out/Layouts/"
 echo "build.sh: built $out/$NAME-$platform.clap"

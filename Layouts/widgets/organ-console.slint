@@ -1,0 +1,194 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Interactive Tonewheel Organ Console Overview (widget API 1):
+// 9 Harmonic Drawbars + Percussion + Scanner Vibrato/Chorus + 6550 Tube Amp + Leslie 122/147 Rotary.
+import { OscairnWidget, Theme, Stop } from "@oscairn/widget-1.slint";
+import { HBar, DrawbarBank, LesliePanel } from "organ-parts.slint";
+
+export component OrganConsole inherits OscairnWidget {
+    in property <[float]> values;
+    in property <[string]> texts;
+    in property <[int]> steps;
+    in property <int> focused: -1;
+    out property <[Stop]> stops: [
+        { x: 0.015, y: 0.14, w: 0.055, h: 0.82, label: "Drawbar 16'", kind: "value", index: 0 },
+        { x: 0.072, y: 0.14, w: 0.055, h: 0.82, label: "Drawbar 5 1/3'", kind: "value", index: 1 },
+        { x: 0.129, y: 0.14, w: 0.055, h: 0.82, label: "Drawbar 8'", kind: "value", index: 2 },
+        { x: 0.186, y: 0.14, w: 0.055, h: 0.82, label: "Drawbar 4'", kind: "value", index: 3 },
+        { x: 0.243, y: 0.14, w: 0.055, h: 0.82, label: "Drawbar 2 2/3'", kind: "value", index: 4 },
+        { x: 0.300, y: 0.14, w: 0.055, h: 0.82, label: "Drawbar 2'", kind: "value", index: 5 },
+        { x: 0.357, y: 0.14, w: 0.055, h: 0.82, label: "Drawbar 1 3/5'", kind: "value", index: 6 },
+        { x: 0.414, y: 0.14, w: 0.055, h: 0.82, label: "Drawbar 1 1/3'", kind: "value", index: 7 },
+        { x: 0.471, y: 0.14, w: 0.055, h: 0.82, label: "Drawbar 1'", kind: "value", index: 8 },
+        { x: 0.545, y: 0.12, w: 0.115, h: 0.18, label: "Percussion", kind: "value", index: 9 },
+        { x: 0.665, y: 0.12, w: 0.115, h: 0.18, label: "Percussion Harmonic", kind: "value", index: 10 },
+        { x: 0.545, y: 0.31, w: 0.115, h: 0.18, label: "Percussion Decay", kind: "value", index: 11 },
+        { x: 0.665, y: 0.31, w: 0.115, h: 0.18, label: "Percussion Level", kind: "value", index: 12 },
+        { x: 0.790, y: 0.12, w: 0.195, h: 0.37, label: "Vibrato/Chorus", kind: "value", index: 13 },
+        { x: 0.545, y: 0.53, w: 0.195, h: 0.21, label: "Overdrive", kind: "value", index: 17 },
+        { x: 0.545, y: 0.75, w: 0.195, h: 0.21, label: "Key Click", kind: "value", index: 14 },
+        { x: 0.750, y: 0.53, w: 0.235, h: 0.14, label: "Rotary Speaker", kind: "value", index: 18 },
+        { x: 0.750, y: 0.68, w: 0.235, h: 0.28, label: "Rotary Speed", kind: "value", index: 19 },
+        { x: 0.015, y: 0.02, w: 0.240, h: 0.10, label: "Generator Type", kind: "value", index: 15 },
+        { x: 0.460, y: 0.02, w: 0.070, h: 0.10, label: "1' Cancel", kind: "value", index: 16 }
+    ];
+    callback select(int); callback begin(int); callback set(int, float); callback end(int);
+
+    property <bool> compact: root.width < 700px || root.height < 270px;
+    property <bool> tight: root.width < 520px || root.height < 210px;
+    property <length> pad: compact ? 6px : 10px;
+    property <length> gp: compact ? 5px : 8px;
+    property <length> top: pad + (compact ? 0px : 24px);
+    property <length> bw: max(200px, root.width - 2 * pad);
+    property <length> bh: max(120px, root.height - top - pad);
+    property <length> f0: tight ? max(8px, Theme.small * 0.68) : (compact ? max(9px, Theme.small * 0.74) : Theme.small * 0.80);
+
+    property <length> dw: bw * 0.53;
+    property <length> rx: pad + dw + gp;
+    property <length> rw: bw - dw - gp;
+    property <length> rh1: (bh - gp) * 0.46;
+    property <length> rh2: bh - gp - rh1;
+
+    property <bool> is-combo: root.values[15] > 0.5;
+    property <bool> perc-on: !is-combo && root.values[9] > 0.5;
+    property <bool> cancel-1: perc-on && root.values[16] > 0.5;
+    property <int> vib-idx: round(clamp(root.values[13], 0, 1) * 7);
+    property <bool> rot-on: root.values[18] > 0.5;
+    property <int> rot-spd: round(clamp(root.values[19], 0, 1) * 2);
+
+    property <[string]> vib-names: ["OFF", "V1", "V2", "V3", "C1", "C2", "C3", "PT"];
+
+    Rectangle { width: 100%; height: 100%; background: Theme.background; border-radius: Theme.radius; border-width: Theme.hair; border-color: Theme.border.with-alpha(0.6); }
+
+    // Desktop status strip
+    Rectangle {
+        visible: !root.compact; x: root.pad; y: 4px; width: root.bw; height: 20px;
+        Rectangle {
+            x: 0; y: 1px; width: 118px; height: 18px; background: Theme.accent; border-radius: 3px;
+            Text { width: 100%; height: 100%; text: "org.oscairn.organ"; color: Theme.on-accent; font-size: root.f0; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+        }
+        Rectangle {
+            x: 126px; y: 1px; width: 146px; height: 18px; background: Theme.positive.with-alpha(0.18);
+            border-width: root.focused == 18 ? Theme.stroke : Theme.hair; border-color: root.focused == 18 ? Theme.focus : Theme.positive.with-alpha(0.5); border-radius: 3px;
+            Text { width: 100%; height: 100%; text: root.is-combo ? "TRANSISTOR · COMBO" : "TONEWHEEL · B-3"; color: Theme.positive; font-size: root.f0; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+            TouchArea { clicked => { root.select(18); root.begin(15); root.set(15, root.is-combo ? 0 : 1); root.end(15); } }
+        }
+        Rectangle {
+            x: 280px; y: 1px; width: 132px; height: 18px; background: Theme.surface; border-width: Theme.hair; border-color: Theme.border; border-radius: 3px;
+            Text { width: 100%; height: 100%; text: "REG " + root.texts[0] + root.texts[1] + " " + root.texts[2] + root.texts[3] + root.texts[4] + root.texts[5] + " " + root.texts[6] + root.texts[7] + root.texts[8]; color: Theme.ink; font-size: root.f0; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+        }
+        Text { x: parent.width - 210px; width: 210px; height: 20px; text: "Pull drawbars · tap switches"; color: Theme.muted; font-size: root.f0; horizontal-alignment: right; vertical-alignment: center; }
+    }
+
+    // LEFT: 9 Harmonic Drawbars
+    DrawbarBank {
+        x: root.pad; y: root.top; width: root.dw; height: root.bh;
+        values: root.values; texts: root.texts; focused: root.focused;
+        is-combo: root.is-combo; cancel-1: root.cancel-1; compact: root.compact; f0: root.f0;
+        select-bar(i) => { root.select(i); }
+        begin-bar(i) => { root.begin(i); }
+        set-bar(i, v) => { root.set(i, v); }
+        end-bar(i) => { root.end(i); }
+    }
+
+    // TOP-RIGHT A: Percussion
+    Rectangle {
+        property <length> p: root.compact ? 5px : 7px;
+        property <length> hh: root.compact ? 16px : 19px;
+        property <length> pw: (root.rw - root.gp) * 0.52;
+        property <length> cw: (pw - 3 * p) / 2;
+        property <length> ch: (root.rh1 - hh - 3 * p) / 2;
+        x: root.rx; y: root.top; width: pw; height: root.rh1;
+        background: Theme.surface; border-radius: 4px; border-width: Theme.hair;
+        border-color: root.perc-on ? Theme.accent.with-alpha(0.65) : Theme.border;
+        opacity: root.is-combo ? 0.35 : 1.0; clip: true;
+
+        Text { x: p; y: 2px; width: parent.width - 28px; height: hh; text: "PERCUSSION"; color: Theme.ink; font-size: root.f0; font-weight: 700; vertical-alignment: center; }
+        Rectangle { x: parent.width - p - 8px; y: 2px + (hh - 8px) / 2; width: 8px; height: 8px; border-radius: 4px; background: root.perc-on ? Theme.accent : Theme.raised; border-width: 1px; border-color: root.perc-on ? Theme.accent : Theme.border; }
+
+        for b in 4: Rectangle {
+            property <int> pi: 9 + b; property <bool> act: root.values[pi] > 0.5;
+            x: p + mod(b, 2) * (cw + p); y: hh + p + floor(b / 2) * (ch + p); width: cw; height: ch;
+            background: act ? (b == 0 ? Theme.accent : Theme.accent.with-alpha(0.22)) : Theme.raised; border-radius: 3px;
+            border-width: root.focused == pi ? Theme.stroke : Theme.hair; border-color: root.focused == pi ? Theme.focus : (act ? Theme.accent : Theme.border);
+            Text { width: 100%; height: 100%; text: b == 0 ? (act ? "ON" : "OFF") : (b == 1 ? (act ? "3RD" : "2ND") : (b == 2 ? (act ? "SLOW" : "FAST") : (act ? "NORM" : "SOFT"))); color: (b == 0 && act) ? Theme.on-accent : (act ? Theme.accent : Theme.ink); font-size: root.f0; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+            TouchArea { clicked => { root.select(pi); root.begin(pi); root.set(pi, act ? 0 : 1); root.end(pi); } }
+        }
+    }
+
+    // TOP-RIGHT B: Scanner Vibrato / Chorus
+    Rectangle {
+        property <length> p: root.compact ? 5px : 7px;
+        property <length> hh: root.compact ? 16px : 19px;
+        property <length> sw: (root.rw - root.gp) * 0.48;
+        property <length> cw: (sw - 2 * p - 9px) / 4;
+        property <length> ch: (root.rh1 - hh - 3 * p) / 2;
+        x: root.rx + (root.rw - root.gp) * 0.52 + root.gp; y: root.top; width: sw; height: root.rh1;
+        background: Theme.surface; border-radius: 4px; clip: true;
+        border-width: root.focused == 13 ? Theme.stroke : Theme.hair;
+        border-color: root.focused == 13 ? Theme.focus : (root.vib-idx > 0 ? Theme.operators[2].with-alpha(0.65) : Theme.border);
+
+        Text { x: p; y: 2px; width: parent.width * 0.58; height: hh; text: "SCANNER"; color: Theme.ink; font-size: root.f0; font-weight: 700; vertical-alignment: center; }
+        Text { x: parent.width * 0.55; y: 2px; width: parent.width * 0.45 - p; height: hh; text: root.texts[13]; color: root.vib-idx > 0 ? Theme.operators[2] : Theme.muted; font-size: root.f0; font-weight: 700; horizontal-alignment: right; vertical-alignment: center; }
+
+        for v in 8: Rectangle {
+            property <bool> sel: root.vib-idx == v;
+            x: p + mod(v, 4) * (cw + 3px); y: hh + p + floor(v / 4) * (ch + p); width: cw; height: ch;
+            background: sel ? (v == 0 ? Theme.raised : Theme.operators[2]) : Theme.background; border-radius: 3px;
+            border-width: sel ? 1.5px : Theme.hair; border-color: sel ? (v == 0 ? Theme.ink : Theme.operators[2]) : Theme.border.with-alpha(0.5);
+            Text { width: 100%; height: 100%; text: root.vib-names[v]; color: sel ? (v == 0 ? Theme.ink : Theme.on-accent) : Theme.muted; font-size: root.f0; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+            TouchArea { clicked => { root.select(13); root.begin(13); root.set(13, v / 7); root.end(13); } }
+        }
+    }
+
+    // BOTTOM-RIGHT A: 6550 Tube Amp Overdrive & Key Click
+    Rectangle {
+        property <length> p: root.compact ? 5px : 7px;
+        property <length> hh: root.compact ? 16px : 19px;
+        property <length> aw: (root.rw - root.gp) * 0.44;
+        property <length> sh: (root.rh2 - hh - 3 * p) / 2;
+        x: root.rx; y: root.top + root.rh1 + root.gp; width: aw; height: root.rh2;
+        background: Theme.surface; border-radius: 4px; border-width: Theme.hair;
+        border-color: root.values[17] > 0.02 ? Theme.accent.with-alpha(0.6) : Theme.border; clip: true;
+
+        Text { x: p; y: 2px; width: parent.width - 2 * p; height: hh; text: "6550 TUBE AMP"; color: Theme.ink; font-size: root.f0; font-weight: 700; vertical-alignment: center; }
+        Rectangle {
+            x: p; y: hh + p; width: aw - 2 * p; height: sh; background: Theme.raised; border-radius: 3px;
+            border-width: root.focused == 14 ? Theme.stroke : Theme.hair; border-color: root.focused == 14 ? Theme.focus : Theme.border.with-alpha(0.6);
+            Text { x: 5px; y: 2px; width: parent.width * 0.56; height: root.f0 + 4px; text: "DRIVE"; color: Theme.muted; font-size: root.f0; font-weight: 700; vertical-alignment: center; }
+            Text { x: parent.width * 0.52; y: 2px; width: parent.width * 0.48 - 5px; height: root.f0 + 4px; text: root.texts[17]; color: root.values[17] > 0.02 ? Theme.accent : Theme.ink; font-size: root.f0; font-weight: 700; horizontal-alignment: right; vertical-alignment: center; }
+            HBar { x: 5px; y: parent.height - (root.compact ? 9px : 12px); width: max(12px, parent.width - 10px); height: root.compact ? 5px : 7px; val: root.values[17]; fill: root.values[17] > 0.72 ? Theme.danger : Theme.accent; track: Theme.background; }
+            TouchArea {
+                pointer-event(e) => {
+                    if (e.kind == PointerEventKind.down) { root.select(14); root.begin(17); root.set(17, clamp(self.mouse-x / max(1px, parent.width), 0, 1)); }
+                    else if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) { root.end(17); }
+                }
+                moved => { root.set(17, clamp(self.mouse-x / max(1px, parent.width), 0, 1)); }
+            }
+        }
+        Rectangle {
+            x: p; y: hh + 2 * p + sh; width: aw - 2 * p; height: sh; background: Theme.raised; border-radius: 3px;
+            border-width: root.focused == 15 ? Theme.stroke : Theme.hair; border-color: root.focused == 15 ? Theme.focus : Theme.border.with-alpha(0.6);
+            opacity: root.is-combo ? 0.35 : 1.0;
+            Text { x: 5px; y: 2px; width: parent.width * 0.58; height: root.f0 + 4px; text: "CLICK"; color: Theme.muted; font-size: root.f0; font-weight: 700; vertical-alignment: center; }
+            Text { x: parent.width * 0.54; y: 2px; width: parent.width * 0.46 - 5px; height: root.f0 + 4px; text: root.texts[14]; color: Theme.ink; font-size: root.f0; font-weight: 700; horizontal-alignment: right; vertical-alignment: center; }
+            HBar { x: 5px; y: parent.height - (root.compact ? 9px : 12px); width: max(12px, parent.width - 10px); height: root.compact ? 5px : 7px; val: root.values[14]; fill: Theme.operators[1]; track: Theme.background; }
+            TouchArea {
+                pointer-event(e) => {
+                    if (e.kind == PointerEventKind.down) { root.select(15); root.begin(14); root.set(14, round(clamp(self.mouse-x / max(1px, parent.width), 0, 1) * 10) / 10); }
+                    else if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) { root.end(14); }
+                }
+                moved => { root.set(14, round(clamp(self.mouse-x / max(1px, parent.width), 0, 1) * 10) / 10); }
+            }
+        }
+    }
+
+    // BOTTOM-RIGHT B: Leslie 122/147 Rotary Speaker
+    LesliePanel {
+        x: root.rx + (root.rw - root.gp) * 0.44 + root.gp; y: root.top + root.rh1 + root.gp;
+        width: (root.rw - root.gp) * 0.56; height: root.rh2;
+        rot-on: root.rot-on; rot-spd: root.rot-spd; focused: root.focused;
+        compact: root.compact; tight: root.tight; f0: root.f0;
+        toggle-rot => { root.select(16); root.begin(18); root.set(18, root.rot-on ? 0 : 1); root.end(18); }
+        set-spd(m) => { root.select(17); root.begin(19); root.set(19, m / 2); root.end(19); }
+    }
+}

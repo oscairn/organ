@@ -51,6 +51,16 @@ fn layout_pages(path: &str) -> Vec<Vec<String>> {
                     slot.push(page_id.clone());
                 }
             }
+            if let Some(params) = element["parameters"].as_array() {
+                for p in params {
+                    if let Some(id) = p["id"].as_u64() {
+                        let slot: &mut Vec<String> = &mut pages[id as usize];
+                        if !slot.contains(&page_id) {
+                            slot.push(page_id.clone());
+                        }
+                    }
+                }
+            }
         }
     }
     pages

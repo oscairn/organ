@@ -1,6 +1,6 @@
 # Parameters
 
-The organ (`org.oscairn.organ`) has 25 CLAP parameters (24 live parameters plus
+The organ (`org.oscairn.organ`) has 28 CLAP parameters (27 live parameters plus
 a hidden, read-only compatibility parameter at id 24). This file lists every
 one. The table is checked against the code by `tests/docs.rs`: the ids, names,
 minimums, maximums, defaults, stepped flags and layout pages must match
@@ -18,7 +18,7 @@ saved states point at it. New parameters go at the end.
 
 ## How the host sees a parameter
 
-- Every live parameter (0..23) is automatable; parameter 24 (`Tonewheel Model`)
+- Every live parameter (0..23 and 25..27) is automatable; parameter 24 (`Tonewheel Model`)
   is hidden and read-only (`CLAP_PARAM_IS_HIDDEN | CLAP_PARAM_IS_STEPPED |
   CLAP_PARAM_IS_READONLY`). A stepped parameter carries `CLAP_PARAM_IS_STEPPED`
   and takes whole numbers.
@@ -30,16 +30,18 @@ saved states point at it. New parameters go at the end.
   through `clamp_raw`, which clamps to the range and rounds a stepped value, so
   a value outside the table cannot reach the engine.
 - The saved state is `ORG1`, a version, one `u32` per parameter (versions 8 and
-  9 reserve a 25th word for the retired Tonewheel Model parameter), the voicing
+  9 reserve a 25th word for the retired Tonewheel Model parameter; version 10
+  adds words 25..27 for Overdrive, Rotary Speaker and Rotary Speed), the voicing
   model's id and (from version 9) its SHA-256 (`src/state.rs`). The current
-  version is 9. A state from version 1 to 7 has fewer parameters and no model;
+  version is 10. A state from version 1 to 7 has fewer parameters and no model;
   the parameters it lacks load at their defaults below and it plays the built-in
   model. A state with any other version, a bad magic or a bad id or hash fails
   to load. Loading a state keeps its values: the saved model gives the defaults,
   not the values.
 - Value text: `value_to_text` and `text_to_value` use the labels in the table for
-  the choice parameters (text is matched without regard to case), `70%` for
-  Volume, `Off`, `V1`..`V3`, `C1`..`C3` and `Pitch` for Vibrato/Chorus, and
+  the choice parameters (text is matched without regard to case), percentages
+  (e.g. `70%`) for Volume and Overdrive, `Off`, `V1`..`V3`, `C1`..`C3` and
+  `Pitch` for Vibrato/Chorus, `Slow`, `Fast` and `Brake` for Rotary Speed, and
   `-9.0 dB` for the two dB parameters. A drawbar, Percussion and Key Click show
   the plain number.
 
@@ -97,7 +99,7 @@ has. See [models.md](models.md).
 
 ## Parameters that have a model field
 
-Four parameters take their default from the loaded voicing model
+Six parameters take their default from the loaded voicing model
 (`Voicing`, `src/voicing.rs`):
 
 | Parameter | Model field |
@@ -110,7 +112,7 @@ Four parameters take their default from the loaded voicing model
 | Rotary Speaker (26) | `rotary.enabled` |
 
 When a model is chosen via the host's picker (`oscairn.item-choice/draft-1`),
-these four are set to the model's values, their defaults become the model's,
+these six are set to the model's values, their defaults become the model's,
 and the plugin asks the host to read the parameters' info and values again
 (`CLAP_PARAM_RESCAN_INFO | CLAP_PARAM_RESCAN_VALUES`). When a state is loaded, its values stay and only the
 defaults move to its model's. The engine reads the parameters, never the model

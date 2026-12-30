@@ -1063,6 +1063,9 @@ impl Engine {
         self.click_age = 0;
         self.sampled_active = false;
         let Some(bank) = voicing.clicks else { return };
+        if !bank.sample_rate().is_finite() || bank.sample_rate() <= 0.0 {
+            return;
+        }
         let ratio = bank.sample_rate() / self.sample_rate;
         for k in 0..KEYS {
             for kind in 0..2 {
@@ -1215,15 +1218,24 @@ impl Engine {
         let e = 2.0 * (om / 2.0).sin();
         if to_table {
             let (s, c) = (self.osc_s[w] as f64, self.osc_c[w] as f64);
-            let next = s + e * (c - e * s);
-            let phi = s.atan2((next - s * om.cos()) / om.sin());
+            let sin_om = om.sin();
+            let phi = if sin_om.abs() > 1e-12 {
+                let next = s + e * (c - e * s);
+                s.atan2((next - s * om.cos()) / sin_om)
+            } else {
+                0.0
+            };
             self.tab_phase[w] = ((phi / tau).rem_euclid(1.0) * TURN) as u64 as u32;
             (self.osc_s[w], self.osc_c[w], self.osc_e[w]) = (0.0, 0.0, 0.0);
         } else {
             let phi = tau * self.tab_phase[w] as f64 / TURN;
             self.osc_e[w] = e as f32;
             self.osc_s[w] = phi.sin() as f32;
-            self.osc_c[w] = (((phi + om).sin() - phi.sin() * (1.0 - e * e)) / e) as f32;
+            self.osc_c[w] = if e.abs() > 1e-12 {
+                (((phi + om).sin() - phi.sin() * (1.0 - e * e)) / e) as f32
+            } else {
+                0.0
+            };
         }
     }
 
@@ -1606,7 +1618,7 @@ impl Engine {
                 let om = 2.0 * std::f64::consts::PI * self.perc_inc[k][h] as f64 / 4294967296.0;
                 let e = 2.0 * (om / 2.0).sin();
                 self.perc_e[k][h] = e as f32;
-                self.perc_c0[k][h] = (om.sin() / e) as f32;
+                self.perc_c0[k][h] = if e > 0.0 { (om.sin() / e) as f32 } else { 0.0 };
             }
         }
         self.build_fold_gain();
@@ -1731,6 +1743,7 @@ impl Engine {
             age: 0,
             gain: 0.0,
         }; CLICK_VOICES];
+        self.busbar_click.reset();
     }
 
     /// Keep the transistor generator's gain sums only while it renders. Each
@@ -1831,7 +1844,7 @@ impl Engine {
                 }
             }
             for g in 0..L {
-                inv[g] = 1.0 / inc[g] as f32;
+                inv[g] = if inc[g] > 0 { 1.0 / inc[g] as f32 } else { 0.0 };
             }
             for i in 0..n {
                 // The phase after the step, in steps from each edge: a
@@ -1897,7 +1910,12 @@ impl Engine {
             y1 = y;
             out[i] = y;
         }
-        self.combo_fz = [x1, x2, y1, y2];
+        self.combo_fz = [
+            flush_denormal(x1),
+            flush_denormal(x2),
+            flush_denormal(y1),
+            flush_denormal(y2),
+        ];
     }
 
     /// Render one block of `frames` stereo frames into `left` and `right`.
@@ -1948,6 +1966,7 @@ impl Engine {
                 self.event_head += 1;
                 if self.apply(t, params) {
                     d = Derived::new(params, self.perc_coef, &self.drawbar_law, self.sample_rate);
+                    self.sync_generator(&d);
                     self.sync_combo(&d);
                     self.sync_drawbars(&d);
                     self.sync_voicing(params.get(crate::params::VOICING).min(1) as usize);
@@ -2113,6 +2132,18 @@ impl Engine {
                 self.busbar_click.process(out);
             }
 
+            // Keep bypassed post-stages clean so re-enabling them never pops
+            // with stale filter/delay state and `is_silent()` can become true.
+            if d.overdrive <= 1e-4 {
+                self.tube_amp.reset();
+            }
+            if !d.rotary_on {
+                if !self.leslie.is_quiet() {
+                    self.leslie.clear_audio();
+                }
+                self.leslie.advance_silent(n, d.rotary_speed);
+            }
+
             // Scanner: a delay line swept at the scanner rate, on the summed
             // signal once, as on the real organ.
             for (i, &m) in out.iter().enumerate() {
@@ -2158,6 +2189,12 @@ impl Engine {
                     left[pos + i] = o;
                     right[pos + i] = o;
                 }
+            }
+            if d.overdrive > 1e-4 {
+                self.tube_amp.flush_denormals();
+            }
+            if d.rotary_on {
+                self.leslie.flush_denormals();
             }
             pos = end;
         }
@@ -2557,6 +2594,7 @@ impl Engine {
                 let mut e = s;
                 let mut k = s;
                 let mut dk = s;
+                let mut lk = s;
                 for g in 0..4 {
                     let w = b + g * 4;
                     s[g] = F4::load((&self.osc_s[w..w + 4]).try_into().unwrap());
@@ -2570,11 +2608,19 @@ impl Engine {
                         + (F4::load((&pe[w..w + 4]).try_into().unwrap())
                             - F4::load((&pc[w..w + 4]).try_into().unwrap()))
                             * F4::splat(1.0 / n as f32);
+                    lk[g] = F4::load((&self.leak[w..w + 4]).try_into().unwrap());
                 }
                 let mut step = |a: &mut [f32; 4]| {
                     circle_step(&mut s, &mut c, &e);
+                    let v = |g: usize| {
+                        if any_leakage {
+                            s[g] + lk[g] * c[g]
+                        } else {
+                            s[g]
+                        }
+                    };
                     let sum =
-                        F4::load(a) + ((k[0] * s[0] + k[1] * s[1]) + (k[2] * s[2] + k[3] * s[3]));
+                        F4::load(a) + ((k[0] * v(0) + k[1] * v(1)) + (k[2] * v(2) + k[3] * v(3)));
                     sum.store(a);
                     if RAMP {
                         for g in 0..4 {
@@ -2660,12 +2706,25 @@ impl Engine {
             }
             let (s, c, e) = (self.osc_s[w], self.osc_c[w], self.osc_e[w]);
             let want = 1.0 - e * e * 0.25;
+            if want <= 1e-6 {
+                continue;
+            }
             let have = s * s + c * c - e * s * c;
             // One Newton step of 1/sqrt; the error it corrects is tiny.
             let k = 1.5 - 0.5 * have / want;
             self.osc_s[w] = s * k;
             self.osc_c[w] = c * k;
         }
+    }
+}
+
+/// Flush subnormal (denormal) filter state values to zero.
+#[inline(always)]
+fn flush_denormal(x: f32) -> f32 {
+    if x.abs() < 1e-20 {
+        0.0
+    } else {
+        x
     }
 }
 /// One sample of sixteen magic circle oscillators: c -= e s; s += e c.

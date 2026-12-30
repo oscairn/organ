@@ -17,7 +17,7 @@ state check (`oscairn-plugin-check --state-from`) can use the same files.
 - `0.2.6`: 4 ms band-limited key click and quieter key-off click (identical state format `ORG1` version 9).
 - `0.2.7`: tail unit, note-end, late-event, and NaN-velocity fixes (identical state format `ORG1` version 9).
 - `0.2.8`: CLAP RT boundary hardening (identical state format `ORG1` version 9).
-- `0.3.0`: busbar key-click, 6550 tube overdrive, and Leslie 122/147 realism overhaul.
+- `0.3.0`: busbar key-click, 6550 tube overdrive, and Leslie 122/147 realism overhaul (state format `ORG1` version 10: 28 parameters + voicing model id and hash).
 
 ## The files
 
@@ -35,7 +35,7 @@ cargo test --test states generate_0_1_0_states -- --ignored
 
 ## Reading old states
 
-A 0.1.0 state is state format version 8 (a model id, no hash). The current organ writes version 9 (id and hash)
-and still reads version 8: `tests/states.rs` loads each file here, checks the parameters survive a save, and
+A 0.1.0 state is state format version 8 (a model id, no hash). The current organ writes version 10 (28 parameters, id and hash)
+and still reads versions 1 to 9: `tests/states.rs` loads each file here, checks the parameters survive a save, and
 that what it saves loads and saves again unchanged. `org.oscairn.organ.setbfree` and `org.oscairn.organ.hammond-b3`
 resolve by id; the model parameter is a list position, so it is not compared.

@@ -668,6 +668,9 @@ unsafe extern "C" fn plugin_process(
     p: *const clap_plugin,
     process: *const clap_process,
 ) -> clap_process_status {
+    if p.is_null() || process.is_null() {
+        return CLAP_PROCESS_ERROR;
+    }
     let inst = Instance::from_raw(p);
     if !inst.processing {
         return CLAP_PROCESS_SLEEP;
@@ -684,7 +687,7 @@ unsafe extern "C" fn plugin_process(
             let count = size(events);
             for i in 0..count {
                 let header = get(events, i);
-                if header.is_null() {
+                if header.is_null() || unsafe { (*header).space_id } != CLAP_CORE_EVENT_SPACE_ID {
                     continue;
                 }
                 // Every event carries its sample offset; the engine applies it at
@@ -756,7 +759,9 @@ unsafe extern "C" fn plugin_process(
     let left = unsafe { std::slice::from_raw_parts_mut(left, frames) };
     let right = unsafe { std::slice::from_raw_parts_mut(right, frames) };
     inst.engine.render(&inst.params, left, right);
-    inst.sync_host_params();
+    if frames > 0 {
+        inst.sync_host_params();
+    }
 
     // Parameter flush output: a parameter whose stored value is not the one
     // the host last set is reported once.
@@ -932,7 +937,7 @@ unsafe extern "C" fn params_value_to_text(
     out: *mut c_char,
     cap: u32,
 ) -> bool {
-    if out.is_null() || cap == 0 {
+    if out.is_null() || cap == 0 || id as usize >= PARAM_COUNT || !value.is_finite() {
         return false;
     }
     let text = if id == crate::params::VOLUME as u32 || id == crate::params::OVERDRIVE as u32 {
@@ -979,17 +984,17 @@ unsafe extern "C" fn params_text_to_value(
         let Some(rest) = text.strip_suffix('%') else {
             return text
                 .parse::<f64>()
-                .map(|v| v.clamp(0.0, 1.0))
                 .ok()
+                .filter(|v| v.is_finite())
                 .map(|v| {
-                    unsafe { *out = v };
+                    unsafe { *out = v.clamp(0.0, 1.0) };
                     true
                 })
                 .unwrap_or(false);
         };
         match rest.trim().parse::<f64>() {
-            Ok(p) => p.clamp(0.0, 100.0) / 100.0,
-            Err(_) => return false,
+            Ok(p) if p.is_finite() => p.clamp(0.0, 100.0) / 100.0,
+            _ => return false,
         }
     } else if let Some(names) = choice_names(id) {
         match names.iter().position(|n| n.eq_ignore_ascii_case(text)) {
@@ -1017,8 +1022,8 @@ unsafe extern "C" fn params_text_to_value(
             .map_or(text, str::trim)
             .parse::<f64>()
         {
-            Ok(v) => v,
-            Err(_) => return false,
+            Ok(v) if v.is_finite() => v,
+            _ => return false,
         }
     };
     unsafe { *out = value };
@@ -1037,7 +1042,10 @@ unsafe extern "C" fn params_flush(
             let count = size(in_);
             for i in 0..count {
                 let header = get(in_, i);
-                if !header.is_null() && unsafe { (*header).type_ } == CLAP_EVENT_PARAM_VALUE {
+                if !header.is_null()
+                    && unsafe { (*header).space_id } == CLAP_CORE_EVENT_SPACE_ID
+                    && unsafe { (*header).type_ } == CLAP_EVENT_PARAM_VALUE
+                {
                     let e = unsafe { &*(header as *const clap_event_param_value) };
                     set_param(inst, e.param_id, e.value);
                 }

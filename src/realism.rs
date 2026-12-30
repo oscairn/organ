@@ -24,6 +24,16 @@ const ER_MASK: usize = ER_BUF - 1;
 /// Silence threshold for tail cutoff (matches `dsp::SILENCE`).
 const SILENCE: f32 = 1e-6;
 
+/// Flush subnormal (denormal) filter state values to zero.
+#[inline(always)]
+fn flush_denormal(x: f32) -> f32 {
+    if x.abs() < 1e-20 {
+        0.0
+    } else {
+        x
+    }
+}
+
 /// One active 9-busbar key-contact bounce burst.
 #[derive(Clone, Copy)]
 struct BusbarVoice {
@@ -205,9 +215,9 @@ impl BusbarClickDsp {
             contacts[b] = (off, sign * dg * base_amp);
         }
 
-        let bounce2 = (0.00028 * self.sample_rate).max(2.0) as u16;
-        let bounce3 = (0.00062 * self.sample_rate).max(4.0) as u16;
-        let total_len = max_off + bounce3 + 4;
+        let bounce2 = (0.00028 * self.sample_rate).clamp(2.0, u16::MAX as f32) as u16;
+        let bounce3 = (0.00062 * self.sample_rate).clamp(4.0, u16::MAX as f32) as u16;
+        let total_len = max_off.saturating_add(bounce3).saturating_add(4);
 
         self.age = self.age.wrapping_add(1);
         self.voices[slot] = BusbarVoice {
@@ -252,11 +262,11 @@ impl BusbarClickDsp {
                         // 2-sample woody contact pulse on primary, secondary and tertiary bounce.
                         if p == off {
                             raw += amp;
-                        } else if p == off + 1 {
+                        } else if p == off.saturating_add(1) {
                             raw += amp * 0.45;
-                        } else if p == off + v.bounce2 {
+                        } else if p == off.saturating_add(v.bounce2) {
                             raw -= amp * 0.48;
-                        } else if p == off + v.bounce3 {
+                        } else if p == off.saturating_add(v.bounce3) {
                             raw += amp * 0.22;
                         }
                     }
@@ -372,6 +382,16 @@ impl TubeAmpDsp {
         self.dc_x1 = 0.0;
         self.dc_y1 = 0.0;
         self.tone_lp_z = 0.0;
+    }
+
+    /// Flush subnormal filter states once per segment to avoid denormal stalls.
+    pub fn flush_denormals(&mut self) {
+        self.pre_hp_z = flush_denormal(self.pre_hp_z);
+        self.bass_lp_z = flush_denormal(self.bass_lp_z);
+        self.sag_env = flush_denormal(self.sag_env);
+        self.dc_x1 = flush_denormal(self.dc_x1);
+        self.dc_y1 = flush_denormal(self.dc_y1);
+        self.tone_lp_z = flush_denormal(self.tone_lp_z);
     }
 
     /// Evaluate the 9-point data-driven tube transfer curve over `|x|` with
@@ -637,12 +657,18 @@ impl LeslieDsp {
     }
 
     pub fn reset(&mut self) {
-        self.lp_z = [0.0; 4];
-        self.hp_z = [0.0; 4];
         self.horn_hz = self.model.horn_slow_hz;
         self.drum_hz = self.model.drum_slow_hz;
         self.horn_phase = 0.0;
         self.drum_phase = 0.25;
+        self.clear_audio();
+    }
+
+    /// Clear audio delay lines and filter states while keeping rotor speeds
+    /// and phases continuous (used when bypassing the rotary speaker).
+    pub fn clear_audio(&mut self) {
+        self.lp_z = [0.0; 4];
+        self.hp_z = [0.0; 4];
         self.horn_buf.fill(0.0);
         self.drum_buf.fill(0.0);
         self.doppler_pos = 0;
@@ -656,6 +682,23 @@ impl LeslieDsp {
         self.er_damp_l = 0.0;
         self.er_damp_r = 0.0;
         self.quiet_frames = ER_BUF as u32;
+    }
+
+    /// Flush subnormal filter states once per segment to avoid denormal stalls.
+    pub fn flush_denormals(&mut self) {
+        for z in self
+            .lp_z
+            .iter_mut()
+            .chain(&mut self.hp_z)
+            .chain(&mut self.cab_l_z)
+            .chain(&mut self.cab_r_z)
+        {
+            *z = flush_denormal(*z);
+        }
+        self.horn_tone_l = flush_denormal(self.horn_tone_l);
+        self.horn_tone_r = flush_denormal(self.horn_tone_r);
+        self.er_damp_l = flush_denormal(self.er_damp_l);
+        self.er_damp_r = flush_denormal(self.er_damp_r);
     }
 
     #[inline]
@@ -678,8 +721,9 @@ impl LeslieDsp {
         } else {
             self.drum_dec_a
         };
-        self.horn_hz += (h_tgt - self.horn_hz) * (1.0 - (1.0 - ha).powi(frames as i32));
-        self.drum_hz += (d_tgt - self.drum_hz) * (1.0 - (1.0 - da).powi(frames as i32));
+        let steps = frames.min(i32::MAX as usize) as i32;
+        self.horn_hz += (h_tgt - self.horn_hz) * (1.0 - (1.0 - ha).powi(steps));
+        self.drum_hz += (d_tgt - self.drum_hz) * (1.0 - (1.0 - da).powi(steps));
         self.horn_phase = (self.horn_phase + self.horn_hz * inv_sr * n).fract();
         self.drum_phase = (self.drum_phase + self.drum_hz * inv_sr * n).fract();
     }

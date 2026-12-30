@@ -18,7 +18,7 @@ const DOPPLER_BUF: usize = 256;
 const DOPPLER_MASK: usize = DOPPLER_BUF - 1;
 
 /// Ring buffer size for Leslie wooden early reflections (1024 samples = 21.3 ms at 48 kHz).
-const ER_BUF: usize = 1024;
+pub(crate) const ER_BUF: usize = 1024;
 const ER_MASK: usize = ER_BUF - 1;
 
 /// Silence threshold for tail cutoff (matches `dsp::SILENCE`).

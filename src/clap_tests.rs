@@ -1838,3 +1838,192 @@ fn midi_cc_120_and_123_release_all_notes_even_under_sustain() {
         assert!(inst.engine.is_silent(), "CC {cc} did not reach silence");
     }
 }
+
+#[test]
+fn reset_clears_pending_note_ids_and_host_params() {
+    let mut h = Host::new();
+    let on_with_id = |key: i16, note_id: i32| {
+        Ev::Note(clap_event_note {
+            header: header(
+                CLAP_EVENT_NOTE_ON,
+                std::mem::size_of::<clap_event_note>(),
+                0,
+            ),
+            note_id,
+            port_index: 0,
+            channel: 0,
+            key,
+            velocity: 1.0,
+        })
+    };
+    h.block(BLOCK, vec![on_with_id(60, 11)]);
+    unsafe { ((*h.p).reset.unwrap())(h.p) };
+    h.block(BLOCK, vec![on_with_id(60, 99), off(60, 64)]);
+
+    unsafe extern "C" fn collect_ids(
+        list: *const clap_output_events,
+        e: *const clap_event_header,
+    ) -> bool {
+        if (*e).type_ == CLAP_EVENT_NOTE_END {
+            (&mut *((*list).ctx as *mut Vec<i32>)).push((*(e as *const clap_event_note)).note_id);
+        }
+        true
+    }
+    let mut ids: Vec<i32> = Vec::new();
+    let mut left = [0.0f32; BLOCK];
+    let mut right = [0.0f32; BLOCK];
+    let empty: Vec<Ev> = Vec::new();
+    let in_events = clap_input_events {
+        ctx: &empty as *const _ as *mut c_void,
+        size: Some(in_size),
+        get: Some(in_get),
+    };
+    let out_events = clap_output_events {
+        ctx: &mut ids as *mut _ as *mut c_void,
+        try_push: Some(collect_ids),
+    };
+    for _ in 0..400 {
+        let mut ptrs = [left.as_mut_ptr(), right.as_mut_ptr()];
+        let mut out_buf = clap_audio_buffer {
+            data32: ptrs.as_mut_ptr(),
+            data64: std::ptr::null_mut(),
+            channel_count: 2,
+            latency: 0,
+            constant_mask: 0,
+        };
+        let proc = clap_process {
+            steady_time: -1,
+            frames_count: BLOCK as u32,
+            transport: std::ptr::null(),
+            audio_inputs: std::ptr::null(),
+            audio_outputs: &mut out_buf,
+            audio_inputs_count: 0,
+            audio_outputs_count: 1,
+            in_events: &in_events,
+            out_events: &out_events,
+        };
+        unsafe { ((*h.p).process.unwrap())(h.p, &proc) };
+    }
+    assert_eq!(
+        ids,
+        vec![99],
+        "stale pre-reset note_id leaked into NOTE_END"
+    );
+}
+
+#[test]
+fn zero_frame_process_drains_events_and_syncs_params() {
+    let mut h = Host::new();
+    let inst = Instance::from_raw(h.p);
+    h.block(0, vec![param(VOLUME, 0.25), on(60, 0)]);
+    assert_eq!(
+        inst.engine.held_count(),
+        1,
+        "zero-frame process must apply queued note-on"
+    );
+    assert_eq!(
+        inst.host_params, 0,
+        "zero-frame process must sync host_params"
+    );
+    let mut v = 0.0;
+    unsafe {
+        assert!(params_get_value(h.p, VOLUME as clap_id, &mut v));
+    }
+    assert!(
+        (v - 0.25).abs() < 1e-4,
+        "zero-frame param change not applied: {v}"
+    );
+}
+
+#[test]
+fn state_save_handles_partial_writes_and_state_load_rejects_stream_errors() {
+    let h = Host::new();
+    let mut saved: Vec<u8> = Vec::new();
+    unsafe extern "C" fn chunked_write(
+        stream: *const clap_ostream,
+        buffer: *const c_void,
+        size: u64,
+    ) -> i64 {
+        let out = &mut *((*stream).ctx as *mut Vec<u8>);
+        let n = (size as usize).min(16);
+        let slice = std::slice::from_raw_parts(buffer as *const u8, n);
+        out.extend_from_slice(slice);
+        n as i64
+    }
+    let ostream = clap_ostream {
+        ctx: &mut saved as *mut _ as *mut c_void,
+        write: Some(chunked_write),
+    };
+    assert!(
+        unsafe { state_save(h.p, &ostream) },
+        "state_save must handle partial writes"
+    );
+    assert!(crate::state::load(&saved).is_some());
+
+    // Stream returning I/O error (-1) after a valid prefix must fail state_load.
+    struct ErrStream {
+        bytes: Vec<u8>,
+        sent: bool,
+    }
+    unsafe extern "C" fn err_read(
+        stream: *const clap_istream,
+        buffer: *mut c_void,
+        size: u64,
+    ) -> i64 {
+        let st = &mut *((*stream).ctx as *mut ErrStream);
+        if !st.sent {
+            st.sent = true;
+            let n = st.bytes.len().min(size as usize);
+            std::ptr::copy_nonoverlapping(st.bytes.as_ptr(), buffer as *mut u8, n);
+            n as i64
+        } else {
+            -1
+        }
+    }
+    let mut err_st = ErrStream {
+        bytes: saved.clone(),
+        sent: false,
+    };
+    let err_istream = clap_istream {
+        ctx: &mut err_st as *mut _ as *mut c_void,
+        read: Some(err_read),
+    };
+    assert!(
+        !unsafe { state_load(h.p, &err_istream) },
+        "state_load must fail on read error (< 0)"
+    );
+
+    // Buggy host returning more bytes than requested must fail without panicking.
+    unsafe extern "C" fn overflow_read(
+        _stream: *const clap_istream,
+        _buffer: *mut c_void,
+        size: u64,
+    ) -> i64 {
+        (size + 100) as i64
+    }
+    let ov_istream = clap_istream {
+        ctx: std::ptr::null_mut(),
+        read: Some(overflow_read),
+    };
+    assert!(
+        !unsafe { state_load(h.p, &ov_istream) },
+        "state_load must reject got > remaining"
+    );
+}
+
+#[test]
+fn tail_get_includes_leslie_early_reflections() {
+    let mut h = Host::new();
+    use crate::dsp::{DELAY_SIZE, MAX_SEG, RELEASE_S, SILENCE};
+    use crate::realism::ER_BUF;
+    let release = (RELEASE_S * -(SILENCE as f64).ln() * SR).ceil() as u32;
+    let base = release + (MAX_SEG + DELAY_SIZE) as u32;
+    assert_eq!(unsafe { tail_get(h.p) }, base);
+    h.block(BLOCK, vec![param(ROTARY_BYPASS, 1.0)]);
+    let got = unsafe { tail_get(h.p) };
+    assert_eq!(
+        got,
+        base + ER_BUF as u32,
+        "tail_get ({got}) must include Leslie ER_BUF when rotary is active"
+    );
+}

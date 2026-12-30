@@ -7,6 +7,7 @@
 
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::OnceLock;
 
 use clap_sys::events::*;
@@ -144,12 +145,14 @@ struct Instance {
     active_item: Option<(String, String)>,
     voicing: Voicing<'static>,
     defaults: [u32; PARAM_COUNT],
-    /// Main thread: the sample rate of the last `activate`, while active.
-    active_rate: Option<f64>,
+    /// The sample rate of the last `activate` (`0` when inactive), atomic so
+    /// audio-thread `tail_get` never races with main-thread `activate`/`deactivate`.
+    active_rate: AtomicU64,
     /// A model's prepared engine, on its way to the audio thread.
     swap: VoicingSwap,
-    /// Last value sent to the host in a parameter flush output.
-    last_flushed: [u32; PARAM_COUNT],
+    /// Last value sent to the host in a parameter flush output (atomic so
+    /// main-thread `state_load`/`params_flush` never races with audio-thread `process`).
+    last_flushed: [AtomicU32; PARAM_COUNT],
     /// Bit i set while parameter i was set by the host and the engine has not
     /// applied it yet; the value is recorded as reported after the render.
     host_params: u32,
@@ -245,17 +248,27 @@ impl Instance {
         (id, port, channel)
     }
 
+    fn active_rate(&self) -> Option<f64> {
+        let bits = self.active_rate.load(Ordering::Relaxed);
+        (bits != 0).then(|| f64::from_bits(bits))
+    }
+
+    fn set_active_rate(&self, rate: Option<f64>) {
+        self.active_rate
+            .store(rate.map_or(0, f64::to_bits), Ordering::Relaxed);
+    }
+
     /// The value to report to the host for parameter `i`, or `None` when the
     /// stored value is the one the host last set. Host events and a state load
     /// record their values as reported, so the plugin reports nothing today;
     /// the path is for a value the engine changes on its own. `last_flushed`
     /// starts at the defaults, so the first block reports nothing.
-    fn take_param_change(&mut self, i: usize) -> Option<f64> {
+    fn take_param_change(&self, i: usize) -> Option<f64> {
         let raw = self.params.get(i);
-        if raw == self.last_flushed[i] {
+        if raw == self.last_flushed[i].load(Ordering::Relaxed) {
             return None;
         }
-        self.last_flushed[i] = raw;
+        self.last_flushed[i].store(raw, Ordering::Relaxed);
         Some(crate::params::raw_value(i, raw))
     }
 
@@ -284,7 +297,7 @@ impl Instance {
         while bits != 0 {
             let i = bits.trailing_zeros() as usize;
             bits &= bits - 1;
-            self.last_flushed[i] = self.params.get(i);
+            self.last_flushed[i].store(self.params.get(i), Ordering::Relaxed);
         }
     }
 }
@@ -364,7 +377,7 @@ impl Instance {
             }
         }
         self.active_item = active_item;
-        if let Some(rate) = self.active_rate {
+        if let Some(rate) = self.active_rate() {
             let mut prepared = Box::new(Engine::new());
             prepared.activate(rate, &m.voicing);
             self.swap.publish(prepared);
@@ -563,10 +576,7 @@ unsafe extern "C" fn factory_create(
     let params = Params::new();
     // The host's values are the starting point: the first block must not
     // report every default as a change.
-    let mut last_flushed = [0u32; PARAM_COUNT];
-    for (i, slot) in last_flushed.iter_mut().enumerate() {
-        *slot = params.get(i);
-    }
+    let last_flushed = std::array::from_fn(|i| AtomicU32::new(params.get(i)));
     let instance = Box::new(Instance {
         api: clap_plugin {
             desc: &DESCRIPTOR,
@@ -593,7 +603,7 @@ unsafe extern "C" fn factory_create(
         active_item: None,
         voicing: Voicing::default(),
         defaults: INFO.map(|info| info.default),
-        active_rate: None,
+        active_rate: AtomicU64::new(0),
         swap: VoicingSwap::new(),
         last_flushed,
         host_params: 0,
@@ -638,12 +648,12 @@ unsafe extern "C" fn plugin_activate(
     // engine is built with the loaded model.
     inst.swap.clear();
     inst.engine.activate(sample_rate, &inst.voicing);
-    inst.active_rate = Some(sample_rate);
+    inst.set_active_rate(Some(sample_rate));
     true
 }
 
 unsafe extern "C" fn plugin_deactivate(p: *const clap_plugin) {
-    Instance::from_raw(p).active_rate = None;
+    Instance::from_raw(p).set_active_rate(None);
 }
 
 unsafe extern "C" fn plugin_start_processing(p: *const clap_plugin) -> bool {
@@ -656,7 +666,10 @@ unsafe extern "C" fn plugin_stop_processing(p: *const clap_plugin) {
 }
 
 unsafe extern "C" fn plugin_reset(p: *const clap_plugin) {
-    Instance::from_raw(p).engine.reset();
+    let inst = Instance::from_raw(p);
+    inst.engine.reset();
+    inst.note_pending_count.fill(0);
+    inst.host_params = 0;
 }
 
 unsafe extern "C" fn plugin_on_main_thread(p: *const clap_plugin) {
@@ -676,6 +689,26 @@ unsafe extern "C" fn plugin_process(
         return CLAP_PROCESS_SLEEP;
     }
     let proc = unsafe { &*process };
+    let frames = proc.frames_count as usize;
+    let out_ptrs = if frames > 0 {
+        let outputs = proc.audio_outputs;
+        if outputs.is_null() || proc.audio_outputs_count == 0 {
+            return CLAP_PROCESS_SLEEP;
+        }
+        let out = unsafe { &*outputs };
+        if out.channel_count < 2 || out.data32.is_null() {
+            return CLAP_PROCESS_SLEEP;
+        }
+        let left = unsafe { *out.data32.add(0) };
+        let right = unsafe { *out.data32.add(1) };
+        if left.is_null() || right.is_null() {
+            return CLAP_PROCESS_SLEEP;
+        }
+        Some((left, right))
+    } else {
+        None
+    };
+
     // A model the main thread prepared takes over before this block's events.
     if inst.swap.take_into(&mut inst.engine) {
         inst.request_callback();
@@ -742,26 +775,14 @@ unsafe extern "C" fn plugin_process(
         }
     }
 
-    let frames = proc.frames_count as usize;
-    let outputs = proc.audio_outputs;
-    if outputs.is_null() || proc.audio_outputs_count == 0 {
-        return CLAP_PROCESS_SLEEP;
+    if let Some((left, right)) = out_ptrs {
+        let left = unsafe { std::slice::from_raw_parts_mut(left, frames) };
+        let right = unsafe { std::slice::from_raw_parts_mut(right, frames) };
+        inst.engine.render(&inst.params, left, right);
+    } else {
+        inst.engine.drain_events(&inst.params);
     }
-    let out = unsafe { &*outputs };
-    if out.channel_count < 2 || out.data32.is_null() {
-        return CLAP_PROCESS_SLEEP;
-    }
-    let left = unsafe { *out.data32.add(0) };
-    let right = unsafe { *out.data32.add(1) };
-    if left.is_null() || right.is_null() {
-        return CLAP_PROCESS_SLEEP;
-    }
-    let left = unsafe { std::slice::from_raw_parts_mut(left, frames) };
-    let right = unsafe { std::slice::from_raw_parts_mut(right, frames) };
-    inst.engine.render(&inst.params, left, right);
-    if frames > 0 {
-        inst.sync_host_params();
-    }
+    inst.sync_host_params();
 
     // Parameter flush output: a parameter whose stored value is not the one
     // the host last set is reported once.
@@ -813,7 +834,7 @@ fn set_param(inst: &mut Instance, id: clap_id, value: f64) {
         let raw = crate::params::clamp_raw(id as usize, value);
         inst.params.set(id as usize, raw);
         // The host set this value; do not echo it back.
-        inst.last_flushed[id as usize] = raw;
+        inst.last_flushed[id as usize].store(raw, Ordering::Relaxed);
     }
 }
 
@@ -1107,8 +1128,22 @@ unsafe extern "C" fn state_save(p: *const clap_plugin, stream: *const clap_ostre
     let Some(write) = out.write else {
         return false;
     };
-    let written = unsafe { write(stream, buf.as_ptr() as *const c_void, buf.len() as u64) };
-    written == buf.len() as i64
+    let mut written = 0usize;
+    while written < buf.len() {
+        let remaining = buf.len() - written;
+        let n = unsafe {
+            write(
+                stream,
+                buf[written..].as_ptr() as *const c_void,
+                remaining as u64,
+            )
+        };
+        if n <= 0 || (n as usize) > remaining {
+            return false;
+        }
+        written += n as usize;
+    }
+    true
 }
 
 unsafe extern "C" fn state_load(p: *const clap_plugin, stream: *const clap_istream) -> bool {
@@ -1124,15 +1159,19 @@ unsafe extern "C" fn state_load(p: *const clap_plugin, stream: *const clap_istre
     // An older state is shorter; a stream may also return less than asked.
     let mut len = 0usize;
     while len < buf.len() {
+        let remaining = buf.len() - len;
         let got = unsafe {
             read(
                 stream,
                 buf[len..].as_mut_ptr() as *mut c_void,
-                (buf.len() - len) as u64,
+                remaining as u64,
             )
         };
-        if got <= 0 {
+        if got == 0 {
             break;
+        }
+        if got < 0 || (got as usize) > remaining {
+            return false;
         }
         len += got as usize;
     }
@@ -1147,7 +1186,7 @@ unsafe extern "C" fn state_load(p: *const clap_plugin, stream: *const clap_istre
         // back as its value before it is clamped.
         let clamped = crate::params::clamp_raw(i, crate::params::raw_value(i, v));
         inst.params.set(i, clamped);
-        inst.last_flushed[i] = clamped;
+        inst.last_flushed[i].store(clamped, Ordering::Relaxed);
     }
     // The saved model (RFC 0052, "Which item a state gets"): a state from
     // before models were saved is the built-in model. Its values stay the
@@ -1175,7 +1214,7 @@ unsafe extern "C" fn state_load(p: *const clap_plugin, stream: *const clap_istre
     };
     let compat = crate::params::clamp_raw(TONEWHEEL_MODEL, resolved as f64);
     inst.params.set(TONEWHEEL_MODEL, compat);
-    inst.last_flushed[TONEWHEEL_MODEL] = compat;
+    inst.last_flushed[TONEWHEEL_MODEL].store(compat, Ordering::Relaxed);
     true
 }
 
@@ -1261,12 +1300,21 @@ static TAIL_EXT: clap_plugin_tail = clap_plugin_tail {
 
 unsafe extern "C" fn tail_get(p: *const clap_plugin) -> u32 {
     // In samples. The release to its cutoff (`RELEASE_S` is its time constant,
-    // so 0.41 s), the segment it ends in, and the scanner delay line must be
-    // allowed to finish after the last key is released.
+    // so 0.41 s), the segment it ends in, the scanner delay line, and (when
+    // the built-in Leslie rotary speaker is active) its early-reflection buffer
+    // must be allowed to finish after the last key is released.
     use crate::dsp::{DELAY_SIZE, MAX_SEG, RELEASE_S, SILENCE};
-    let rate = Instance::from_raw(p).active_rate.unwrap_or(48000.0);
+    use crate::params::ROTARY_BYPASS;
+    use crate::realism::ER_BUF;
+    let inst = Instance::from_raw(p);
+    let rate = inst.active_rate().unwrap_or(48000.0);
     let release = RELEASE_S * -(SILENCE as f64).ln() * rate;
-    release.ceil() as u32 + (MAX_SEG + DELAY_SIZE) as u32
+    let rotary = if inst.params.get(ROTARY_BYPASS) != 0 {
+        ER_BUF
+    } else {
+        0
+    };
+    release.ceil() as u32 + (MAX_SEG + DELAY_SIZE + rotary) as u32
 }
 
 static RENDER_EXT: clap_plugin_render = clap_plugin_render {

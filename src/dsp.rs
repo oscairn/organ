@@ -19,8 +19,7 @@
 //! still, so the worst case (every group) is also the 61-key case.
 //!
 //! The signal path is: generator -> key taps -> key-off click and percussion ->
-//! scanner (vibrato/chorus) -> output. The rotary speaker is not part of this
-//! slice; the scanner is the last stage and the rotary would sit after it.
+//! scanner (vibrato/chorus) -> tube overdrive -> Leslie rotary speaker -> output.
 //!
 //! There are two generators (oscairn/organ#2). The tonewheel generator is the
 //! shared-wheel model above. The transistor generator is a divide-down combo
@@ -1918,12 +1917,42 @@ impl Engine {
         ];
     }
 
+    /// Apply all queued events without rendering any audio frames (used for
+    /// zero-frame `process` calls).
+    pub fn drain_events(&mut self, params: &Params) {
+        if self.event_head >= self.event_count {
+            self.event_head = 0;
+            self.event_count = 0;
+            return;
+        }
+        let mut changed = false;
+        while self.event_head < self.event_count {
+            let t = self.events[self.event_head];
+            self.event_head += 1;
+            changed |= self.apply(t, params);
+        }
+        self.event_head = 0;
+        self.event_count = 0;
+        if changed {
+            let d = Derived::new(params, self.perc_coef, &self.drawbar_law, self.sample_rate);
+            self.sync_generator(&d);
+            self.sync_combo(&d);
+            self.sync_drawbars(&d);
+            self.sync_voicing(params.get(crate::params::VOICING).min(1) as usize);
+            self.sync_out_of_range(d.out_of_range);
+        }
+        if self.gains_dirty {
+            self.build_gains();
+        }
+    }
+
     /// Render one block of `frames` stereo frames into `left` and `right`.
     /// A silent engine writes silence and only advances the free-running
     /// scanner, so the state is where it would have been had it rendered.
     pub fn render(&mut self, params: &Params, left: &mut [f32], right: &mut [f32]) {
         let frames = left.len().min(right.len());
         if frames == 0 {
+            self.drain_events(params);
             return;
         }
         if self.is_silent() {

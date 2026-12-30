@@ -9,8 +9,9 @@ robbing, out of range). In the code it is the `Voicing` struct in
 `src/voicing.rs`. The engine prepares it at `Engine::activate` (`src/dsp.rs`)
 and takes a new one while keys sound with `Engine::take_voicing`.
 
-The parameters are in [parameters.md](parameters.md). The rotary speaker is a
-separate effect and is not covered here; see
+The parameters are in [parameters.md](parameters.md). A voicing model may also
+specify the built-in tube overdrive and Leslie rotary speaker character
+(`overdrive` and `rotary` below), alongside the standalone rotary effect in
 [oscairn/effects](https://github.com/oscairn/effects).
 
 ## What a model is
@@ -369,10 +370,10 @@ on the main thread:
    version, item id and reads and validates the document at `item.path`. Any
    problem is refused synchronously: nothing changes, a UTF-8 reason is written
    to `message`, and `set_item` returns `false`.
-2. Out of Range, Robbing Depth, Percussion 1' Cancel and Percussion Drawbar
-   Drop are set to the model's values and take them as their defaults, and the
-   host is asked to read the parameters' info and values again
-   (`CLAP_PARAM_RESCAN_INFO | CLAP_PARAM_RESCAN_VALUES`).
+2. Out of Range, Robbing Depth, Percussion 1' Cancel, Percussion Drawbar Drop,
+   Overdrive and Rotary Speaker are set to the model's values and take them as
+   their defaults, and the host is asked to read the parameters' info and
+   values again (`CLAP_PARAM_RESCAN_INFO | CLAP_PARAM_RESCAN_VALUES`).
 3. If the plugin is active, an engine is prepared with the new voicing at the
    current sample rate and published through `VoicingSwap`. At the start of the
    next block the audio thread takes the prepared voicing into its engine
@@ -412,14 +413,15 @@ not the values. The model comes from the installed items in this order
 A state with no hash (version 8, saved by 0.1.x) or an item listed with none
 matches by id alone.
 
-`ORG1` state versions 1 to 8 load, with every parameter they lack at its
+`ORG1` state versions 1 to 9 load, with every parameter they lack at its
 default (`src/state.rs`): version 1 lacks Percussion Source (id 16) and
 everything after, version 2 lacks Key Click (17) and after, version 3 lacks
 Generator Type (18) and Voicing (19), version 4 lacks Out of Range (20) and
 after, version 5 lacks Robbing Depth (21) and after, version 6 lacks Percussion
 1' Cancel (22) and after, version 7 lacks the model's id and plays the built-in
-model, and version 8 has the id and no hash (versions 8 and 9 carry a reserved
-word for the retired parameter 24 slot, ignored on load). Version 9 is the
+model, version 8 has the id and no hash, and version 9 adds the hash (versions
+8 and 9 carry a reserved word for the retired parameter 24 slot, ignored on
+load, and lack Overdrive, Rotary Speaker and Rotary Speed). Version 10 is the
 current one. An unknown version, a bad magic or a bad id or hash (longer than
 128 or 64 bytes, or not UTF-8) fails to load.
 

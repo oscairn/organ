@@ -19,6 +19,7 @@ state check (`oscairn-plugin-check --state-from`) can use the same files.
 - `0.2.8`: CLAP RT boundary hardening (identical state format `ORG1` version 9).
 - `0.3.0`: busbar key-click, 6550 tube overdrive, and Leslie 122/147 realism overhaul (state format `ORG1` version 10: 28 parameters + voicing model id and hash).
 - `0.3.1`: responsive OrganConsole widget and Desktop/FANTOM-07 layouts (identical state format `ORG1` version 10).
+- `0.3.2`: RT/CLAP edge-case hardening, DSP state sync, and denormal guards (identical state format `ORG1` version 10).
 
 ## The files
 

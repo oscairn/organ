@@ -61,8 +61,8 @@ export component DrawbarBank inherits Rectangle {
         property <bool> is-brown: i == 0 || i == 1;
         property <bool> is-white: i == 2 || i == 3 || i == 5 || i == 8;
         property <bool> dimmed: (root.is-combo && (i == 1 || i == 4 || i == 6 || i == 7 || i == 8)) || (i == 8 && root.cancel-1);
-        property <color> cap-col: is-brown ? #8c5a2b : (is-white ? #eae4d8 : #2a2d34);
-        property <color> cap-txt: is-white ? #1a1c20 : #f4f1ea;
+        property <color> cap-col: is-brown ? Theme.accent.darker(0.35) : (is-white ? (Theme.dark ? Theme.ink.mix(Theme.surface, 0.85) : Theme.surface) : (Theme.dark ? Theme.raised.darker(0.25) : Theme.ink.mix(Theme.raised, 0.75)));
+        property <color> cap-txt: is-white ? Theme.border : Theme.on-accent;
         property <float> v: clamp(root.values[i], 0, 1);
         property <length> fh: root.compact ? 13px : 16px;
         property <length> vh: root.compact ? 13px : 16px;
@@ -76,22 +76,22 @@ export component DrawbarBank inherits Rectangle {
         border-width: root.focused == i ? Theme.stroke : Theme.hair;
         border-color: root.focused == i ? Theme.focus : Theme.border.with-alpha(0.45);
 
-        Text { x: 0; y: 1px; width: parent.width; height: fh; text: root.footages[i]; color: is-brown ? #d69c63 : (is-white ? Theme.ink : Theme.muted); font-size: root.f0; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+        Text { x: 0; y: 1px; width: parent.width; height: fh; text: root.footages[i]; color: is-brown ? Theme.accent : (is-white ? Theme.ink : Theme.muted); font-size: root.f0; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
         Rectangle { x: (parent.width - 4px) / 2; y: sy; width: 4px; height: sh; background: Theme.raised; border-radius: 2px; }
-        Rectangle { x: (parent.width - max(6px, parent.width * 0.42)) / 2; y: sy; width: max(6px, parent.width * 0.42); height: max(2px, cap-y - sy + 2px); background: #6c727f; border-radius: 1px; }
+        Rectangle { x: (parent.width - max(6px, parent.width * 0.42)) / 2; y: sy; width: max(6px, parent.width * 0.42); height: max(2px, cap-y - sy + 2px); background: Theme.muted.with-alpha(0.55); border-radius: 1px; }
         Rectangle {
             x: 2px; y: cap-y; width: max(8px, parent.width - 4px); height: cap-h;
             background: cap-col; border-radius: 3px; border-width: 1px;
-            border-color: is-white ? #b8b1a3 : (is-brown ? #b87b44 : #5c6270);
+            border-color: is-white ? Theme.border : (is-brown ? Theme.accent : Theme.muted.with-alpha(0.6));
             Rectangle { x: 3px; y: parent.height / 2 - 0.5px; width: max(2px, parent.width - 6px); height: 1px; background: cap-txt.with-alpha(0.35); }
         }
         Text { x: 0; y: parent.height - vh; width: parent.width; height: vh; text: (i == 8 && root.cancel-1) ? "1'X" : root.texts[i]; color: (i == 8 && root.cancel-1) ? Theme.danger : (v > 0.05 ? Theme.accent : Theme.muted); font-size: root.f0; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
         TouchArea {
             pointer-event(e) => {
-                if (e.kind == PointerEventKind.down) { root.select-bar(i); root.begin-bar(i); root.set-bar(i, round(clamp((self.mouse-y - sy - cap-h / 2) / travel, 0, 1) * 8) / 8); }
-                else if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) { root.end-bar(i); }
+                if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) { root.begin-bar(i); root.set-bar(i, round(clamp((self.mouse-y - sy - cap-h / 2) / travel, 0, 1) * 8) / 8); }
+                else if ((e.kind == PointerEventKind.up && e.button == PointerEventButton.left) || e.kind == PointerEventKind.cancel) { root.end-bar(i); }
             }
-            moved => { root.set-bar(i, round(clamp((self.mouse-y - sy - cap-h / 2) / travel, 0, 1) * 8) / 8); }
+            moved => { if (self.pressed) { root.set-bar(i, round(clamp((self.mouse-y - sy - cap-h / 2) / travel, 0, 1) * 8) / 8); } }
         }
     }
 }

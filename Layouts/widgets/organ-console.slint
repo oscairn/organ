@@ -9,27 +9,36 @@ export component OrganConsole inherits OscairnWidget {
     in property <[string]> texts;
     in property <[int]> steps;
     in property <int> focused: -1;
-    out property <[Stop]> stops: [
-        { x: 0.015, y: 0.14, w: 0.055, h: 0.82, label: "Drawbar 16'", kind: "value", index: 0 },
-        { x: 0.072, y: 0.14, w: 0.055, h: 0.82, label: "Drawbar 5 1/3'", kind: "value", index: 1 },
-        { x: 0.129, y: 0.14, w: 0.055, h: 0.82, label: "Drawbar 8'", kind: "value", index: 2 },
-        { x: 0.186, y: 0.14, w: 0.055, h: 0.82, label: "Drawbar 4'", kind: "value", index: 3 },
-        { x: 0.243, y: 0.14, w: 0.055, h: 0.82, label: "Drawbar 2 2/3'", kind: "value", index: 4 },
-        { x: 0.300, y: 0.14, w: 0.055, h: 0.82, label: "Drawbar 2'", kind: "value", index: 5 },
-        { x: 0.357, y: 0.14, w: 0.055, h: 0.82, label: "Drawbar 1 3/5'", kind: "value", index: 6 },
-        { x: 0.414, y: 0.14, w: 0.055, h: 0.82, label: "Drawbar 1 1/3'", kind: "value", index: 7 },
-        { x: 0.471, y: 0.14, w: 0.055, h: 0.82, label: "Drawbar 1'", kind: "value", index: 8 },
-        { x: 0.545, y: 0.12, w: 0.115, h: 0.18, label: "Percussion", kind: "value", index: 9 },
-        { x: 0.665, y: 0.12, w: 0.115, h: 0.18, label: "Percussion Harmonic", kind: "value", index: 10 },
-        { x: 0.545, y: 0.31, w: 0.115, h: 0.18, label: "Percussion Decay", kind: "value", index: 11 },
-        { x: 0.665, y: 0.31, w: 0.115, h: 0.18, label: "Percussion Level", kind: "value", index: 12 },
-        { x: 0.790, y: 0.12, w: 0.195, h: 0.37, label: "Vibrato/Chorus", kind: "value", index: 13 },
-        { x: 0.545, y: 0.53, w: 0.195, h: 0.21, label: "Overdrive", kind: "value", index: 17 },
-        { x: 0.545, y: 0.75, w: 0.195, h: 0.21, label: "Key Click", kind: "value", index: 14 },
-        { x: 0.750, y: 0.53, w: 0.235, h: 0.14, label: "Rotary Speaker", kind: "value", index: 18 },
-        { x: 0.750, y: 0.68, w: 0.235, h: 0.28, label: "Rotary Speed", kind: "value", index: 19 },
-        { x: 0.015, y: 0.02, w: 0.240, h: 0.10, label: "Generator Type", kind: "value", index: 15 },
-        { x: 0.460, y: 0.02, w: 0.070, h: 0.10, label: "1' Cancel", kind: "value", index: 16 }
+    pure function st(px: length, py: length, pw: length, ph: length, l: string, i: int) -> Stop {
+        {
+            x: root.width > 1px ? max(0.0, min(0.999, px / root.width)) : 0.0,
+            y: root.height > 1px ? max(0.0, min(0.999, py / root.height)) : 0.0,
+            w: root.width > 1px ? max(0.001, min(1.0 - max(0.0, min(0.999, px / root.width)), pw / root.width)) : 1.0,
+            h: root.height > 1px ? max(0.001, min(1.0 - max(0.0, min(0.999, py / root.height)), ph / root.height)) : 1.0,
+            label: l, kind: "value", index: i
+        }
+    }
+    pure function ds(i: int, l: string) -> Stop { st(pad + dp + i * (dcw + 3px), dty, dcw, dth, l, i) }
+    pure function ps(b: int, l: string) -> Stop { st(rx + cp + mod(b, 2) * (pcw + cp), top + chh + cp + floor(b / 2) * (pch + cp), pcw, pch, l, 9 + b) }
+    out property <[Stop]> stops: root.compact ? [
+        ds(0, "Drawbar 16'"), ds(1, "Drawbar 5 1/3'"), ds(2, "Drawbar 8'"), ds(3, "Drawbar 4'"), ds(4, "Drawbar 2 2/3'"),
+        ds(5, "Drawbar 2'"), ds(6, "Drawbar 1 3/5'"), ds(7, "Drawbar 1 1/3'"), ds(8, "Drawbar 1'"),
+        ps(0, "Percussion"), ps(1, "Percussion Harmonic"), ps(2, "Percussion Decay"), ps(3, "Percussion Level"),
+        st(scan-x, top, scan-w, rh1, "Vibrato/Chorus", 13),
+        st(rx + cp, amp-y + chh + cp, amp-w - 2 * cp, ash, "Overdrive", 17),
+        st(rx + cp, amp-y + chh + 2 * cp + ash, amp-w - 2 * cp, ash, "Key Click", 14),
+        st(les-x + les-w - cp - 36px, amp-y + 3px, 36px, lhh - 2px, "Rotary Speaker", 18),
+        st(les-x + cp, amp-y + rh2 - cp - lbh2, les-w - 2 * cp, lbh2, "Rotary Speed", 19)
+    ] : [
+        ds(0, "Drawbar 16'"), ds(1, "Drawbar 5 1/3'"), ds(2, "Drawbar 8'"), ds(3, "Drawbar 4'"), ds(4, "Drawbar 2 2/3'"),
+        ds(5, "Drawbar 2'"), ds(6, "Drawbar 1 3/5'"), ds(7, "Drawbar 1 1/3'"), ds(8, "Drawbar 1'"),
+        ps(0, "Percussion"), ps(1, "Percussion Harmonic"), ps(2, "Percussion Decay"), ps(3, "Percussion Level"),
+        st(scan-x, top, scan-w, rh1, "Vibrato/Chorus", 13),
+        st(rx + cp, amp-y + chh + cp, amp-w - 2 * cp, ash, "Overdrive", 17),
+        st(rx + cp, amp-y + chh + 2 * cp + ash, amp-w - 2 * cp, ash, "Key Click", 14),
+        st(les-x + les-w - cp - 36px, amp-y + 3px, 36px, lhh - 2px, "Rotary Speaker", 18),
+        st(les-x + cp, amp-y + rh2 - cp - lbh2, les-w - 2 * cp, lbh2, "Rotary Speed", 19),
+        st(pad + 126px, 5px, 146px, 18px, "Generator Type", 15)
     ];
     callback select(int); callback begin(int); callback set(int, float); callback end(int);
 
@@ -47,6 +56,27 @@ export component OrganConsole inherits OscairnWidget {
     property <length> rw: bw - dw - gp;
     property <length> rh1: (bh - gp) * 0.46;
     property <length> rh2: bh - gp - rh1;
+
+    // Shared sub-panel geometry for both layout and dynamic stops
+    property <length> dp: compact ? 5px : 8px;
+    property <length> dhh: compact ? 17px : 20px;
+    property <length> dcw: (dw - 2 * dp - 24px) / 9;
+    property <length> dty: top + dhh + (compact ? 2px : 4px);
+    property <length> dth: max(60px, bh - (dhh + (compact ? 2px : 4px)) - dp);
+    property <length> cp: compact ? 5px : 7px;
+    property <length> chh: compact ? 16px : 19px;
+    property <length> perc-w: (rw - gp) * 0.52;
+    property <length> pcw: (perc-w - 3 * cp) / 2;
+    property <length> pch: (rh1 - chh - 3 * cp) / 2;
+    property <length> scan-x: rx + perc-w + gp;
+    property <length> scan-w: (rw - gp) * 0.48;
+    property <length> amp-y: top + rh1 + gp;
+    property <length> amp-w: (rw - gp) * 0.44;
+    property <length> ash: (rh2 - chh - 3 * cp) / 2;
+    property <length> les-x: rx + amp-w + gp;
+    property <length> les-w: (rw - gp) * 0.56;
+    property <length> lhh: compact ? 17px : 20px;
+    property <length> lbh2: compact ? 20px : 24px;
 
     property <bool> is-combo: root.values[15] > 0.5;
     property <bool> perc-on: !is-combo && root.values[9] > 0.5;
@@ -70,7 +100,7 @@ export component OrganConsole inherits OscairnWidget {
             x: 126px; y: 1px; width: 146px; height: 18px; background: Theme.positive.with-alpha(0.18);
             border-width: root.focused == 18 ? Theme.stroke : Theme.hair; border-color: root.focused == 18 ? Theme.focus : Theme.positive.with-alpha(0.5); border-radius: 3px;
             Text { width: 100%; height: 100%; text: root.is-combo ? "TRANSISTOR · COMBO" : "TONEWHEEL · B-3"; color: Theme.positive; font-size: root.f0; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
-            TouchArea { clicked => { root.select(18); root.begin(15); root.set(15, root.is-combo ? 0 : 1); root.end(15); } }
+            TouchArea { clicked => { root.begin(15); root.set(15, root.is-combo ? 0 : 1); root.end(15); } }
         }
         Rectangle {
             x: 280px; y: 1px; width: 132px; height: 18px; background: Theme.surface; border-width: Theme.hair; border-color: Theme.border; border-radius: 3px;
@@ -111,7 +141,7 @@ export component OrganConsole inherits OscairnWidget {
             background: act ? (b == 0 ? Theme.accent : Theme.accent.with-alpha(0.22)) : Theme.raised; border-radius: 3px;
             border-width: root.focused == pi ? Theme.stroke : Theme.hair; border-color: root.focused == pi ? Theme.focus : (act ? Theme.accent : Theme.border);
             Text { width: 100%; height: 100%; text: b == 0 ? (act ? "ON" : "OFF") : (b == 1 ? (act ? "3RD" : "2ND") : (b == 2 ? (act ? "SLOW" : "FAST") : (act ? "NORM" : "SOFT"))); color: (b == 0 && act) ? Theme.on-accent : (act ? Theme.accent : Theme.ink); font-size: root.f0; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
-            TouchArea { clicked => { root.select(pi); root.begin(pi); root.set(pi, act ? 0 : 1); root.end(pi); } }
+            TouchArea { clicked => { root.begin(pi); root.set(pi, act ? 0 : 1); root.end(pi); } }
         }
     }
 
@@ -136,7 +166,7 @@ export component OrganConsole inherits OscairnWidget {
             background: sel ? (v == 0 ? Theme.raised : Theme.operators[2]) : Theme.background; border-radius: 3px;
             border-width: sel ? 1.5px : Theme.hair; border-color: sel ? (v == 0 ? Theme.ink : Theme.operators[2]) : Theme.border.with-alpha(0.5);
             Text { width: 100%; height: 100%; text: root.vib-names[v]; color: sel ? (v == 0 ? Theme.ink : Theme.on-accent) : Theme.muted; font-size: root.f0; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
-            TouchArea { clicked => { root.select(13); root.begin(13); root.set(13, v / 7); root.end(13); } }
+            TouchArea { clicked => { root.begin(13); root.set(13, v / 7); root.end(13); } }
         }
     }
 
@@ -152,6 +182,7 @@ export component OrganConsole inherits OscairnWidget {
 
         Text { x: p; y: 2px; width: parent.width - 2 * p; height: hh; text: "6550 TUBE AMP"; color: Theme.ink; font-size: root.f0; font-weight: 700; vertical-alignment: center; }
         Rectangle {
+            property <float> v0;
             x: p; y: hh + p; width: aw - 2 * p; height: sh; background: Theme.raised; border-radius: 3px;
             border-width: root.focused == 14 ? Theme.stroke : Theme.hair; border-color: root.focused == 14 ? Theme.focus : Theme.border.with-alpha(0.6);
             Text { x: 5px; y: 2px; width: parent.width * 0.56; height: root.f0 + 4px; text: "DRIVE"; color: Theme.muted; font-size: root.f0; font-weight: 700; vertical-alignment: center; }
@@ -159,13 +190,14 @@ export component OrganConsole inherits OscairnWidget {
             HBar { x: 5px; y: parent.height - (root.compact ? 9px : 12px); width: max(12px, parent.width - 10px); height: root.compact ? 5px : 7px; val: root.values[17]; fill: root.values[17] > 0.72 ? Theme.danger : Theme.accent; track: Theme.background; }
             TouchArea {
                 pointer-event(e) => {
-                    if (e.kind == PointerEventKind.down) { root.select(14); root.begin(17); root.set(17, clamp(self.mouse-x / max(1px, parent.width), 0, 1)); }
-                    else if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) { root.end(17); }
+                    if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) { v0 = root.values[17]; root.begin(17); }
+                    else if ((e.kind == PointerEventKind.up && e.button == PointerEventButton.left) || e.kind == PointerEventKind.cancel) { root.end(17); }
                 }
-                moved => { root.set(17, clamp(self.mouse-x / max(1px, parent.width), 0, 1)); }
+                moved => { if (self.pressed) { root.set(17, clamp(v0 + (self.mouse-x - self.pressed-x) / max(12px, parent.width - 10px), 0, 1)); } }
             }
         }
         Rectangle {
+            property <float> v0;
             x: p; y: hh + 2 * p + sh; width: aw - 2 * p; height: sh; background: Theme.raised; border-radius: 3px;
             border-width: root.focused == 15 ? Theme.stroke : Theme.hair; border-color: root.focused == 15 ? Theme.focus : Theme.border.with-alpha(0.6);
             opacity: root.is-combo ? 0.35 : 1.0;
@@ -174,10 +206,10 @@ export component OrganConsole inherits OscairnWidget {
             HBar { x: 5px; y: parent.height - (root.compact ? 9px : 12px); width: max(12px, parent.width - 10px); height: root.compact ? 5px : 7px; val: root.values[14]; fill: Theme.operators[1]; track: Theme.background; }
             TouchArea {
                 pointer-event(e) => {
-                    if (e.kind == PointerEventKind.down) { root.select(15); root.begin(14); root.set(14, round(clamp(self.mouse-x / max(1px, parent.width), 0, 1) * 10) / 10); }
-                    else if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) { root.end(14); }
+                    if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) { v0 = root.values[14]; root.begin(14); }
+                    else if ((e.kind == PointerEventKind.up && e.button == PointerEventButton.left) || e.kind == PointerEventKind.cancel) { root.end(14); }
                 }
-                moved => { root.set(14, round(clamp(self.mouse-x / max(1px, parent.width), 0, 1) * 10) / 10); }
+                moved => { if (self.pressed) { root.set(14, round(clamp(v0 + (self.mouse-x - self.pressed-x) / max(12px, parent.width - 10px), 0, 1) * 10) / 10); } }
             }
         }
     }
@@ -188,7 +220,7 @@ export component OrganConsole inherits OscairnWidget {
         width: (root.rw - root.gp) * 0.56; height: root.rh2;
         rot-on: root.rot-on; rot-spd: root.rot-spd; focused: root.focused;
         compact: root.compact; tight: root.tight; f0: root.f0;
-        toggle-rot => { root.select(16); root.begin(18); root.set(18, root.rot-on ? 0 : 1); root.end(18); }
-        set-spd(m) => { root.select(17); root.begin(19); root.set(19, m / 2); root.end(19); }
+        toggle-rot => { root.begin(18); root.set(18, root.rot-on ? 0 : 1); root.end(18); }
+        set-spd(m) => { root.begin(19); root.set(19, m / 2); root.end(19); }
     }
 }
